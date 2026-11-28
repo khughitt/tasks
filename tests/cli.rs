@@ -27022,6 +27022,21 @@ fn every_table_view_fits_where_it_can_and_keeps_text_whole_where_it_cannot() {
     }
     for args in views {
         let text = run("50", args);
+        if args == ["tree"] {
+            // Too narrow for its table, tree wraps each title under its branch: every line
+            // fits and each title still reads whole, in order, across its wrapped lines.
+            for line in text.lines() {
+                assert!(line.chars().count() <= 50, "COLUMNS=50 tree: {line:?}");
+            }
+            let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for n in 0..4 {
+                assert!(
+                    joined.contains(&title(n)),
+                    "COLUMNS=50 tree: title {n} lost:\n{text}"
+                );
+            }
+            continue;
+        }
         let shown: Vec<usize> = (0..4).filter(|&n| text.contains(&title(n))).collect();
         assert!(
             !shown.is_empty(),
