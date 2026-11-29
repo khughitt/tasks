@@ -38,9 +38,9 @@ The member limit bounds reviewed tasks. Token use can vary with evidence and ret
    member. The worker opens named decisions under `origin: scope` and leaves
    answers to the controller after the user replies.
 5. Wait for that worker to finish before dispatching the next. Ask it to return
-   one verdict or skip/refusal per id, any decisions it opened (task id and
-   decision UUID), its session id and observed token use if available. Count
-   written verdicts, including those that landed before a partial failure.
+   its [§7 summary](SKILL.md#7-summarize-and-rerun), the task id and UUID of
+   each decision it opened, its session id and observed token use if available.
+   Count written verdicts, including those that landed before a partial failure.
    If the report is incomplete, reconcile the selected ids against their stamped
    verdict notes and named decisions before dispatching again. If the count
    remains uncertain, stop dispatching and report the gap. Attempt each pool id
@@ -53,6 +53,11 @@ After dispatch ends, read `tasks list --pending --all-projects` in JSON. Check
 `coverage` and warnings. Report any coverage gaps or read error. If a hard
 turn pause forbids a fresh read, report the pause and refresh on resumption.
 
+Summarize members reviewed and what stopped or remains. Carry forward the workers'
+handoff links, lane actions and unresolved lane candidates, and failed or
+uncommitted writes, including cross-project results. Use the queue for named
+decisions.
+
 Present all open named decisions with `decision.data.origin == "scope"`,
 including older ones, in the queue's order. Show each task id, decision UUID,
 kind and exact `decision.data.text`, marking those opened by this sweep. For each
@@ -60,9 +65,8 @@ drop, use one `tasks show <id>` response for the current title and body and the
 matching open decision's `seen_scope`. Present that scope in the batch or link to
 its exact version, flag any reported change since the proposal, and save the
 fingerprint with the displayed row. If you cannot establish that match, leave the
-drop pending and say why. Summarize the number of members reviewed and what stopped
-or remains. When there are decisions, ask for one reply covering the ones the user
-wants to answer.
+drop pending and say why. When there are decisions, ask for one reply covering the
+ones the user wants to answer.
 
 Apply only the explicit answers in that reply, against the UUIDs and task
 scopes shown in the batch. An explicit approval of every displayed drop covers
