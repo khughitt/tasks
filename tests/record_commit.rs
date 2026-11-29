@@ -78,6 +78,36 @@ fn add(env: &TestEnv, root: &Path, title: &str) -> String {
 }
 
 #[test]
+fn fixture_git_disables_detached_maintenance() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = TestEnv::new();
+    let root = project(&mut env, "tst", true);
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ngit config --list > .git/fixture-config\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    add(&env, &root, "Committed task");
+    assert_eq!(subjects(&root).len(), 2);
+    let direct = git(&root, &["config", "--list"]);
+    let task_commit = std::fs::read_to_string(root.join(".git/fixture-config")).unwrap();
+    for (route, config) in [("direct Git", direct), ("tasks commit hook", task_commit)] {
+        for key in [
+            "maintenance.auto=",
+            "maintenance.autodetach=",
+            "gc.autodetach=",
+        ] {
+            let effective = config.lines().rev().find_map(|line| line.strip_prefix(key));
+            assert_eq!(effective, Some("false"), "{route}: {key}");
+        }
+    }
+}
+
+#[test]
 fn tasks_commit_sweeps_the_backlog_into_one_commit_even_without_the_switch() {
     let mut env = TestEnv::new();
     let root = project(&mut env, "tst", false);
