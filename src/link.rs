@@ -82,32 +82,40 @@ impl GitTree {
                         .iter()
                         .all(|stop| ancestor.starts_with(stop) && ancestor != stop)
                 });
-                let mut marker = None;
+                // Every marker git examined, nearest first: git walks past a `.git` that
+                // is not a repository, so one broken marker anywhere in the examined range
+                // is broken metadata even when a nearer one is merely empty.
+                let mut markers = Vec::new();
                 for ancestor in examined {
                     let candidate = ancestor.join(".git");
                     match candidate.symlink_metadata() {
-                        Ok(metadata) => {
-                            marker = Some((candidate, metadata));
-                            break;
-                        }
+                        Ok(metadata) => markers.push((candidate, metadata)),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => return Err(error.into()),
                     }
                 }
-                let Some((marker, metadata)) = marker else {
+                if markers.is_empty() {
                     return Ok(None);
-                };
+                }
                 if discovery {
-                    let empty = if metadata.is_dir() {
-                        std::fs::read_dir(&marker).map(|mut entries| entries.next().is_none())
-                    } else {
-                        Ok(false)
-                    };
-                    let detail = format!("{failed}; {}", obstruction(&marker, &empty));
-                    return Err(match empty {
-                        Ok(true) => Error::EmptyGitMarker { marker, detail },
-                        _ => Error::Io(detail),
-                    });
+                    let mut nearest_empty = None;
+                    for (marker, metadata) in markers {
+                        let empty = if metadata.is_dir() {
+                            std::fs::read_dir(&marker).map(|mut entries| entries.next().is_none())
+                        } else {
+                            Ok(false)
+                        };
+                        if !matches!(empty, Ok(true)) {
+                            return Err(Error::Io(format!(
+                                "{failed}; {}",
+                                obstruction(&marker, &empty)
+                            )));
+                        }
+                        nearest_empty.get_or_insert(marker);
+                    }
+                    let marker = nearest_empty.expect("at least one marker was examined");
+                    let detail = format!("{failed}; {}", obstruction(&marker, &Ok(true)));
+                    return Err(Error::EmptyGitMarker { marker, detail });
                 }
             }
             if let Some(orphan) = orphaned(dir, &stderr) {

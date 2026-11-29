@@ -500,7 +500,9 @@ pub(super) fn open_filtered_read_ctx(
         // Agree before routing, retaining the original checkout's shorthand and errors.
         let (registry, shorthand) = match open_ctx(dir, host.clone()) {
             Ok(ctx) => (ctx.registry, ctx.shorthand),
-            Err(Error::NoProject(_)) => (Registry::load()?, Shorthand::new(start_dir(dir)?)),
+            Err(Error::NoProject(_) | Error::NoProjectEmptyGit { .. }) => {
+                (Registry::load()?, Shorthand::new(start_dir(dir)?))
+            }
             Err(error) => return Err(error),
         };
         let parent = parse_id(&registry, &shorthand, parent)?;

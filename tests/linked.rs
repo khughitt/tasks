@@ -962,6 +962,16 @@ fn a_full_id_routes_through_the_registry_beneath_an_empty_dot_git() {
     let notes = env.json(&proj, &["show", &id])["task"]["notes"].to_string();
     assert!(notes.contains("from beneath"), "{notes}");
 
+    // Id-valued read filters route the same way, alone or together.
+    for args in [
+        &["list", "--parent", &id][..],
+        &["list", "--under", &id],
+        &["list", "--parent", &id, "--under", &id],
+    ] {
+        let out = env.json(&sub, args);
+        assert!(warned(&out), "{args:?}: {out}");
+    }
+
     // Commands with no full id keep the error, which now leads with the checkout.
     let detail = io_detail(&env, &sub, &["list"]);
     assert!(detail.contains("tasks -C <checkout>"), "{detail}");
@@ -993,6 +1003,35 @@ fn an_in_tree_config_beneath_an_empty_dot_git_opens_locally() {
     let shown = env.json(&proj, &["show", &id]);
     assert_eq!(shown["warnings"], serde_json::json!([]), "{shown}");
     assert_eq!(env.json(&proj, &["list"])["tasks"][0]["id"], id.as_str());
+}
+
+/// Git walks past a broken `.git` to look further up, so a broken marker above an empty
+/// one is still broken metadata: full-id commands keep the error.
+#[test]
+fn a_broken_dot_git_above_an_empty_one_still_fails() {
+    let env = TestEnv::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let proj = project(&env, &base, "zz", None);
+    let id = env.json(&proj, &["add", "kept"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let broken = base.join("outer/.git");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("config"), "kept\n").unwrap();
+    let empty = base.join("outer/inner/.git");
+    std::fs::create_dir_all(&empty).unwrap();
+    let sub = base.join("outer/inner/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let detail = io_detail(&env, &sub, &["show", &id]);
+    assert!(
+        detail.contains(&format!(
+            "{}, is not a repository git can read",
+            broken.display()
+        )),
+        "{detail}"
+    );
 }
 
 /// A non-empty marker is broken metadata: full-id commands keep the error.

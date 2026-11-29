@@ -373,11 +373,11 @@ for safe Git integration and the separate plan-review gate.
 
 A full id routes the same way from beneath an empty `.git` directory, which git
 itself takes for absent: when no project config lies above the current
-directory, a command given a full id (`show`, `note`, `attach`, ...) follows the
-registry and warns naming the marker. A `.git` that is not empty, or cannot be
-read, is broken metadata and stays an `io` error for every command, as does an
-empty one for commands with no full id (including bare suffixes and id-valued
-read filters). Those errors lead with running from the project's checkout,
+directory, a command given a full id (`show`, `note`, `attach`, ..., and the
+id-valued read filters `--parent` and `--under`) follows the registry and warns
+naming the marker. A `.git` that is not empty, or cannot be read, anywhere git
+examined is broken metadata and stays an `io` error for every command, as does an
+empty one for commands with no full id, bare suffixes included. Those errors lead with running from the project's checkout,
 `tasks -C <checkout> ...`, with an absolute `attach` source, since a relative one
 resolves against the current directory; removing an empty marker with `rmdir`
 is offered only when no repository belongs there.
