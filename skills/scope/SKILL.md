@@ -8,6 +8,10 @@ description: Use when asked to scope captured ideas, review an idea backlog for 
 Turn one bounded idea cluster into evidence-backed next actions and handoffs. Invoke deliberately:
 
     /scope [<id>... | --tag <tag>] [--project <prefix>]
+    /scope --sweep [--limit <members>]
+
+On Codex, use `$scope` in place of `/scope`. For `--sweep`, read [sweep.md](sweep.md)
+before selecting work. It coordinates ordinary single-project passes across the review queue.
 
 Do not ask the user to choose a cluster. Do not `tasks start` selected ideas: this is a
 review pass, and each member must remain unclaimed until its verdict is written.
