@@ -545,7 +545,7 @@ fn wrap_with_prefix(text: &str, first: &str, rest: &str, width: usize) -> String
 }
 
 /// The heading's line (two when scaled: the heading, then its rail), indented by `lead`.
-fn heading_lines(
+pub(crate) fn heading_lines(
     heading: &Heading,
     lead: usize,
     width: Option<usize>,

@@ -200,7 +200,10 @@ Very deep rows keep the nearest guides that fit alongside the ID. IDs stay whole
 in the output so they can be copied even when the terminal soft-wraps them.
 Standalone tasks and subtrees whose parent is missing appear below the main
 tree. In `prime`, standalone ready tasks appear in Ready and other ungrouped
-tasks follow the roadmap. When any displayed goal is present, a wrapping legend
+tasks follow the roadmap. The **Ungrouped tasks** heading aligns with the task
+IDs and uses lane heading size. Within a subtree, branches with visible children
+come before sibling leaves, with each group keeping its existing order.
+When any displayed goal is present, a wrapping legend
 at the bottom explains `work`, local containment in `prime`, and the `+N` and
 `?N` markers when present. Empty trees stay empty and leaves-only views omit
 the legend. Work metadata is

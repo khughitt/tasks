@@ -7820,6 +7820,8 @@ fn tree_all_projects_groups_by_project_in_registry_order() {
 
 #[test]
 fn orphaned_tasks_are_roots_in_tree_and_roadmap() {
+    use unicode_width::UnicodeWidthStr as _;
+
     let mut env = TestEnv::new();
     let dir = env.init("sci");
     let goal = id_of(env.json(&dir, &["add", "Goal"]));
@@ -7836,9 +7838,17 @@ fn orphaned_tasks_are_roots_in_tree_and_roadmap() {
 
     for command in ["tree", "prime"] {
         let pretty = env.pretty(&dir, &[command]);
+        let heading = pretty
+            .lines()
+            .find(|line| line.trim_start() == "Ungrouped tasks:")
+            .unwrap_or_else(|| panic!("missing Ungrouped tasks heading in {pretty}"));
         let (tree, ungrouped) = pretty
-            .split_once("\nungrouped tasks:\n")
+            .split_once(heading)
             .unwrap_or_else(|| panic!("missing ungrouped section in {pretty}"));
+        let first_row = ungrouped.lines().find(|line| line.contains(&mid)).unwrap();
+        let heading_prefix = heading.strip_suffix("Ungrouped tasks:").unwrap();
+        let (row_prefix, _) = first_row.split_once(&mid).unwrap();
+        assert_eq!(heading_prefix.width(), row_prefix.width(), "{pretty}");
         assert!(tree.contains(&lane), "{pretty}");
         assert!(
             !tree.contains(&mid) && !tree.contains(&standalone),
@@ -7849,16 +7859,62 @@ fn orphaned_tasks_are_roots_in_tree_and_roadmap() {
             "{pretty}"
         );
         assert!(ungrouped.contains(&format!("└─ {kid}")), "{pretty}");
+
+        let scaled = env
+            .cmd(&dir)
+            .env("TASKS_TEXT_SIZING", "always")
+            .env("COLUMNS", "40")
+            .args(["--pretty", "--color", "always", command])
+            .output()
+            .unwrap();
+        assert!(scaled.status.success(), "{scaled:?}");
+        let scaled = String::from_utf8(scaled.stdout).unwrap();
+        assert!(
+            scaled.contains("\x1b]66;s=2:n=3:d=4:w=7:v=2;Ungrouped\x07"),
+            "{scaled:?}"
+        );
     }
     let subtree = env.pretty(&dir, &["tree", &kid]);
     assert!(
-        subtree.contains(&kid) && !subtree.contains("ungrouped tasks:"),
+        subtree.contains(&kid) && !subtree.contains("Ungrouped tasks:"),
         "{subtree}"
     );
 
     // kid's own parent (mid) still exists; the walk only runs into the missing
     // grandparent (goal), so the write still succeeds.
     env.json(&dir, &["note", &kid, "still writable"]);
+}
+
+#[test]
+fn pretty_tree_puts_nested_branches_before_sibling_leaves() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let root = id_of(env.json(&dir, &["add", "Root"]));
+    let parent = id_of(env.json(&dir, &["add", "Parent", "--parent", &root]));
+    let first = id_of(env.json(&dir, &["add", "First", "--parent", &parent, "-p", "0"]));
+    let last = id_of(env.json(&dir, &["add", "Last", "--parent", &parent, "-p", "1"]));
+    let branch = id_of(env.json(&dir, &["add", "Branch", "--parent", &parent, "-p", "4"]));
+    let child = id_of(env.json(&dir, &["add", "Child", "--parent", &branch]));
+
+    for (command, roots) in [("tree", "nodes"), ("prime", "roadmap")] {
+        let json = env.json(&dir, &[command]);
+        let siblings = &json[roots][0]["children"][0]["children"];
+        assert_eq!(siblings[0]["id"], first, "{json}");
+        assert_eq!(siblings[2]["id"], branch, "{json}");
+
+        let pretty = env.pretty(&dir, &[command]);
+        let line = |marker: &str, id: &str| {
+            pretty
+                .find(&format!("{marker} {id}"))
+                .unwrap_or_else(|| panic!("missing {marker} {id} in {pretty}"))
+        };
+        assert!(
+            line("├─", &branch) < line("└─", &child)
+                && line("└─", &child) < line("├─", &first)
+                && line("├─", &first) < line("└─", &last),
+            "{pretty}"
+        );
+    }
 }
 
 #[test]

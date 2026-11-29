@@ -22,6 +22,17 @@ fn is_grouped_root(node: &TreeNode) -> bool {
     node.summary.goal && node.summary.parent.is_none()
 }
 
+fn ungrouped_heading(marks: Marks, painter: &Painter, layout: &crate::table::Layout) -> String {
+    let heading = crate::table::Heading {
+        prefix: present::review_mark(false, marks.review).text,
+        title: "Ungrouped tasks:".into(),
+        role: Role::LaneHeading,
+        color: None,
+        rail: String::new(),
+    };
+    crate::table::heading_lines(&heading, marks.leading_type_width(), layout.width, painter)
+}
+
 fn render_goal_legend(
     works: &[&GoalWork],
     describe_tree: bool,
@@ -863,10 +874,8 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 "{listed_under_ready} childless root(s) are listed under ready\n"
             ));
             if !ungrouped.is_empty() {
-                rendered.push_str(&format!(
-                    "\n{}\n",
-                    painter.paint(Style::Emphasis, "ungrouped tasks:")
-                ));
+                rendered.push('\n');
+                rendered.push_str(&ungrouped_heading(marks, painter, layout));
                 rendered.push_str(&section(&ungrouped));
             }
             rendered.push_str(&format!(
@@ -975,10 +984,8 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let mut rendered = section(&rows);
             if !ungrouped.is_empty() {
                 if !rows.is_empty() {
-                    rendered.push_str(&format!(
-                        "\n{}\n",
-                        painter.paint(Style::Emphasis, "ungrouped tasks:")
-                    ));
+                    rendered.push('\n');
+                    rendered.push_str(&ungrouped_heading(marks, painter, layout));
                 }
                 rendered.push_str(&section(&ungrouped));
             }
@@ -1261,6 +1268,14 @@ impl Marks {
             kind: self.kind.or(other.kind),
         }
     }
+
+    fn leading_type_width(self) -> usize {
+        if matches!(self.kind, Some(TypeColumn::Leading)) {
+            3
+        } else {
+            0
+        }
+    }
 }
 
 fn any_needs_review_tree(nodes: &[TreeNode]) -> bool {
@@ -1514,12 +1529,10 @@ fn tree_rows(
 ) {
     let depth = rails.len();
     let pad = if marks.review { "  " } else { "" };
-    let lead = if matches!(marks.kind, Some(TypeColumn::Leading)) {
-        3
-    } else {
-        0
-    };
-    for (index, node) in nodes.iter().enumerate() {
+    let lead = marks.leading_type_width();
+    let branches = nodes.iter().filter(|node| !node.children.is_empty());
+    let leaves = nodes.iter().filter(|node| node.children.is_empty());
+    for (index, node) in branches.chain(leaves).enumerate() {
         let has_more = index + 1 < nodes.len();
         let summary = &node.summary;
         let key_width = lead + pad.len() + summary.id.len();
