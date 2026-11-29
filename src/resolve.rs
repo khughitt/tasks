@@ -876,8 +876,7 @@ mod tests {
         assert_eq!(files.len(), 4);
         for entry in files {
             let pid = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"));
-            assert!(state.is_err() || state.unwrap().rsplit_once(") ").unwrap().1.starts_with('Z'));
+            crate::doc_fetch::assert_not_running(pid.parse().expect("fixture wrote a PID"));
         }
     }
 

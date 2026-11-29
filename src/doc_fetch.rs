@@ -374,6 +374,32 @@ fn fetch_inner(
 }
 
 #[cfg(test)]
+pub(crate) fn assert_not_running(pid: libc::pid_t) {
+    // Waiting for the group leader does not wait for its descendants to exit.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let path = format!("/proc/{pid}/stat");
+    loop {
+        match std::fs::read_to_string(&path) {
+            Ok(stat) => {
+                let (_, fields) = stat.rsplit_once(") ").expect("process stat has a state");
+                if fields.starts_with('Z') {
+                    return;
+                }
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return;
+            }
+            Err(error) => panic!("could not read {path}: {error}"),
+        }
+        assert!(Instant::now() < deadline, "child {pid} remains running");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::resolve::DocRead;
@@ -564,18 +590,6 @@ mod tests {
         );
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
         assert_not_running(pid);
-    }
-
-    fn assert_not_running(pid: i32) {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"));
-            if state.is_err() || state.unwrap().rsplit_once(") ").unwrap().1.starts_with('Z') {
-                return;
-            }
-            assert!(Instant::now() < deadline, "child {pid} remains running");
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 
     #[test]
