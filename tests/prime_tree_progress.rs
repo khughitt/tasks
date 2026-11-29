@@ -852,7 +852,15 @@ fn progress_display_legends_and_width() {
     let base = "work: done/total local descendants and declared pieces";
 
     let tree_base = env.pretty(&aa, &["tree"]);
-    assert!(tree_base.starts_with(&format!("{base}\n")), "{tree_base:?}");
+    assert!(
+        tree_base.trim_start().starts_with("Plain goal\n"),
+        "{tree_base:?}"
+    );
+    assert_eq!(
+        tree_base.trim_end().lines().last(),
+        Some(base),
+        "{tree_base:?}"
+    );
     assert!(!tree_base.contains("+N: ideas"), "{tree_base}");
     assert!(
         !tree_base.contains("?N: unresolved declared pieces"),
@@ -863,9 +871,12 @@ fn progress_display_legends_and_width() {
     let lines: Vec<&str> = prime_base.lines().collect();
     assert_eq!(lines[0], "project aa");
     assert!(lines[1].starts_with("idea "), "{prime_base}");
-    assert_eq!(lines[2], format!("{base}; tree: local containment"));
-    assert_eq!(lines[3], "");
-    assert_eq!(lines[4], "closeout:");
+    assert_eq!(lines[2], "");
+    assert_eq!(lines[3], "closeout:");
+    assert_eq!(
+        prime_base.trim_end().lines().last().unwrap(),
+        format!("{base}; tree: local containment")
+    );
 
     // Add an idea -> appends `; +N: ideas` only.
     let _idea = add(
@@ -876,7 +887,9 @@ fn progress_display_legends_and_width() {
     );
     let with_ideas = env.pretty(&aa, &["tree"]);
     assert!(
-        with_ideas.starts_with(&format!("{base}; +N: ideas\n")),
+        with_ideas
+            .trim_end()
+            .ends_with(&format!("{base}; +N: ideas")),
         "{with_ideas:?}"
     );
 

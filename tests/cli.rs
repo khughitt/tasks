@@ -7823,14 +7823,39 @@ fn orphaned_tasks_are_roots_in_tree_and_roadmap() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");
     let goal = id_of(env.json(&dir, &["add", "Goal"]));
-    let mid = id_of(env.json(&dir, &["add", "Mid", "--parent", &goal]));
+    let mid = id_of(env.json(&dir, &["add", "Mid", "--parent", &goal, "-p", "0"]));
     let kid = id_of(env.json(&dir, &["add", "Kid", "--parent", &mid]));
+    let standalone = id_of(env.json(&dir, &["add", "Standalone", "--status", "idea", "-p", "1"]));
+    let lane = id_of(env.json(&dir, &["add", "Lane", "--lane", "-p", "4"]));
     std::fs::remove_file(dir.join(format!("tasks/{goal}.md"))).unwrap();
     let tree = env.json(&dir, &["tree"]);
     assert_eq!(tree["nodes"][0]["id"], mid, "{tree}");
     assert_eq!(tree["nodes"][0]["children"][0]["id"], kid, "{tree}");
     let prime = env.json(&dir, &["prime"]);
     assert_eq!(prime["roadmap"][0]["id"], mid, "{prime}");
+
+    for command in ["tree", "prime"] {
+        let pretty = env.pretty(&dir, &[command]);
+        let (tree, ungrouped) = pretty
+            .split_once("\nungrouped tasks:\n")
+            .unwrap_or_else(|| panic!("missing ungrouped section in {pretty}"));
+        assert!(tree.contains(&lane), "{pretty}");
+        assert!(
+            !tree.contains(&mid) && !tree.contains(&standalone),
+            "{pretty}"
+        );
+        assert!(
+            ungrouped.contains(&mid) && ungrouped.contains(&standalone),
+            "{pretty}"
+        );
+        assert!(ungrouped.contains(&format!("└─ {kid}")), "{pretty}");
+    }
+    let subtree = env.pretty(&dir, &["tree", &kid]);
+    assert!(
+        subtree.contains(&kid) && !subtree.contains("ungrouped tasks:"),
+        "{subtree}"
+    );
+
     // kid's own parent (mid) still exists; the walk only runs into the missing
     // grandparent (goal), so the write still succeeds.
     env.json(&dir, &["note", &kid, "still writable"]);

@@ -198,12 +198,12 @@ alongside wrapped rows. When the table is too wide for the terminal, `tree` and
 `prime`'s roadmap put metadata below each task and wrap titles under their branch.
 Very deep rows keep the nearest guides that fit alongside the ID. IDs stay whole
 in the output so they can be copied even when the terminal soft-wraps them.
-When any displayed goal is present, a wrapping
-legend (`work: done/total local descendants and declared pieces`, with
-`; tree: local containment` in `prime` and `; +N: ideas` and
-`; ?N: unresolved declared pieces` when displayed) appears after `prime`'s top
-summary block or before `tree`'s table;
-empty trees stay empty and leaves-only views omit the legend. Work metadata is
+Standalone tasks and subtrees whose parent is missing appear below the main
+tree. In `prime`, standalone ready tasks appear in Ready and other ungrouped
+tasks follow the roadmap. When any displayed goal is present, a wrapping legend
+at the bottom explains `work`, local containment in `prime`, and the `+N` and
+`?N` markers when present. Empty trees stay empty and leaves-only views omit
+the legend. Work metadata is
 computed only for resolved pretty output (`--pretty` or `TASKS_FORMAT=pretty`);
 JSON shapes and `prime --summary` are unchanged.
 

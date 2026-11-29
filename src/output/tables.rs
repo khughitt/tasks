@@ -18,6 +18,10 @@ fn collect_tree_goal_work<'a>(nodes: &'a [TreeNode], out: &mut Vec<&'a GoalWork>
     }
 }
 
+fn is_grouped_root(node: &TreeNode) -> bool {
+    node.summary.goal && node.summary.parent.is_none()
+}
+
 fn render_goal_legend(
     works: &[&GoalWork],
     describe_tree: bool,
@@ -716,11 +720,17 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let ready_ids: std::collections::HashSet<&str> =
                 o.ready.iter().map(|row| row.id.as_str()).collect();
             let mut roadmap = Vec::new();
+            let mut ungrouped = Vec::new();
             let mut listed_under_ready = 0;
             let mut displayed_works: Vec<&GoalWork> = Vec::new();
             displayed_works.extend(o.closeout.iter().filter_map(|r| r.goal_work.as_ref()));
             displayed_works.extend(o.lanes.iter().filter_map(|r| r.lane.goal_work.as_ref()));
             for node in &o.roadmap {
+                let rows = if is_grouped_root(node) {
+                    &mut roadmap
+                } else {
+                    &mut ungrouped
+                };
                 if node.summary.goal_work.is_some() {
                     collect_tree_goal_work(std::slice::from_ref(node), &mut displayed_works);
                     let mut rails = Vec::new();
@@ -730,15 +740,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                         painter,
                         marks,
                         layout.width,
-                        &mut roadmap,
+                        rows,
                     );
                 } else if ready_ids.contains(node.summary.id.as_str()) {
                     listed_under_ready += 1;
                 } else {
-                    if let Some(work) = &node.summary.goal_work {
-                        displayed_works.push(work);
-                    }
-                    roadmap.push(task_row(
+                    rows.push(task_row(
                         &node.summary,
                         DateColumn::Updated,
                         painter,
@@ -754,7 +761,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let doing = rows_of(&o.doing);
             let mut shared = crate::table::shared_widths(
                 &columns,
-                &[&closeout, &roadmap, &ready, &doing],
+                &[&closeout, &roadmap, &ungrouped, &ready, &doing],
                 layout.headers,
             );
             let pad = if marks.review { 2 } else { 0 };
@@ -830,10 +837,6 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 rendered.push_str(&line);
                 rendered.push('\n');
             }
-            if let Some(legend) = render_goal_legend(&displayed_works, true, painter, layout) {
-                rendered.push_str(&legend);
-            }
-
             rendered.push_str(&format!(
                 "\n{}\n",
                 painter.paint(Style::Emphasis, "closeout:")
@@ -859,6 +862,13 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             rendered.push_str(&format!(
                 "{listed_under_ready} childless root(s) are listed under ready\n"
             ));
+            if !ungrouped.is_empty() {
+                rendered.push_str(&format!(
+                    "\n{}\n",
+                    painter.paint(Style::Emphasis, "ungrouped tasks:")
+                ));
+                rendered.push_str(&section(&ungrouped));
+            }
             rendered.push_str(&format!(
                 "\n{}\n",
                 painter.paint(Style::Emphasis, "parked:")
@@ -874,6 +884,10 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             rendered.push_str(&section(&ready));
             rendered.push_str(&format!("\n{}\n", painter.paint(Style::Emphasis, "doing:")));
             rendered.push_str(&section(&doing));
+            if let Some(legend) = render_goal_legend(&displayed_works, true, painter, layout) {
+                rendered.push('\n');
+                rendered.push_str(&legend);
+            }
             rendered
         }
         Output::Lanes(o) => lane_table(&o.lanes, painter, layout, None, true, false, false),
@@ -935,20 +949,45 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 return String::new();
             }
             let marks = Marks::of_tree(&o.nodes, TypeColumn::Leading);
+            let columns = task_columns(marks, true);
             let mut rows = Vec::new();
-            let mut rails = Vec::new();
-            tree_rows(&o.nodes, &mut rails, None, painter, marks, layout.width, &mut rows);
+            let mut ungrouped = Vec::new();
+            for node in &o.nodes {
+                let section = if is_grouped_root(node) {
+                    &mut rows
+                } else {
+                    &mut ungrouped
+                };
+                tree_rows(
+                    std::slice::from_ref(node),
+                    &mut Vec::new(),
+                    None,
+                    painter,
+                    marks,
+                    layout.width,
+                    section,
+                );
+            }
+            let shared = crate::table::shared_widths(&columns, &[&rows, &ungrouped], layout.headers);
+            let section = |rows: &[crate::table::Row]| {
+                crate::table::render(&columns, rows, layout, Some(&shared), painter)
+            };
+            let mut rendered = section(&rows);
+            if !ungrouped.is_empty() {
+                if !rows.is_empty() {
+                    rendered.push_str(&format!(
+                        "\n{}\n",
+                        painter.paint(Style::Emphasis, "ungrouped tasks:")
+                    ));
+                }
+                rendered.push_str(&section(&ungrouped));
+            }
             let mut displayed_works = Vec::new();
             collect_tree_goal_work(&o.nodes, &mut displayed_works);
-            let mut rendered =
-                render_goal_legend(&displayed_works, false, painter, layout).unwrap_or_default();
-            rendered.push_str(&crate::table::render(
-                &task_columns(marks, true),
-                &rows,
-                layout,
-                None,
-                painter,
-            ));
+            if let Some(legend) = render_goal_legend(&displayed_works, false, painter, layout) {
+                rendered.push('\n');
+                rendered.push_str(&legend);
+            }
             rendered
         }
         Output::Tags(o) => {
