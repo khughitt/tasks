@@ -194,19 +194,21 @@ pub fn open_id_unlocked_ctx(dir: Option<&Path>, id: &str, host: Arc<HostConfig>)
 fn open_id_ctx_unwarned(dir: Option<&Path>, id: &str, host: Arc<HostConfig>) -> Result<Ctx> {
     let mut ctx = match open_ctx(dir, host.clone()) {
         Ok(ctx) => ctx,
-        Err(Error::NoProject(_)) => {
+        Err(error @ (Error::NoProject(_) | Error::NoProjectEmptyGit { .. })) => {
             let registry = Registry::load()?;
             let shorthand = Shorthand::new(start_dir(dir)?);
             let id = parse_id(&registry, &shorthand, id)?;
             let project = crate::scope::open_registered(&registry, &id.prefix, Origin::Id(&id))?;
-            let routing = Routing::Registered(id.prefix);
-            return Ok(Ctx::new(
-                project,
-                registry,
-                routing,
-                shorthand,
-                host.clone(),
-            ));
+            let routing = Routing::Registered(id.prefix.clone());
+            let mut ctx = Ctx::new(project, registry, routing, shorthand, host.clone());
+            if let Error::NoProjectEmptyGit { marker, .. } = error {
+                ctx.warnings.push(format!(
+                    "{} is an empty directory, which git does not take for a repository; \
+                     {id} was routed through the registry",
+                    marker.display()
+                ));
+            }
+            return Ok(ctx);
         }
         Err(error) => return Err(error),
     };

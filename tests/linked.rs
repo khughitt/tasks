@@ -917,6 +917,113 @@ fn an_empty_ancestor_dot_git_is_named_with_how_to_clear_it() {
     );
 }
 
+/// A full id names its project, so beneath an empty `.git` (which git takes for absent)
+/// it routes through the registry with a warning; a scoped command still fails.
+#[test]
+fn a_full_id_routes_through_the_registry_beneath_an_empty_dot_git() {
+    let env = TestEnv::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let proj = project(&env, &base, "zz", None);
+    let id = env.json(&proj, &["add", "routed"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let marker = base.join("marker/.git");
+    std::fs::create_dir_all(&marker).unwrap();
+    let sub = base.join("marker/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let evidence = sub.join("ev.txt");
+    std::fs::write(&evidence, "evidence\n").unwrap();
+    let warned = |out: &serde_json::Value| {
+        out["warnings"].as_array().unwrap().iter().any(|w| {
+            w.as_str()
+                .unwrap()
+                .contains(&format!("{}", marker.display()))
+        })
+    };
+
+    let shown = env.json(&sub, &["show", &id]);
+    assert_eq!(shown["task"]["id"], id.as_str(), "{shown}");
+    assert!(warned(&shown), "{shown}");
+    assert!(warned(&env.json(&sub, &["note", &id, "from beneath"])));
+    let attached = env.json(
+        &sub,
+        &[
+            "attach",
+            &id,
+            evidence.to_str().unwrap(),
+            "--name",
+            "ev.txt",
+        ],
+    );
+    assert!(warned(&attached), "{attached}");
+    assert!(proj.join(format!("tasks/files/{id}/ev.txt")).is_file());
+    let notes = env.json(&proj, &["show", &id])["task"]["notes"].to_string();
+    assert!(notes.contains("from beneath"), "{notes}");
+
+    // Commands with no full id keep the error, which now leads with the checkout.
+    let detail = io_detail(&env, &sub, &["list"]);
+    assert!(detail.contains("tasks -C <checkout>"), "{detail}");
+    assert!(
+        detail.find("tasks -C").unwrap() < detail.find("rmdir").unwrap(),
+        "{detail}"
+    );
+    // A bare suffix names no project: the marker keeps its error, a plain directory
+    // stays `invalid_id`.
+    let suffix = id.rsplit('-').next().unwrap();
+    assert!(io_detail(&env, &sub, &["show", suffix]).contains("tasks -C <checkout>"));
+    assert_eq!(env.fail(&base, &["show", suffix]), "invalid_id");
+    assert!(std::fs::read_dir(&marker).unwrap().next().is_none());
+}
+
+/// A config found by the directory walk wins before git discovery ever runs, so a
+/// project beneath an empty `.git` opens locally, without the routing warning.
+#[test]
+fn an_in_tree_config_beneath_an_empty_dot_git_opens_locally() {
+    let env = TestEnv::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let proj = project(&env, &base, "zz", None);
+    let id = env.json(&proj, &["add", "local"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::create_dir(base.join(".git")).unwrap();
+    let shown = env.json(&proj, &["show", &id]);
+    assert_eq!(shown["warnings"], serde_json::json!([]), "{shown}");
+    assert_eq!(env.json(&proj, &["list"])["tasks"][0]["id"], id.as_str());
+}
+
+/// A non-empty marker is broken metadata: full-id commands keep the error.
+#[test]
+fn a_full_id_beneath_a_broken_dot_git_still_fails() {
+    let env = TestEnv::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let proj = project(&env, &base, "zz", None);
+    let id = env.json(&proj, &["add", "kept"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let marker = base.join("broken/.git");
+    std::fs::create_dir_all(&marker).unwrap();
+    std::fs::write(marker.join("config"), "kept\n").unwrap();
+    let sub = base.join("broken/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    for args in [&["show", &id][..], &["note", &id, "never"]] {
+        let detail = io_detail(&env, &sub, args);
+        assert!(
+            detail.contains("is not a repository git can read"),
+            "{detail}"
+        );
+        assert!(detail.contains("tasks -C <checkout>"), "{detail}");
+        assert!(!detail.contains("rmdir"), "{detail}");
+    }
+    let notes = env.json(&proj, &["show", &id])["task"]["notes"].to_string();
+    assert!(!notes.contains("never"), "{notes}");
+}
+
 #[test]
 fn a_broken_ancestor_dot_git_is_named_for_inspection_never_removal() {
     let env = TestEnv::new();

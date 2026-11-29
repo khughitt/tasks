@@ -186,6 +186,18 @@ pub enum Error {
     StagedSnapshot(String),
     #[error("io: {0}")]
     Io(String),
+    /// Git discovery stopped at a `.git` that is an empty directory, which git itself
+    /// takes for absent; reported as `io` like any other unreadable marker.
+    #[error("io: {detail}")]
+    EmptyGitMarker { marker: PathBuf, detail: String },
+    /// No `tasks/.config.toml` above `dir`, and git discovery stopped at an empty `.git`
+    /// directory: full-id commands route through the registry, everything else fails `io`.
+    #[error("io: {detail}")]
+    NoProjectEmptyGit {
+        dir: PathBuf,
+        marker: PathBuf,
+        detail: String,
+    },
 }
 
 impl From<std::io::Error> for Error {
@@ -310,6 +322,19 @@ impl Error {
             Error::CheckoutMissing(detail) => Error::CheckoutMissing(detail + suffix),
             Error::WorktreeOrphaned(detail) => Error::WorktreeOrphaned(detail + suffix),
             Error::Io(detail) => Error::Io(detail + suffix),
+            Error::EmptyGitMarker { marker, detail } => Error::EmptyGitMarker {
+                marker,
+                detail: detail + suffix,
+            },
+            Error::NoProjectEmptyGit {
+                dir,
+                marker,
+                detail,
+            } => Error::NoProjectEmptyGit {
+                dir,
+                marker,
+                detail: detail + suffix,
+            },
             error @ (Error::NoProject(_)
             | Error::SummaryRequiresJson
             | Error::SummaryTooLarge
@@ -419,7 +444,7 @@ impl Error {
             Error::ClipboardNoImage(_) => "clipboard_no_image",
             Error::ArchiveUnverified(_) => "archive_unverified",
             Error::StagedSnapshot(_) => "staged_snapshot",
-            Error::Io(_) => "io",
+            Error::Io(_) | Error::EmptyGitMarker { .. } | Error::NoProjectEmptyGit { .. } => "io",
         }
     }
 }

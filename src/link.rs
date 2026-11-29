@@ -27,7 +27,7 @@ impl GitTree {
     /// `None` when git says `dir` is not inside a repository and no ancestor git
     /// examined (below its ceilings and filesystem boundary) has a `.git` marker, or
     /// there is no git executable; broken metadata is an `io` error naming the nearest
-    /// marker.
+    /// marker, typed `EmptyGitMarker` when that marker is an empty directory.
     /// `LC_ALL=C` pins the message matched, as `Project::git_toplevel` does. One line per requested fact, in
     /// the order of the flags.
     pub fn of(dir: &Path) -> Result<Option<GitTree>> {
@@ -98,10 +98,16 @@ impl GitTree {
                     return Ok(None);
                 };
                 if discovery {
-                    return Err(Error::Io(format!(
-                        "{failed}; {}",
-                        obstruction(&marker, &metadata)
-                    )));
+                    let empty = if metadata.is_dir() {
+                        std::fs::read_dir(&marker).map(|mut entries| entries.next().is_none())
+                    } else {
+                        Ok(false)
+                    };
+                    let detail = format!("{failed}; {}", obstruction(&marker, &empty));
+                    return Err(match empty {
+                        Ok(true) => Error::EmptyGitMarker { marker, detail },
+                        _ => Error::Io(detail),
+                    });
                 }
             }
             if let Some(orphan) = orphaned(dir, &stderr) {
@@ -296,30 +302,29 @@ fn orphaned(dir: &Path, stderr: &str) -> Option<Error> {
 /// What to do about the `.git` marker git would not read. Only a directory confirmed
 /// empty is offered for removal; anything else may hold repository data, so it is
 /// named for inspection and never treated as absent.
-fn obstruction(marker: &Path, metadata: &std::fs::Metadata) -> String {
+fn obstruction(marker: &Path, empty: &std::io::Result<bool>) -> String {
     let parent = marker.parent().unwrap_or(marker);
+    let elsewhere = "run tasks from the project's checkout instead (`tasks -C <checkout> ...`; \
+                     give `attach` an absolute source, since a relative one resolves against \
+                     the current directory)";
     let inspect = format!(
-        "inspect it with `git -C {} status` and repair it; tasks will not treat it as absent",
+        "or inspect it with `git -C {} status` and repair it; tasks will not treat it as absent",
         parent.display()
     );
-    let empty = if metadata.is_dir() {
-        std::fs::read_dir(marker).map(|mut entries| entries.next().is_none())
-    } else {
-        Ok(false)
-    };
     match empty {
         Ok(true) => format!(
             "the nearest .git, {0}, is an empty directory, which git does not take for a \
-             repository; if no repository belongs at {1}, remove it with `rmdir {0}`",
+             repository; {elsewhere}; if no repository belongs at {1}, remove it with \
+             `rmdir {0}`",
             marker.display(),
             parent.display()
         ),
         Ok(false) => format!(
-            "the nearest .git, {}, is not a repository git can read; {inspect}",
+            "the nearest .git, {}, is not a repository git can read; {elsewhere}; {inspect}",
             marker.display()
         ),
         Err(error) => format!(
-            "the nearest .git, {}, could not be read ({error}); {inspect}",
+            "the nearest .git, {}, could not be read ({error}); {elsewhere}; {inspect}",
             marker.display()
         ),
     }

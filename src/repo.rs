@@ -1102,7 +1102,17 @@ impl Project {
             }
             directory = path.parent();
         }
-        if let Some(tree) = crate::link::GitTree::of(&start)? {
+        let tree = match crate::link::GitTree::of(&start) {
+            Err(Error::EmptyGitMarker { marker, detail }) => {
+                return Err(Error::NoProjectEmptyGit {
+                    dir: start,
+                    marker,
+                    detail,
+                });
+            }
+            tree => tree?,
+        };
+        if let Some(tree) = tree {
             let registry = load()?;
             let locate = if checking {
                 crate::link::project_of_tree_for_check
