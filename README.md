@@ -25,20 +25,26 @@ To install several guild tools together, give your agent the [guild installation
 
 ### 1. Install
 
-With a Rust toolchain and just:
+Prerequisites: Linux, Git, current stable Rust/Cargo with a system linker,
+Python 3.11+ (the recipes' timing and check tools) and [just](https://github.com/casey/just).
 
 ```sh
 git clone https://github.com/khughitt/tasks ~/.local/src/tasks
 cd ~/.local/src/tasks
 just setup
 just install
-just install-skills
+tasks --version
 ```
 
-The binary has no service dependency. `just install` runs `cargo install --locked --path .` with checked dependency versions.
-`install-skills` links each shipped skill into `~/.claude/skills` and
-`~/.agents/skills`. A pinned per-project setup keeps a full checkout at the desired
-revision and links the selected skill from the project's .claude/skills/:
+The binary has no service dependency. `just install` runs `cargo install --locked --path .`
+with checked dependency versions and puts `tasks` in Cargo's bin directory
+(`~/.cargo/bin` unless `CARGO_INSTALL_ROOT` or `CARGO_HOME` says otherwise); that
+directory must be on `PATH`. Keep the checkout: the skills and documentation live there.
+
+Agent skills are optional. `just install-skills` links each shipped skill into
+`~/.claude/skills` and `~/.agents/skills`, writing into both agent homes. A pinned
+per-project setup keeps a full checkout at the desired revision and links the
+selected skill from the project's .claude/skills/:
 
 ```sh
 mkdir -p <project>/.claude/skills
@@ -50,10 +56,16 @@ through the skill link into the checkout. Reinstall the binary with `just instal
 
 ### 2. Initialize a project
 
+Start in a Git repository with at least one commit:
+
 ```sh
 cd <project>
+git rev-parse HEAD   # fails in a repository without a first commit
 tasks init --prefix demo
+tasks list
 ```
+
+For a throwaway trial, create one first: `git init demo && cd demo && git commit --allow-empty -m init`.
 
 A prefix is a letter followed by one to seven lowercase letters/digits. Init
 creates task records and document roots and registers the project on this host.
