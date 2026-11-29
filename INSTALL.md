@@ -25,7 +25,7 @@ The public steps below use Git over HTTPS and need no GitHub account. They assum
 | --- | --- | --- |
 | tasks | Tracker executable | Git, current stable Rust/Cargo with a system linker, Python 3.11+, just |
 | relay | CLI for the local agent registry | Git, Node.js 22+ and npm |
-| hq | Capability facts and session tools from the checkout | Git, Python 3.11+, just |
+| hq | Capability facts from the checkout | Git, Python 3.11+, just. Add tasks for session discovery |
 | lore | Instruction corpus and its consistency check | Git, Python 3.11+ |
 | ops, flows, obs, band | Capability-specific paths below | Source access and the prerequisites listed for each |
 
@@ -61,10 +61,9 @@ Expect a JSON registry snapshot. A new registry can be empty. This gives other p
 ```sh
 git clone --branch main https://github.com/khughitt/harness-quarters.git "$srcdir/hq"
 (cd "$srcdir/hq" && just setup && tools/harness-facts check)
-"$srcdir/hq/tools/hq" sessions -n 1
 ```
 
-Setup configures hooks and a Git filter inside the checkout. The facts check validates the supplied capability inventory. The session listing can report absent harness homes on a fresh machine. Full home linking needs the owners and files named in `links.toml`, including projects outside this guide, and operator-specific configuration. Review that manifest and use its preview before choosing to adopt any links. [Home links](https://github.com/khughitt/harness-quarters/blob/main/docs/home-links.md)
+Setup configures hooks and a Git filter inside the checkout. The facts check validates the supplied capability inventory. With tasks on PATH, run `"$srcdir/hq/tools/hq" sessions -n 1` to list sessions. hq uses tasks to resolve session working directories; an empty home can return a successful empty listing without exercising this dependency. Full home linking needs the owners and files named in `links.toml`, including projects outside this guide, and operator-specific configuration. Review that manifest and use its preview before choosing to adopt any links. [Home links](https://github.com/khughitt/harness-quarters/blob/main/docs/home-links.md)
 
 ### lore
 
@@ -93,12 +92,29 @@ For an obs fixture check, start in the obs checkout after setup. Use an empty te
   set -eu
   smoke=$(mktemp -d)
   trap 'rm -rf -- "$smoke"' EXIT
-  mkdir -p "$smoke/home" "$smoke/config" "$smoke/state"
-  export HOME="$smoke/home" XDG_CONFIG_HOME="$smoke/config" XDG_STATE_HOME="$smoke/state"
-  export OBS_CODEX_SESSIONS="$PWD/tests/fixtures/session-logs/home/.codex/sessions"
-  bin/obs --state-dir "$smoke/index" index --harness codex --json
-  bin/obs --state-dir "$smoke/index" index-state --json
-  bin/obs --state-dir "$smoke/index" report context --json
+  mkdir -p "$smoke/home"
+  fixture_obs() {
+    env -i PATH="$PATH" HOME="$smoke/home" XDG_DATA_HOME="$smoke/data" \
+      XDG_CONFIG_HOME="$smoke/config" XDG_STATE_HOME="$smoke/state" \
+      OBS_CODEX_SESSIONS="$PWD/tests/fixtures/session-logs/home/.codex/sessions" \
+      bin/obs --state-dir "$smoke/index" "$@"
+  }
+  fixture_obs index --harness codex --json > "$smoke/index.json"
+  fixture_obs index-state --json > "$smoke/state.json"
+  python3 - "$smoke" <<'CHECK'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+indexed = json.loads((root / "index.json").read_text())["files"]["codex"]["indexed"]
+files = json.loads((root / "state.json").read_text())["files"]
+ready = sum(row["harness"] == "codex" and row["ready"] is True for row in files)
+if (indexed, len(files), ready) != (3, 3, 3):
+    sys.exit(f"Expected three ready Codex fixtures. Indexed {indexed}, found {len(files)}, ready {ready}.")
+print("Indexed three Codex fixtures, all ready.")
+CHECK
+  fixture_obs report context --json
 )
 ```
 
