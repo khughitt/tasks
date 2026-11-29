@@ -28,14 +28,15 @@ Tests: `just test-one <name>` for a test-name filter, or `just test-one --test c
 for one integration test; runner arguments are forwarded intact and at least one is
 required. Run focused tests and mandatory hygiene before committing. A valid
 `.tt.toml` at the checkout's Git top level overrides the registered stage. Without
-an override, experimental and pre-release projects skip automatic local `test`,
-`test-fast`, and `check-code`. This project is registered as pre-release.
-Supported projects and unregistered checkouts run broad checks by default.
-Invalid overrides fail. When stage policy applies, an active registered
-project must declare a valid stage. A skip records a null outcome.
+an override, experimental and pre-release projects skip automatic local `test` and
+`test-fast`; `check-code` runs at every stage unless `broad_targets` lists it.
+This project is registered as pre-release. Supported projects and unregistered
+checkouts run broad checks by default. Invalid overrides fail. When stage policy
+applies, an active registered project must declare a valid stage. A skip records a
+null outcome.
 `test-fast` selects the fixed non-ignored suite; `test` includes the slow `#[ignore]`d
 exhaustive enumeration. `just test-full` is the untimed alias for `TT_FORCE=1 just test`;
-`TT_FORCE=1 just check-code` deliberately runs broad Rust checks locally.
+`just check-code` runs the Rust checks locally without `TT_FORCE=1`.
 Never run `cargo test` directly: the recipe records
 the run and stops git discovery at `$TMPDIR`, so a stray `.git` there cannot fail the
 fixtures. `just check` composes `just check-hygiene` (`tools/ops-check`,
@@ -48,10 +49,10 @@ and stays on the mandatory local path at every commit and push.
 through the vendored timing wrapper `tools/tt`; compositions (`check`, `gate`,
 `test-full`) add no enclosing timer (ops docs/specs/2026-09-04-test-ci-audit-design.md).
 The `hook-pre-commit`, `hook-pre-push`, and `hook-pre-push-fast` timers cover mandatory
-hygiene only, then call broad children separately. These durations are incomparable
-with the earlier whole-hook timing series. Guide/task-only commits retain hygiene
-alone; renames count on both sides and failed classification runs the full check.
-On a fresh clone, run `git config core.hooksPath .githooks` once.
+hygiene only, then call `check-code` and the test recipe separately. These durations
+are incomparable with the earlier whole-hook timing series. Guide/task-only commits
+retain hygiene alone; renames count on both sides and failed classification runs the
+full check. On a fresh clone, run `git config core.hooksPath .githooks` once.
 
 The `.github/workflows/ci.yml` runs on every branch push (including nested
 names) and manual dispatch, on `ubuntu-24.04` with pinned Rust and just. Job-scope
@@ -59,10 +60,10 @@ names) and manual dispatch, on `ubuntu-24.04` with pinned Rust and just. Job-sco
 `just test` suite. Coverage verification derives all executable test targets from
 Cargo metadata and requires zero failures, zero ignored tests, and a matching forced
 timing record. Covered branch pushes (`refs/heads/*` on `origin`) run mandatory
-local hygiene while the hosted workflow carries broad checks and the full suite.
+local hygiene and `check-code` while the hosted workflow carries the full suite.
 Pushes outside that coverage warn; policy still controls local broad execution.
-`just test-one` and mandatory hygiene always run; `TT_FORCE=1` explicitly forces
-broad checks, including nested recipes. A hosted would-be skip without force fails.
+`just test-one`, `check-code` and mandatory hygiene always run; `TT_FORCE=1` forces
+broad tests, including nested recipes. A hosted would-be skip without force fails.
 
 Rebuild and reinstall from the main checkout after CLI changes join `main` (or set
 `CARGO_INSTALL_ROOT` and `CARGO_TARGET_DIR` inside a worktree for an isolated install)

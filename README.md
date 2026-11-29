@@ -146,8 +146,9 @@ For development run `just setup`, then focused checks through
 `just check-hygiene` before committing. `just ci-check-hygiene` is the portable
 subset for a public clone. Never invoke cargo test directly: recipes isolate
 Git fixtures and record timing. A registered pre-release checkout skips routine
-broad runs by default. A valid `.tt.toml` at the checkout's Git top level overrides
-stage policy. Unregistered clones run broad checks by default. Use
+broad test runs by default; `check-code` runs at every stage. A valid `.tt.toml`
+at the checkout's Git top level overrides stage policy. Unregistered clones run
+broad checks by default. Use
 `just test-full` to force the full suite. Hosted CI forces broad checks and the
 full suite on each branch push. [AGENTS.md](AGENTS.md) has the contributor gate policy.
 
