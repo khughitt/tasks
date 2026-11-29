@@ -21,6 +21,8 @@ Part of **[guild](https://github.com/khughitt/ops#readme)**: guild is the agent 
 
 <a id="quick-start"></a>
 
+To install several guild tools together, give your agent the [guild installation guide](INSTALL.md).
+
 ### 1. Install
 
 With a Rust toolchain and just:
