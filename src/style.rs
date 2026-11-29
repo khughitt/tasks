@@ -240,13 +240,19 @@ pub(crate) fn id_color(color: Rgb) -> Rgb {
     color.mix(WHITE, ID_TOWARD_WHITE)
 }
 
-/// Days beyond which every date looks the same.
-const HORIZON_DAYS: f64 = 730.0;
+/// Days beyond which every date looks the same: older dates are clipped to the end.
+const HORIZON_DAYS: f64 = 180.0;
+
+/// The log curve's offset, in days. Well under one day, so the curve is steep at its
+/// start: yesterday already sits a third of the way along and last week past half.
+const FADE_OFFSET_DAYS: f64 = 0.1;
 
 /// How far along the scale a date `age_days` from today sits: 0 is today, 1 is the
-/// horizon or beyond. Logarithmic, so the first weeks spread across half the range.
+/// horizon or beyond. Logarithmic with a sub-day offset, so today stands apart from
+/// every other day and the scale falls off quickly from there.
 pub fn fade(age_days: u64) -> f64 {
-    ((1.0 + age_days as f64).ln() / (1.0 + HORIZON_DAYS).ln()).min(1.0)
+    let along = |days: f64| (1.0 + days / FADE_OFFSET_DAYS).ln();
+    (along(age_days as f64) / along(HORIZON_DAYS)).min(1.0)
 }
 
 /// Today and the two ends of the date scale, fixed for one run.
@@ -738,15 +744,15 @@ mod tests {
     }
 
     #[test]
-    fn fade_is_logarithmic_and_clipped_at_two_years() {
+    fn fade_is_steep_near_today_and_clipped_at_six_months() {
         for (age, expected) in [
             (0, 0.0),
-            (1, 0.105),
-            (7, 0.315),
-            (28, 0.511),
-            (91, 0.686),
-            (365, 0.895),
-            (730, 1.0),
+            (1, 0.320),
+            (2, 0.406),
+            (7, 0.569),
+            (28, 0.752),
+            (91, 0.909),
+            (180, 1.0),
             (5000, 1.0),
         ] {
             assert!(
