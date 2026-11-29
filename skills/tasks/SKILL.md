@@ -1004,14 +1004,13 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
 - A scoped task: `tasks add "<title>" [--tldr "<one line>"] [--long-title "<sentence>"] -p <0-4> --size <xs|s|m|l|xl> --complexity <low|mid|high> --process <direct|planned> --tag <group> [--need <name>]... [--defer <date|Nd|Nw>] [--source <ref>] [--agent <harness>/<model>] [--origin <user|agent|mixed>] [--origin-session <key>] [--spec <name>] [--plan <name> --step "<heading>"] [--ref '<entry>']...`.
   Add a body with `--body <text>`, or use `tasks add "<title>" --body - < body.md`
   to read a multi-line body from stdin.
-  Pass `--origin` on any `add` or `feedback` when your own session shows whose ask it
-  is: `user` when every ask in the record comes from the user's prompt (they described
-  it, asked for it to be filed, or it relays their words); `agent` when none does (your
-  observation, follow-up, feedback report, decomposition piece, plan step, dependency
-  or scope filing); `mixed` when it holds at least one ask from the user's prompt and at
-  least one distinct ask you added. Origin classifies the record's asks, not the
-  filing: who ran the command, whether you chose to file on your own, and how you
-  phrased the asks never change it. A decomposition child of a user-requested goal is
+  Pass `--origin` on any `add` or `feedback` when your session shows who asked for the
+  work each record describes. Use `user` when every substantive ask came from the user,
+  `agent` when all came from agents, and `mixed` when one record carries distinct asks
+  from both. A blanket request to file or track a discussion leaves each item's origin
+  as it was. For example, if the user says “File the ideas from this discussion,” a task
+  for an agent's export proposal is `agent`, and a separate task for a filter the user
+  requested is `user`. A decomposition child of a user-requested goal is
   `agent` unless the user asked for that piece. When unsure, omit the flag; the tool
   never infers it. When the ask was made in an earlier session, not this one, add
   `--origin-session <key>` (`claude-code:<id>`, `codex:<id>` or `agy:<id>`) to say where to look; it does not
