@@ -156,26 +156,45 @@ pub fn tags(tags: &[String]) -> Span {
     Span::styled(tags.join(", "), Style::Chrome)
 }
 
-/// A validated timestamp or `YYYY-MM-DD` day, shown as the day and painted by its age.
-pub fn date(timestamp: &str) -> Span {
+/// A validated timestamp or `YYYY-MM-DD` day, shown as the day and painted by its age,
+/// starting from `project`'s title color when it has one.
+pub fn date(timestamp: &str, project: Option<Rgb>) -> Span {
     let day = crate::time::day(timestamp);
     let date =
         crate::time::calendar_day(day).expect("records and park entries carry validated dates");
-    Span::styled(day, Style::Date(When::On(date)))
+    Span::styled(
+        day,
+        Style::Date {
+            when: When::On(date),
+            project,
+        },
+    )
 }
 
 /// A validated timestamp, shown as the exact stored stamp and painted by its day's age.
 /// The full stamp matters where revalidation compares it: two reads on the same day can
 /// differ only in the time.
-pub fn stamp(timestamp: &str) -> Span {
+pub fn stamp(timestamp: &str, project: Option<Rgb>) -> Span {
     let date = crate::time::calendar_day(crate::time::day(timestamp))
         .expect("records carry validated timestamps");
-    Span::styled(timestamp, Style::Date(When::On(date)))
+    Span::styled(
+        timestamp,
+        Style::Date {
+            when: When::On(date),
+            project,
+        },
+    )
 }
 
 /// The due column's `now`, which names no date.
-pub fn today() -> Span {
-    Span::styled("now", Style::Date(When::Today))
+pub fn today(project: Option<Rgb>) -> Span {
+    Span::styled(
+        "now",
+        Style::Date {
+            when: When::Today,
+            project,
+        },
+    )
 }
 
 /// `<owner> [<session>]`, with ` stale` or ` unverifiable: <why>` inside the brackets
@@ -263,7 +282,16 @@ mod tests {
             tags(&["a".into(), "b".into()]),
             Span::styled("a, b", Style::Chrome)
         );
-        assert_eq!(today(), Span::styled("now", Style::Date(When::Today)));
+        assert_eq!(
+            today(None),
+            Span::styled(
+                "now",
+                Style::Date {
+                    when: When::Today,
+                    project: None
+                }
+            )
+        );
         assert_eq!(title("T", None, None), Span::plain("T"));
         assert_eq!(project("xx", None).style, Some(Style::Chrome));
         assert_eq!(count(Status::Blocked, 0).style, Some(Style::Chrome));
@@ -274,20 +302,33 @@ mod tests {
     }
 
     #[test]
-    fn a_date_shows_the_day_and_paints_by_it() {
-        let span = date("2026-09-25T15:47:16Z");
+    fn a_date_shows_the_day_and_paints_by_it_and_its_project() {
+        let teal = Rgb::parse_hex("#2a9d8f");
+        let span = date("2026-09-25T15:47:16Z", teal);
         assert_eq!(span.text, "2026-09-25");
         let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
-        assert_eq!(span.style, Some(Style::Date(When::On(day))));
-        assert_eq!(date("2026-09-25").text, "2026-09-25");
+        assert_eq!(
+            span.style,
+            Some(Style::Date {
+                when: When::On(day),
+                project: teal
+            })
+        );
+        assert_eq!(date("2026-09-25", None).text, "2026-09-25");
     }
 
     #[test]
     fn a_stamp_shows_the_exact_timestamp_and_paints_by_its_day() {
-        let span = stamp("2026-09-25T15:47:16Z");
+        let span = stamp("2026-09-25T15:47:16Z", None);
         assert_eq!(span.text, "2026-09-25T15:47:16Z");
         let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
-        assert_eq!(span.style, Some(Style::Date(When::On(day))));
+        assert_eq!(
+            span.style,
+            Some(Style::Date {
+                when: When::On(day),
+                project: None
+            })
+        );
     }
 
     #[test]

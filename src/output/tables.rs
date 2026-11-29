@@ -492,7 +492,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                         (Some(_), _) if row.retired.is_some() => {
                             painter.paint(Style::Chrome, "retired")
                         }
-                        (Some(_), Some(at)) => present::date(at).paint(painter),
+                        (Some(_), Some(at)) => present::date(at, row.color).paint(painter),
                         (Some(_), None) => painter.paint(Style::Chrome, "-"),
                     });
                     if o.paths {
@@ -1358,15 +1358,15 @@ fn task_row(
     prefix: &str,
 ) -> crate::table::Row {
     let date = match date {
-        DateColumn::Updated => Some(present::date(&row.updated)),
-        DateColumn::Created => Some(present::date(&row.created)),
+        DateColumn::Updated => Some(present::date(&row.updated, row.project_color)),
+        DateColumn::Created => Some(present::date(&row.created, row.project_color)),
         DateColumn::Due => match (&row.periodic, &row.deferred) {
             (Some(periodic), _) => match (&periodic.due, periodic.due_now) {
-                (Some(due), _) => Some(present::date(due)),
-                (None, true) => Some(present::today()),
+                (Some(due), _) => Some(present::date(due, row.project_color)),
+                (None, true) => Some(present::today(row.project_color)),
                 (None, false) => None,
             },
-            (None, Some(deferred)) => Some(present::date(&deferred.until)),
+            (None, Some(deferred)) => Some(present::date(&deferred.until, row.project_color)),
             (None, None) => None,
         },
     }
@@ -1639,7 +1639,7 @@ fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table:
             .unwrap_or("-")
             .to_string(),
         crate::claims::describe_stop(park.waiting_on, park.reason, park.needs, park.minutes),
-        present::date(&park.at).paint(painter),
+        present::date(&park.at, row.project_color).paint(painter),
         present::title(&row.title, row.project_color, row.activity).paint(painter),
         painter.paint(Style::Chrome, &park.next_step),
     ])
@@ -1687,7 +1687,7 @@ fn quiet_table(rows: &[ParkedRow], painter: &Painter, layout: &crate::table::Lay
                     .to_string(),
                 park.minutes
                     .map_or_else(|| "-".into(), |minutes| format!("{minutes} min")),
-                present::date(&park.at).paint(painter),
+                present::date(&park.at, row.project_color).paint(painter),
                 present::title(&row.title, row.project_color, row.activity).paint(painter),
                 painter.paint(Style::Chrome, &park.next_step),
             ]);

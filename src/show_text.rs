@@ -121,12 +121,13 @@ pub const MEASURE: usize = 100;
 
 pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
     let width = width.map(|width| width.min(MEASURE));
+    let project = color(o, &o.task.id.to_string());
     let mut sections = vec![overview(o, painter, width)];
     if let Some(park) = &o.park {
-        sections.push(parked(park, painter, width));
+        sections.push(parked(park, project, painter, width));
     }
     if let Some(escalation) = &o.escalation {
-        sections.push(escalated(escalation, painter, width));
+        sections.push(escalated(escalation, project, painter, width));
     }
     if !o.decisions.is_empty() {
         sections.push(decisions(&o.decisions, painter, width));
@@ -149,7 +150,7 @@ pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
         sections.push(files(o, painter, width));
     }
     if !o.task.notes.is_empty() {
-        sections.push(notes(&o.task.notes, painter, width));
+        sections.push(notes(&o.task.notes, project, painter, width));
     }
     sections.join("\n")
 }
@@ -277,6 +278,7 @@ fn color(o: &ShowFields, id: &str) -> Option<Rgb> {
 /// instead.
 fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     let t = &o.task;
+    let project = color(o, &t.id.to_string());
     let mut rows = vec![
         ("status", vec![present::status(t.status)]),
         ("priority", vec![present::priority(t.priority)]),
@@ -308,7 +310,11 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     if t.reviewed {
         let mut value = vec![Span::plain("yes")];
         if let Some(at) = &t.reviewed_at {
-            value.extend([Span::plain(" ("), present::date(at), Span::plain(")")]);
+            value.extend([
+                Span::plain(" ("),
+                present::date(at, project),
+                Span::plain(")"),
+            ]);
         }
         rows.push(("reviewed", value));
     }
@@ -327,21 +333,21 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     if !t.tags.is_empty() {
         rows.push(("tags", vec![present::tags(&t.tags)]));
     }
-    rows.push(("created", vec![present::date(&t.created)]));
-    rows.push(("updated", vec![present::stamp(&t.updated)]));
+    rows.push(("created", vec![present::date(&t.created, project)]));
+    rows.push(("updated", vec![present::stamp(&t.updated, project)]));
     if let Some(started) = &t.started {
-        rows.push(("started", vec![present::date(started)]));
+        rows.push(("started", vec![present::date(started, project)]));
     }
     if let Some(completed) = &t.completed {
-        rows.push(("completed", vec![present::date(completed)]));
+        rows.push(("completed", vec![present::date(completed, project)]));
     }
     if let Some(closed) = &t.closed {
-        rows.push(("closed", vec![present::date(closed)]));
+        rows.push(("closed", vec![present::date(closed, project)]));
     }
     if let Some(periodic) = &o.periodic {
         let mut value = vec![Span::plain(periodic.every.clone())];
         match (&periodic.due, periodic.due_now) {
-            (Some(due), _) => value.extend([Span::plain(", due "), present::date(due)]),
+            (Some(due), _) => value.extend([Span::plain(", due "), present::date(due, project)]),
             (None, true) => value.extend([Span::plain(", due "), Span::plain("now")]),
             (None, false) => {}
         }
@@ -351,10 +357,13 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     if let Some(last) = &t.last_done
         && t.completed.as_ref() != Some(last)
     {
-        rows.push(("last done", vec![present::date(last)]));
+        rows.push(("last done", vec![present::date(last, project)]));
     }
     if let Some(deferred) = &o.deferred {
-        let mut value = vec![Span::plain("until "), present::date(&deferred.until)];
+        let mut value = vec![
+            Span::plain("until "),
+            present::date(&deferred.until, project),
+        ];
         if deferred.due {
             value.push(Span::plain(" (due)"));
         }
@@ -402,9 +411,14 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     rows
 }
 
-fn parked(park: &ParkInfo, painter: &Painter, width: Option<usize>) -> String {
+fn parked(
+    park: &ParkInfo,
+    project: Option<Rgb>,
+    painter: &Painter,
+    width: Option<usize>,
+) -> String {
     let stop = crate::claims::describe_stop(park.waiting_on, park.reason, park.needs, park.minutes);
-    let since = present::date(&park.at);
+    let since = present::date(&park.at, project);
     let mut rendered = present::rule("parked", painter, width.unwrap_or(MEASURE));
     rendered.push_str(&block(
         "",
@@ -434,8 +448,13 @@ fn parked(park: &ParkInfo, painter: &Painter, width: Option<usize>) -> String {
     rendered
 }
 
-fn escalated(escalation: &Escalation, painter: &Painter, width: Option<usize>) -> String {
-    let since = present::date(&escalation.at);
+fn escalated(
+    escalation: &Escalation,
+    project: Option<Rgb>,
+    painter: &Painter,
+    width: Option<usize>,
+) -> String {
+    let since = present::date(&escalation.at, project);
     let mut rendered = present::rule("escalation", painter, width.unwrap_or(MEASURE));
     let needs = format!("needs at least {} since ", escalation.level.as_str());
     rendered.push_str(&block(
@@ -671,7 +690,7 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
         let status = present::status_of(target.status);
         let date = target
             .updated
-            .map_or_else(|| Span::plain(""), present::date);
+            .map_or_else(|| Span::plain(""), |at| present::date(at, project));
         let identity = format!(
             "{}  {}  {}  ",
             present::id(target.id, project)
@@ -780,7 +799,7 @@ fn files(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
 }
 
 /// Note structure (docs/task-model.md): a header (date, time, owner, marker, session), then the text indented 4.
-fn notes(notes: &[Note], painter: &Painter, width: Option<usize>) -> String {
+fn notes(notes: &[Note], project: Option<Rgb>, painter: &Painter, width: Option<usize>) -> String {
     let mut rendered = present::rule(
         &format!("notes ({})", notes.len()),
         painter,
@@ -790,7 +809,7 @@ fn notes(notes: &[Note], painter: &Painter, width: Option<usize>) -> String {
         let (marker, text) = lifecycle(&note.text);
         // Note timestamps are validated `YYYY-MM-DDTHH:MM:SSZ` when the record is read.
         let mut header = vec![
-            present::date(&note.at),
+            present::date(&note.at, project),
             Span::plain(" "),
             Span {
                 text: note.at[11..16].into(),

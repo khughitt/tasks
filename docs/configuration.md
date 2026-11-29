@@ -257,8 +257,9 @@ endpoint when `fg` misses 3:1), repaired toward that endpoint whenever needed to
 maintain at least 3:1 quantized contrast against `bg` (dim chrome without a
 resolved palette; plain connectors with color off).
 Unassigned project
-titles stay plain, and activity is absent from JSON. Date recency falls off
-steeply from today and is clipped at six months; priorities use bold/color scales where available. Missing terminal colors
+titles stay plain, and activity is absent from JSON. Dates start from their
+project's hottest title shade (cyan without a project color), fall off steeply
+from today toward the dimmed foreground, and are clipped at six months; priorities use bold/color scales where available. Missing terminal colors
 produce a warning and plain fallback; a palette without magenta disables only
 priority colors. These presentation choices do not alter task values.
 

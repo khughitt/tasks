@@ -146,7 +146,7 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
             ideas,
             deps,
             unresolved,
-            present::date(&row.last_activity).paint(painter),
+            present::date(&row.last_activity, row.project_color).paint(painter),
             row.title.clone(),
             attention(row, painter, now),
         ]

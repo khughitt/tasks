@@ -211,8 +211,12 @@ pub enum Style {
     Error,
     Urgent,
     Ok,
-    /// A date, painted by its distance from today (docs/configuration.md).
-    Date(When),
+    /// A date, painted by its distance from today (docs/configuration.md): from its
+    /// project's hottest title shade, or cyan without one, toward the faded end.
+    Date {
+        when: When,
+        project: Option<Rgb>,
+    },
     /// A priority, painted on the magenta scale when the painter has one
     /// (docs/configuration.md), else bold at P0 and P1.
     Priority(u8),
@@ -255,11 +259,14 @@ pub fn fade(age_days: u64) -> f64 {
     (along(age_days as f64) / along(HORIZON_DAYS)).min(1.0)
 }
 
-/// Today and the two ends of the date scale, fixed for one run.
+/// Today and the date scale's ends, fixed for one run. The recent end is the date's
+/// project title at its hottest, so a date reads as the start of its row's title scale;
+/// a date with no project starts from the palette's cyan.
 #[derive(Debug, Clone, Copy)]
 pub struct Recency {
     today: time::Date,
-    recent: Rgb,
+    titles: TitleScale,
+    cyan: Rgb,
     old: Rgb,
 }
 
@@ -267,19 +274,24 @@ impl Recency {
     pub fn new(today: time::Date, palette: &Palette) -> Recency {
         Recency {
             today,
-            recent: palette.cyan,
+            titles: TitleScale::new(palette),
+            cyan: palette.cyan,
             old: palette.old(),
         }
     }
 
     /// The color for `when`, by its absolute distance from today.
-    pub fn color(&self, when: When) -> Rgb {
+    pub fn color(&self, when: When, project: Option<Rgb>) -> Rgb {
         let day = match when {
             When::Today => self.today,
             When::On(day) => day,
         };
         let age = (self.today - day).whole_days().unsigned_abs();
-        self.recent.mix(self.old, fade(age))
+        let recent = match project {
+            Some(color) => self.titles.color(color, Activity::HOT),
+            None => self.cyan,
+        };
+        recent.mix(self.old, fade(age))
     }
 }
 
@@ -589,9 +601,9 @@ impl Painter {
                 }
                 None => "2".into(),
             },
-            Style::Date(when) => match &self.recency {
+            Style::Date { when, project } => match &self.recency {
                 Some(recency) => {
-                    let color = recency.color(when);
+                    let color = recency.color(when, project);
                     format!("38;2;{};{};{}", color.r, color.g, color.b)
                 }
                 None => return text.into(),
@@ -777,14 +789,38 @@ mod tests {
             g: 125,
             b: 115,
         };
-        assert_eq!(recency.color(When::Today), cyan);
-        assert_eq!(recency.color(When::On(today)), cyan);
-        assert_eq!(recency.color(When::On(day(2023, Month::January, 1))), old);
-        let past = recency.color(When::On(day(2026, Month::September, 15)));
-        let future = recency.color(When::On(day(2026, Month::October, 5)));
+        assert_eq!(recency.color(When::Today, None), cyan);
+        assert_eq!(recency.color(When::On(today), None), cyan);
+        assert_eq!(
+            recency.color(When::On(day(2023, Month::January, 1)), None),
+            old
+        );
+        let past = recency.color(When::On(day(2026, Month::September, 15)), None);
+        let future = recency.color(When::On(day(2026, Month::October, 5)), None);
         assert_eq!(past, future, "ten days either side is the same distance");
         assert_ne!(past, cyan);
         assert_ne!(past, old);
+    }
+
+    #[test]
+    fn a_dated_project_starts_from_its_hottest_title_shade() {
+        let today = day(2026, Month::September, 25);
+        let palette = palette();
+        let recency = Recency::new(today, &palette);
+        let teal = Rgb {
+            r: 0x2a,
+            g: 0x9d,
+            b: 0x8f,
+        };
+        let hottest = TitleScale::new(&palette).color(teal, Activity::HOT);
+        assert_eq!(recency.color(When::Today, Some(teal)), hottest);
+        assert_eq!(
+            recency.color(When::On(day(2023, Month::January, 1)), Some(teal)),
+            palette.old(),
+            "every project fades to the same end"
+        );
+        let yesterday = recency.color(When::On(day(2026, Month::September, 24)), Some(teal));
+        assert_eq!(yesterday, hottest.mix(palette.old(), fade(1)));
     }
 
     fn magenta() -> Rgb {
@@ -871,18 +907,36 @@ mod tests {
         let today = day(2026, Month::September, 25);
         let bare = Painter::new(ColorMode::Always, Format::Pretty, false);
         assert_eq!(
-            bare.paint(Style::Date(When::Today), "2026-09-25"),
+            bare.paint(
+                Style::Date {
+                    when: When::Today,
+                    project: None
+                },
+                "2026-09-25"
+            ),
             "2026-09-25"
         );
         let dated = bare.with_recency(Recency::new(today, &palette()));
         assert_eq!(
-            dated.paint(Style::Date(When::Today), "2026-09-25"),
+            dated.paint(
+                Style::Date {
+                    when: When::Today,
+                    project: None
+                },
+                "2026-09-25"
+            ),
             "\x1b[38;2;0;215;255m2026-09-25\x1b[0m"
         );
         let off = Painter::new(ColorMode::Never, Format::Pretty, true)
             .with_recency(Recency::new(today, &palette()));
         assert_eq!(
-            off.paint(Style::Date(When::Today), "2026-09-25"),
+            off.paint(
+                Style::Date {
+                    when: When::Today,
+                    project: None
+                },
+                "2026-09-25"
+            ),
             "2026-09-25"
         );
         assert!(dated.enabled());
