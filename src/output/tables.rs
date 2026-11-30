@@ -738,7 +738,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 .iter()
                 .map(|row| {
                     Row::new(vec![
-                        row.id.clone(),
+                        present::id(&row.id, row.project_color).paint(painter),
                         present::claim_session(&row.claim).paint(painter),
                         match (&row.claim.unverified, row.claim.live) {
                             (Some(why), _) => format!("unverifiable: {why}"),

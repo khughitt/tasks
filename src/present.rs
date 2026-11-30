@@ -343,9 +343,10 @@ mod tests {
     #[test]
     fn a_date_shows_the_day_and_paints_by_it_and_its_project() {
         let teal = Rgb::parse_hex("#2a9d8f");
-        let span = date("2026-09-25T12:00:00Z", teal);
-        assert_eq!(span.text, "2026-09-25");
-        let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
+        let stamp = "2026-09-25T12:00:00Z";
+        let span = date(stamp, teal);
+        let day = crate::time::local_day(stamp).unwrap();
+        assert_eq!(span.text, day.to_string());
         assert_eq!(
             span.style,
             Some(Style::Date {
@@ -358,9 +359,10 @@ mod tests {
 
     #[test]
     fn a_stamp_shows_the_exact_timestamp_and_paints_by_its_day() {
-        let span = stamp("2026-09-25T12:00:00Z", None);
-        assert_eq!(span.text, "2026-09-25T12:00:00Z");
-        let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
+        let timestamp = "2026-09-25T12:00:00Z";
+        let span = stamp(timestamp, None);
+        assert_eq!(span.text, timestamp);
+        let day = crate::time::local_day(timestamp).unwrap();
         assert_eq!(
             span.style,
             Some(Style::Date {

@@ -28093,6 +28093,36 @@ fn pretty_claims_name_an_unverifiable_claim() {
 }
 
 #[test]
+fn pretty_claims_use_the_project_task_id_shade_without_changing_json() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let plain = env.init("plain");
+    write_project_color(&sci, "sci", "#123456");
+    let known = id_of(env.json(&sci, &["add", "Known"]));
+    let unknown = id_of(env.json(&plain, &["add", "Unknown"]));
+    write_claim(&env, "sci", &known, "synthetic", true);
+    write_claim(&env, "plain", &unknown, "synthetic", true);
+    let args = ["--color=always", "claims"];
+    let json = env.json(&sci, &["claims"]);
+    assert_eq!(json, env.json(&sci, &args));
+    let expected = json["claims"].as_array().unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|claim| claim.get("project_color").is_none())
+    );
+    let pretty = env.pretty(&sci, &args);
+    assert!(
+        pretty.contains(&format!("{SCI_ID}{known}\x1b[0m")),
+        "{pretty}"
+    );
+    assert!(
+        pretty.contains(&format!("\x1b[2m{unknown}\x1b[0m")),
+        "{pretty}"
+    );
+}
+
+#[test]
 fn an_unverifiable_claim_still_occupies_its_worktree() {
     // Plan round 1: `occupants` must count a held claim, not only a Live one, or the
     // stale-copy refusal offers a rerun or merge instead of naming the holder.

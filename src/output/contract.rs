@@ -1015,6 +1015,8 @@ pub struct ClaimInfo {
 pub struct ClaimRow {
     pub id: String,
     pub prefix: String,
+    #[serde(skip)]
+    pub project_color: Option<crate::palette::Rgb>,
     #[serde(flatten)]
     pub claim: ClaimInfo,
 }
