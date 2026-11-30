@@ -487,12 +487,19 @@ fn dispatch(
             message,
             project,
         } => commit::open_and_run(dir, targets, message, project, host.clone()),
-        Command::Tree { id, all, scope } => tree::run(
-            open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?,
+        Command::Tree {
             id,
             all,
-            format,
-        ),
+            deps,
+            scope,
+        } => {
+            let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
+            if deps {
+                tree::prerequisites(ctx, id.as_deref().expect("--deps requires an id"), all)
+            } else {
+                tree::run(ctx, id, all, format)
+            }
+        }
         Command::Tags { statuses, scope } => {
             tags::run(open_read_ctx(dir, &scope, host.clone())?, statuses)
         }

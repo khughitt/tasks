@@ -953,6 +953,7 @@ summary = "The task hierarchy as nested nodes (open work only unless --all)"
 args = [{ name = "id", value = "ref", required = false }]
 options = [
   { shared = "all", value = "none" },
+  { names = ["--deps"], value = "none", exception = "Requires a root id; follow children and prerequisites across projects" },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
@@ -1810,9 +1811,32 @@ summary = "Regenerate the skills' resource notes from the catalog"
 # ---- science
 
 [[cli.science.commands]]
+path = ["writer"]
+summary = "Inspect an attended writer and its durable write evidence"
+
+[[cli.science.commands]]
+path = ["writer", "status"]
+summary = "Identify the writer serving the configured socket"
+options = [
+  { shared = "config", value = "path", required = true },
+]
+
+[[cli.science.commands]]
+path = ["writer", "evidence"]
+summary = "Verify the prior writer's evidence for an invocation or record"
+options = [
+  { shared = "config", value = "path", required = true },
+  { names = ["--actor"], value = "string", required = true },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--record"], value = "string" },
+  { names = ["--before-heads-sha256"], value = "string" },
+]
+
+[[cli.science.commands]]
 path = ["status"]
 summary = "Show the world: corpora and their lifecycle status, the current epoch, record counts by kind"
 options = [
+  { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1945,6 +1969,7 @@ options = [
 path = ["source"]
 summary = "Record a published work as a source, addressed by its identifier"
 options = [
+  { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1953,6 +1978,7 @@ options = [
   { names = ["--pmid"], value = "string" },
   { names = ["--isbn"], value = "string" },
   { names = ["--accession"], value = "string" },
+  { names = ["--provider"], value = "string" },
 ]
 
 [[cli.science.commands]]
@@ -1968,6 +1994,7 @@ options = [
   { names = ["--pmid"], value = "string" },
   { names = ["--isbn"], value = "string" },
   { names = ["--accession"], value = "string" },
+  { names = ["--provider"], value = "string" },
 ]
 
 [[cli.science.commands]]
@@ -2008,6 +2035,7 @@ options = [
 path = ["exposure-event"]
 summary = "Record one look at data, or one piece of prior knowledge, as an exposure event"
 options = [
+  { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2018,6 +2046,7 @@ options = [
 path = ["reservation-assignment"]
 summary = "Freeze a reservation assignment as a chain root or as its head's successor"
 options = [
+  { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2188,6 +2217,7 @@ options = [
 path = ["project"]
 summary = "Start a project: a name and a query over the world"
 options = [
+  { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2198,7 +2228,7 @@ options = [
 
 [[cli.science.commands]]
 path = ["question"]
-summary = "Ask a question in the current project: a name and a query over the world"
+summary = "Ask a question shared across projects: a name and a query over the world"
 options = [
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2210,7 +2240,7 @@ options = [
 
 [[cli.science.commands]]
 path = ["hypothesis"]
-summary = "Ask a hypothesis in the current project: a name and a query over the world"
+summary = "Ask a hypothesis shared across projects: a name and a query over the world"
 options = [
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2247,20 +2277,22 @@ options = [
 path = ["record"]
 summary = "Show one record in full: by address, or a source by identifier"
 options = [
+  { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
   { names = ["--address"], value = "string" },
-  { names = ["--doi"], value = "string" },
+  { names = ["--doi"], value = "string", repeatable = true },
   { names = ["--pmid"], value = "string" },
   { names = ["--isbn"], value = "string" },
   { names = ["--accession"], value = "string" },
+  { names = ["--provider"], value = "string" },
   { shared = "project", role = "select", value = "string", repeatable = false },
 ]
 
 [[cli.science.commands]]
 path = ["revise"]
-summary = "Revise a project, question, hypothesis, task, decision or topic"
+summary = "Revise a project, question, hypothesis, topic, theme, task or decision at its address"
 options = [
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2276,14 +2308,26 @@ options = [
 ]
 
 [[cli.science.commands]]
-path = ["reuse"]
-summary = "Copy a question or hypothesis into the current project with the same query"
+path = ["include"]
+summary = "Include a shared view with nothing in the world yet under the selected project, or withdraw it"
 options = [
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
-  { names = ["--source"], value = "string", required = true },
-  { names = ["--name"], value = "string" },
+  { names = ["--address"], value = "string", required = true },
+  { names = ["--withdraw", "--no-withdraw"], value = "none" },
+]
+
+[[cli.science.commands]]
+path = ["views"]
+summary = "List the shared views the selected project shows and why, every one with none selected, or the projects that show one"
+options = [
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { names = ["--kind"], value = "enum", values = ["question", "hypothesis", "topic", "theme"] },
+  { names = ["--of"], value = "string" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
 ]
 
 [[cli.science.commands]]
@@ -2308,8 +2352,9 @@ options = [
 
 [[cli.science.commands]]
 path = ["project-show"]
-summary = "Show one project: its query and its questions, hypotheses, tasks, decisions, topics and notes"
+summary = "Show one project: its query, the questions, hypotheses, topics and themes it shows, and its tasks, decisions and notes"
 options = [
+  { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2406,7 +2451,7 @@ options = [
 
 [[cli.science.commands]]
 path = ["topic"]
-summary = "Record a topic in the current project: a background synthesis and the world records it draws on"
+summary = "Record a topic shared across projects: a background synthesis and the world records it draws on"
 options = [
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },

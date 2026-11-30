@@ -1203,6 +1203,9 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
   `check` catches a file left under the wrong id, but not swapped bytes under a shared
   name.
 - `tasks tree [<id>]` shows the hierarchy; `tasks edit <id> --parent <goal>` / `--no-parent` moves a task.
+- If `tasks tree --help` lists `--deps`, run `tasks tree <id> --deps --pretty` to
+  trace children and prerequisites across projects. Follow references to their
+  expanded rows. Add `--all` to include closed branches.
 - Tab completion for ids and flags: `source <(TASKS_COMPLETE=bash tasks)` in `~/.bashrc`,
   or the same with `zsh` in `~/.zshrc` after `compinit`. See the README.
 - Throwaway projects get a throwaway registry: `tasks init` registers globally in

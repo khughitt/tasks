@@ -1286,6 +1286,54 @@ pub struct TreeOut {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeEdge {
+    Child,
+    Dependency,
+}
+
+impl TreeEdge {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Child => "child",
+            Self::Dependency => "dependency",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DependencyTreeState {
+    Expanded {
+        title: String,
+        status: Status,
+        children: Vec<DependencyTreeNode>,
+    },
+    Reference {
+        title: String,
+        status: Status,
+    },
+    Unresolved,
+}
+
+#[derive(Serialize)]
+pub struct DependencyTreeNode {
+    pub id: TaskId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<TreeEdge>,
+    #[serde(flatten)]
+    pub state: DependencyTreeState,
+    #[serde(skip)]
+    pub project_color: Option<crate::palette::Rgb>,
+}
+
+#[derive(Serialize)]
+pub struct DependencyTreeOut {
+    pub root: Option<DependencyTreeNode>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct TagRow {
     pub tag: String,
@@ -1615,6 +1663,7 @@ pub enum Output {
     Graph(GraphOut),
     Check(CheckOut),
     Tree(TreeOut),
+    DependencyTree(DependencyTreeOut),
     Tags(TagsOut),
     Docs(DocsOut),
     Feedback(FeedbackOut),
