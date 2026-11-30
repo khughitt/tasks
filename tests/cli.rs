@@ -9232,23 +9232,57 @@ fn no_color_suppresses_config_but_an_explicit_flag_wins() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");
 
-    let suppressed = env
+    let cases = [
+        (None, None, None, [false, false]),
+        (None, Some("always"), Some(""), [true, true]),
+        (None, Some("always"), Some("0"), [false, false]),
+        (None, Some("auto"), None, [false, true]),
+        (Some("always"), Some("never"), Some("0"), [true, true]),
+        (Some("never"), Some("always"), None, [false, false]),
+        (Some("auto"), Some("always"), None, [false, true]),
+        (Some("auto"), Some("never"), Some(""), [false, true]),
+        (Some("auto"), Some("always"), Some("0"), [false, false]),
+        (Some("auto"), Some("always"), Some("1"), [false, false]),
+    ];
+    for (flag, configured, no_color, [pipe_color, tty_color]) in cases {
+        let make_command = || {
+            let mut command = env.raw(&dir);
+            command.env_remove("TASKS_COLOR").env_remove("NO_COLOR");
+            command
+                .env("TASKS_THEME", "default")
+                .env_remove("TASKS_PALETTE");
+            if let Some(value) = configured {
+                command.env("TASKS_COLOR", value);
+            }
+            if let Some(value) = no_color {
+                command.env("NO_COLOR", value);
+            }
+            command.arg("--pretty");
+            if let Some(value) = flag {
+                command.args(["--color", value]);
+            }
+            command.arg("check");
+            command
+        };
+        let pipe = make_command().output().unwrap();
+        assert!(pipe.status.success(), "{pipe:?}");
+        let tty = output_on_pty(make_command());
+        assert_eq!(
+            [has_ansi(&pipe.stdout), has_ansi(tty.as_bytes())],
+            [pipe_color, tty_color],
+            "flag={flag:?} TASKS_COLOR={configured:?} NO_COLOR={no_color:?}"
+        );
+    }
+    let json = env.cmd(&dir).arg("check").output().unwrap();
+    let json_with_color = env
         .cmd(&dir)
-        .env("TASKS_COLOR", "always")
-        .env("NO_COLOR", "1")
-        .args(["--pretty", "check"])
+        .env("NO_COLOR", "0")
+        .args(["--color", "always", "check"])
         .output()
         .unwrap();
-    assert!(!has_ansi(&suppressed.stdout));
-
-    let overridden = env
-        .cmd(&dir)
-        .env("TASKS_COLOR", "never")
-        .env("NO_COLOR", "1")
-        .args(["--pretty", "--color", "always", "check"])
-        .output()
-        .unwrap();
-    assert!(has_ansi(&overridden.stdout));
+    assert!(json.status.success() && json_with_color.status.success());
+    assert_eq!(json.stdout, json_with_color.stdout);
+    assert_eq!(json.stderr, json_with_color.stderr);
 }
 
 #[test]
@@ -21350,6 +21384,19 @@ fn an_invalid_theme_fails_even_when_a_palette_would_win() {
 /// `TASKS_PALETTE` is always removed. Nothing answers the query from the master side,
 /// so the control case exercises the query's timeout path.
 fn list_on_pty(env: &TestEnv, dir: &std::path::Path, theme: Option<&str>) -> String {
+    let mut command = env.raw(dir);
+    command
+        .env_remove("TASKS_PALETTE")
+        .env_remove("TASKS_THEME");
+    if let Some(theme) = theme {
+        command.env("TASKS_THEME", theme);
+    }
+    command.args(["--pretty", "--color", "always", "list"]);
+    output_on_pty(command)
+}
+
+/// Capture a command whose stdout and stderr share a fresh controlling terminal.
+fn output_on_pty(mut command: std::process::Command) -> String {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
@@ -21397,17 +21444,10 @@ fn list_on_pty(env: &TestEnv, dir: &std::path::Path, theme: Option<&str>) -> Str
         -1,
         "making the master non-blocking failed"
     );
-    let mut command = env.raw(dir);
-    // `try_clone` checks the duplication and owns each descriptor immediately; no
-    // unchecked raw duplicate can slip a `-1` into `from_raw_fd`.
+    // Check duplication and own each descriptor before passing it to the command.
     command
         .stdout(Stdio::from(slave.try_clone().unwrap()))
-        .stderr(Stdio::from(slave.try_clone().unwrap()))
-        .env_remove("TASKS_PALETTE")
-        .env_remove("TASKS_THEME");
-    if let Some(theme) = theme {
-        command.env("TASKS_THEME", theme);
-    }
+        .stderr(Stdio::from(slave.try_clone().unwrap()));
     // The closure takes the fd number, not the `OwnedFd`: the descriptor must stay
     // open in the parent until after `spawn`, and the child needs it during
     // pre-exec, before CLOEXEC takes effect.
@@ -21426,7 +21466,6 @@ fn list_on_pty(env: &TestEnv, dir: &std::path::Path, theme: Option<&str>) -> Str
             Ok(())
         });
     }
-    command.args(["--pretty", "--color", "always", "list"]);
     let mut child = command.spawn().unwrap();
     // The child has inherited what it needs; the parent's copy of `slave` must go,
     // and `command` still owns the cloned slave descriptors, so it goes too —

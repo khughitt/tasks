@@ -142,9 +142,8 @@ impl ColorMode {
         }
     }
 
-    /// Precedence: explicit flag, then a non-empty `NO_COLOR`, then `TASKS_COLOR`, then
-    /// off. `configured` is parsed whenever it is present, even when something outranks
-    /// it, so a typo is reported instead of silently ignored.
+    /// An explicit always or never wins. Nonempty `NO_COLOR` suppresses auto
+    /// and any configured mode. Validate `TASKS_COLOR` even when overridden.
     pub fn resolve(
         flag: Option<&str>,
         configured: Option<&str>,
@@ -161,8 +160,8 @@ impl ColorMode {
             })
             .transpose()?;
         Ok(match (flag, no_color, configured) {
+            (Some(ColorMode::Auto) | None, true, _) => ColorMode::Never,
             (Some(mode), _, _) => mode,
-            (None, true, _) => ColorMode::Never,
             (None, false, Some(mode)) => mode,
             (None, false, None) => ColorMode::Never,
         })
@@ -662,6 +661,18 @@ mod tests {
         assert_eq!(
             ColorMode::resolve(Some("always"), Some("never"), true).unwrap(),
             ColorMode::Always
+        );
+        assert_eq!(
+            ColorMode::resolve(Some("auto"), Some("always"), true).unwrap(),
+            ColorMode::Never
+        );
+        assert_eq!(
+            ColorMode::resolve(Some("auto"), Some("never"), false).unwrap(),
+            ColorMode::Auto
+        );
+        assert_eq!(
+            ColorMode::resolve(Some("never"), Some("always"), false).unwrap(),
+            ColorMode::Never
         );
         assert_eq!(
             ColorMode::resolve(Some("chartreuse"), None, false)

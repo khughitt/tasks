@@ -226,15 +226,15 @@ cross-tool convention is in ops's `docs/user-preferences.md`.
 | `TASKS_WITHOUT` | Comma-separated unavailable needs; supported `--without` flags add to it. Environment names absent from scope are ignored. |
 | `TASKS_COMPLETE` | Shell completion activation; unset/`0` disables it. |
 | `TASKS_COLOR` | `auto`, `always`, `never`; default off. |
-| `NO_COLOR` | Nonempty value suppresses environment-selected color. |
+| `NO_COLOR` | Nonempty value (including `0`) suppresses auto and environment-selected color. |
 | `TASKS_THEME` | `terminal` (default) or `default`; chooses terminal colors or shipped palette. |
 | `TASKS_PALETTE` | Explicit `fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]`, overriding palette discovery. |
 | `COLUMNS` | Pretty layout width when available; show wraps up to 100 columns on a terminal. |
 
-Color precedence is explicit `--color`, then nonempty NO_COLOR, then TASKS_COLOR,
-then off. Flags and TASKS_COLOR are validated before precedence; an invalid
-environment setting is not hidden by a valid flag. Auto needs a terminal and
-only styles pretty output. JSON never contains ANSI escapes. Project color is
+Explicit `--color always` and `--color never` take precedence. With no flag,
+nonempty `NO_COLOR` suppresses `TASKS_COLOR`, whose default is `never`.
+Explicit or configured `auto` requires a terminal with unset or empty
+`NO_COLOR`. Flags and `TASKS_COLOR` are both validated. Color styles pretty output only. JSON never contains ANSI escapes. Project color is
 used for prefixes and `show`; task ids use its fixed lighter variant. In multi-task
 views (including `goals`), activity-aware titles use a shared OKLab lightness range while keeping the
 project hue; chroma decreases where necessary to fit sRGB. On the builtin dark
