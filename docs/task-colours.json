@@ -397,14 +397,14 @@
       },
       "terminal": {
         "stdout": "terminal",
-        "replies": "\u001b]10;rgb:zz/zz/zz\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:zz/zz/zz\u001b\\\u001b[?62;22c"
       },
       "expect": {
         "queried": true,
         "palette": null,
         "error": null,
         "notices": [
-          "theme colors off: the terminal did not report its colors (unparsable reply \"10;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
+          "theme colors off: the terminal did not report its colors (unparsable reply \"4;6;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
         ]
       }
     },
