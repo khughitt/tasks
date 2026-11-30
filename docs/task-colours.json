@@ -390,7 +390,7 @@
       }
     },
     {
-      "name": "a malformed reply disables theme shading",
+      "name": "a malformed cyan reply disables theme shading",
       "env": {
         "TASKS_PALETTE": null,
         "TASKS_THEME": null
@@ -405,6 +405,63 @@
         "error": null,
         "notices": [
           "theme colors off: the terminal did not report its colors (unparsable reply \"4;6;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "a malformed foreground reply disables theme shading",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:zz/zz/zz\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (unparsable reply \"10;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "a malformed background reply disables theme shading",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:zz/zz/zz\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (unparsable reply \"11;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "four colours without the fence time out",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\"
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (timed out after 300 ms); set TASKS_PALETTE to supply them"
         ]
       }
     },
