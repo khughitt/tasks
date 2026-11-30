@@ -156,34 +156,35 @@ pub fn tags(tags: &[String]) -> Span {
     Span::styled(tags.join(", "), Style::Chrome)
 }
 
-/// A validated timestamp or `YYYY-MM-DD` day, shown as the day and painted by its age,
-/// starting from `project`'s title color when it has one.
-pub fn date(timestamp: &str, project: Option<Rgb>) -> Span {
-    let day = crate::time::day(timestamp);
-    let date =
-        crate::time::calendar_day(day).expect("records and park entries carry validated dates");
+/// A validated timestamp or `YYYY-MM-DD` day, shown as the viewer's local calendar day
+/// and painted by that day's distance from today, starting from `project`'s title color
+/// when it has one.
+pub fn date(value: &str, project: Option<Rgb>) -> Span {
     Span::styled(
-        day,
+        crate::time::display_day(value),
         Style::Date {
-            when: When::On(date),
+            when: When::On(local_day(value)),
             project,
         },
     )
 }
 
-/// A validated timestamp, shown as the exact stored stamp and painted by its day's age.
-/// The full stamp matters where revalidation compares it: two reads on the same day can
-/// differ only in the time.
+/// A validated timestamp, shown as the exact stored stamp and painted by its local day's
+/// age. The full stamp matters where revalidation compares it: two reads on the same day
+/// can differ only in the time.
 pub fn stamp(timestamp: &str, project: Option<Rgb>) -> Span {
-    let date = crate::time::calendar_day(crate::time::day(timestamp))
-        .expect("records carry validated timestamps");
     Span::styled(
         timestamp,
         Style::Date {
-            when: When::On(date),
+            when: When::On(local_day(timestamp)),
             project,
         },
     )
+}
+
+fn local_day(value: &str) -> ::time::Date {
+    crate::time::local_day(value)
+        .expect("records carry validated dates, and this platform reports local offsets")
 }
 
 /// The due column's `now`, which names no date.
@@ -304,7 +305,7 @@ mod tests {
     #[test]
     fn a_date_shows_the_day_and_paints_by_it_and_its_project() {
         let teal = Rgb::parse_hex("#2a9d8f");
-        let span = date("2026-09-25T15:47:16Z", teal);
+        let span = date("2026-09-25T12:00:00Z", teal);
         assert_eq!(span.text, "2026-09-25");
         let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
         assert_eq!(
@@ -319,8 +320,8 @@ mod tests {
 
     #[test]
     fn a_stamp_shows_the_exact_timestamp_and_paints_by_its_day() {
-        let span = stamp("2026-09-25T15:47:16Z", None);
-        assert_eq!(span.text, "2026-09-25T15:47:16Z");
+        let span = stamp("2026-09-25T12:00:00Z", None);
+        assert_eq!(span.text, "2026-09-25T12:00:00Z");
         let day = ::time::Date::from_calendar_date(2026, ::time::Month::September, 25).unwrap();
         assert_eq!(
             span.style,

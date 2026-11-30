@@ -243,19 +243,14 @@ pub(crate) fn id_color(color: Rgb) -> Rgb {
     color.mix(WHITE, ID_TOWARD_WHITE)
 }
 
-/// Days beyond which every date looks the same: older dates are clipped to the end.
-const HORIZON_DAYS: f64 = 180.0;
-
-/// The log curve's offset, in days. Well under one day, so the curve is steep at its
-/// start: yesterday already sits a third of the way along and last week past half.
-const FADE_OFFSET_DAYS: f64 = 0.1;
-
-/// How far along the scale a date `age_days` from today sits: 0 is today, 1 is the
-/// horizon or beyond. Logarithmic with a sub-day offset, so today stands apart from
-/// every other day and the scale falls off quickly from there.
+/// How far along the scale a date `age_days` calendar days from today sits: 0 is today,
+/// 1 is the recipe's horizon or beyond. Logarithmic with a sub-day offset, so today stands
+/// apart from every other day and the scale falls off quickly from there: yesterday
+/// already sits a third of the way along and last week past half.
 pub fn fade(age_days: u64) -> f64 {
-    let along = |days: f64| (1.0 + days / FADE_OFFSET_DAYS).ln();
-    (along(age_days as f64) / along(HORIZON_DAYS)).min(1.0)
+    let date = &crate::recipe::embedded().date;
+    let along = |days: f64| (days / date.offset_days).ln_1p();
+    (along(age_days as f64) / along(date.horizon_days)).min(1.0)
 }
 
 /// Today and the date scale's ends, fixed for one run. The recent end is the date's
@@ -294,16 +289,10 @@ impl Recency {
     }
 }
 
-/// How far each priority, P0 to P4, sits from magenta toward the scale's end, in even
-/// steps. P0 and P1 share a color; bold sets P0 apart.
-const PRIORITY_STEPS: [f64; 5] = [0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
-
-/// How far the priority scale's end sits from the foreground toward the background.
-/// Dimmer than the date scale's old end: magenta and that end are close in lightness,
-/// which left P1 to P3 hard to tell apart.
-const PRIORITY_TOWARD_BACKGROUND: f64 = 0.75;
-
-/// The five priority colors, fixed for one run.
+/// The five priority colors, fixed for one run. The recipe places P0 to P4 in even steps
+/// from magenta toward the scale's end, P0 and P1 sharing a color with bold setting P0
+/// apart. The end is dimmer than the date scale's old end: magenta and that end are close
+/// in lightness, which left P1 to P3 hard to tell apart.
 #[derive(Debug, Clone, Copy)]
 pub struct PriorityScale {
     steps: [Rgb; 5],
@@ -311,9 +300,10 @@ pub struct PriorityScale {
 
 impl PriorityScale {
     pub fn new(magenta: Rgb, palette: &Palette) -> PriorityScale {
-        let end = palette.fg.mix(palette.bg, PRIORITY_TOWARD_BACKGROUND);
+        let recipe = &crate::recipe::embedded().priority;
+        let end = palette.fg.mix(palette.bg, recipe.toward_background);
         PriorityScale {
-            steps: PRIORITY_STEPS.map(|t| magenta.mix(end, t)),
+            steps: recipe.steps.map(|t| magenta.mix(end, t)),
         }
     }
 
@@ -323,22 +313,26 @@ impl PriorityScale {
     }
 }
 
-const COLD_TITLE_LIGHTNESS: f64 = 0.60;
-const TITLE_LIGHTNESS_SPAN: f64 = 0.30;
-const MIN_TITLE_CONTRAST: f64 = 3.5;
-
-/// Shared OKLab lightness range, directed toward readable ink on the run's background.
+/// Shared OKLab lightness range, directed toward readable ink on the run's background,
+/// with the recipe's cold lightness, span and contrast floor.
 #[derive(Debug, Clone, Copy)]
 pub struct TitleScale {
     bg: Rgb,
     ink_lightness: f64,
+    cold_lightness: f64,
+    lightness_span: f64,
+    min_contrast: f64,
 }
 
 impl TitleScale {
     pub fn new(palette: &Palette) -> TitleScale {
         let black = Rgb { r: 0, g: 0, b: 0 };
+        let recipe = &crate::recipe::embedded().title;
         TitleScale {
             bg: palette.bg,
+            cold_lightness: recipe.cold_lightness,
+            lightness_span: recipe.lightness_span,
+            min_contrast: recipe.min_contrast,
             ink_lightness: if WHITE.contrast_ratio(palette.bg) >= black.contrast_ratio(palette.bg) {
                 1.0
             } else {
@@ -350,7 +344,7 @@ impl TitleScale {
     /// Retain a quantized color that passes contrast while approaching from the target.
     fn readable(&self, base: Rgb, lightness: f64) -> (f64, Rgb) {
         let color = base.with_lightness(lightness);
-        if color.contrast_ratio(self.bg) >= MIN_TITLE_CONTRAST {
+        if color.contrast_ratio(self.bg) >= self.min_contrast {
             return (lightness, color);
         }
         let (mut failed, mut passed) = (lightness, self.ink_lightness);
@@ -358,7 +352,7 @@ impl TitleScale {
         for _ in 0..20 {
             let mid = 0.5 * (failed + passed);
             let candidate = base.with_lightness(mid);
-            if candidate.contrast_ratio(self.bg) >= MIN_TITLE_CONTRAST {
+            if candidate.contrast_ratio(self.bg) >= self.min_contrast {
                 passed = mid;
                 color = candidate;
             } else {
@@ -369,11 +363,11 @@ impl TitleScale {
     }
 
     pub fn color(&self, base: Rgb, activity: Activity) -> Rgb {
-        let (cold, _) = self.readable(base, COLD_TITLE_LIGHTNESS);
+        let (cold, _) = self.readable(base, self.cold_lightness);
         let hot = if self.ink_lightness == 1.0 {
-            (cold + TITLE_LIGHTNESS_SPAN).min(1.0)
+            (cold + self.lightness_span).min(1.0)
         } else {
-            (cold - TITLE_LIGHTNESS_SPAN).max(0.0)
+            (cold - self.lightness_span).max(0.0)
         };
         self.readable(base, cold + (hot - cold) * activity.unit()).1
     }
@@ -965,7 +959,7 @@ mod tests {
             let bg = Rgb::parse_hex(bg.as_str().unwrap()).unwrap();
             let palette = Palette {
                 bg,
-                ..Palette::BUILTIN
+                ..Palette::builtin()
             };
             let scale = TitleScale::new(&palette);
             let direction = if white.contrast_ratio(bg) >= black.contrast_ratio(bg) {
@@ -995,7 +989,7 @@ mod tests {
                     );
                     previous = lightness;
                 }
-                if bg == Palette::BUILTIN.bg {
+                if bg == Palette::builtin().bg {
                     assert!((cold.lightness() - 0.60).abs() <= 0.003, "{hex}");
                     assert!((hot.lightness() - 0.90).abs() <= 0.003, "{hex}");
                 }
@@ -1009,7 +1003,7 @@ mod tests {
             "../tests/fixtures/activity-title-mapping.json"
         ))
         .unwrap();
-        let scale = TitleScale::new(&Palette::BUILTIN);
+        let scale = TitleScale::new(&Palette::builtin());
         let rows = fixture["goals"].as_array().unwrap();
         assert_eq!(rows.len(), 80);
         let mut projects: std::collections::BTreeMap<&str, Vec<f64>> =
@@ -1065,7 +1059,7 @@ mod tests {
             "\x1b[38;2;171;205;239mTitle\x1b[0m"
         );
 
-        let scaled_painter = plain_painter.with_title_scale(TitleScale::new(&Palette::BUILTIN));
+        let scaled_painter = plain_painter.with_title_scale(TitleScale::new(&Palette::builtin()));
         assert_eq!(
             scaled_painter.paint(
                 Style::Title {
@@ -1155,7 +1149,7 @@ mod tests {
         );
 
         let disabled = Painter::new(ColorMode::Never, Format::Pretty, false)
-            .with_tree_scale(TreeScale::new(&Palette::BUILTIN));
+            .with_tree_scale(TreeScale::new(&Palette::builtin()));
         assert_eq!(
             disabled.paint(
                 Style::TreeGuide {

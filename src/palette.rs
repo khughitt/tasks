@@ -261,9 +261,6 @@ impl ThemeSource {
     }
 }
 
-/// How far the date scale's old end sits from the foreground toward the background.
-const OLD_TOWARD_BACKGROUND: f64 = 0.45;
-
 /// The theme colors the date and priority scales need. `magenta` is `None` only from a
 /// `TASKS_PALETTE` that leaves it out; the terminal query always supplies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,32 +272,14 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The palette tasks ships for `TASKS_THEME=default`: the representative palette of
-    /// the color designs and tests. Fixed colors intended for dark backgrounds; a fixed
-    /// palette cannot guarantee contrast against an arbitrary background (docs/configuration.md),
-    /// so the look is confirmed visually, not by the suite.
-    pub const BUILTIN: Palette = Palette {
-        fg: Rgb {
-            r: 0xe5,
-            g: 0xe3,
-            b: 0xd7,
-        },
-        bg: Rgb {
-            r: 0x13,
-            g: 0x14,
-            b: 0x0d,
-        },
-        cyan: Rgb {
-            r: 0x00,
-            g: 0xd7,
-            b: 0xff,
-        },
-        magenta: Some(Rgb {
-            r: 0xd7,
-            g: 0x5f,
-            b: 0xd7,
-        }),
-    };
+    /// The palette tasks ships for `TASKS_THEME=default`, from the published recipe: the
+    /// representative palette of the color designs and tests. Fixed colors intended for
+    /// dark backgrounds; a fixed palette cannot guarantee contrast against an arbitrary
+    /// background (docs/configuration.md), so the look is confirmed visually, not by the
+    /// suite.
+    pub fn builtin() -> Palette {
+        crate::recipe::embedded().builtin_palette()
+    }
 
     /// Parses `TASKS_PALETTE`: `fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]`,
     /// any order.
@@ -351,9 +330,42 @@ impl Palette {
     /// The faded end the date scale runs toward: the foreground dimmed toward the
     /// background.
     pub fn old(&self) -> Rgb {
-        self.fg.mix(self.bg, OLD_TOWARD_BACKGROUND)
+        self.fg.mix(
+            self.bg,
+            crate::recipe::embedded().date.old_toward_background,
+        )
     }
 }
+
+/// The run's palette for the date and priority scales, in the recipe's order: an explicit
+/// `TASKS_PALETTE` wins without asking the terminal; else `TASKS_THEME=default` selects the
+/// built-in palette; else the terminal is asked through `query`, unless stdout is
+/// redirected (a pager may be reading the same terminal). Both settings are validated
+/// before this runs, whichever wins.
+pub fn resolve(
+    explicit: Option<Palette>,
+    theme: Option<ThemeSource>,
+    stdout_is_terminal: bool,
+    query: impl FnOnce() -> Result<Palette, QueryError>,
+) -> Result<Palette, QueryError> {
+    match (explicit, theme) {
+        (Some(palette), _) => Ok(palette),
+        (None, Some(ThemeSource::BuiltIn)) => Ok(Palette::builtin()),
+        (None, _) if !stdout_is_terminal => Err(QueryError::NotAsked),
+        (None, _) => query(),
+    }
+}
+
+/// The warning when the theme colors are unavailable: the reason and the remedy.
+pub fn unavailable_notice(reason: &QueryError) -> String {
+    format!(
+        "theme colors off: the terminal did not report its colors ({reason}); set TASKS_PALETTE to supply them"
+    )
+}
+
+/// The warning when a palette without magenta leaves priorities unscaled.
+pub const NO_MAGENTA_NOTICE: &str =
+    "priority colors off: TASKS_PALETTE has no magenta; add magenta=#rrggbb";
 
 /// How long the whole exchange may take before the terminal counts as silent.
 pub const QUERY_TIMEOUT: Duration = Duration::from_millis(300);
@@ -760,7 +772,7 @@ mod tests {
     #[test]
     fn the_builtin_palette_is_the_representative_test_palette() {
         assert_eq!(
-            Palette::BUILTIN,
+            Palette::builtin(),
             Palette::parse(TEST_PALETTE_EQUIVALENT).unwrap()
         );
     }
@@ -1143,7 +1155,7 @@ mod tests {
         assert!((white.contrast_ratio(black) - 21.0).abs() < 1e-9);
         assert!((black.contrast_ratio(white) - 21.0).abs() < 1e-9);
 
-        let bg = Palette::BUILTIN.bg;
+        let bg = Palette::builtin().bg;
         let tasks_gold = Rgb::parse_hex("#aa8c0e").unwrap();
         let ratio = tasks_gold.contrast_ratio(bg);
         assert!(ratio > 5.5 && ratio < 6.0, "expected ~5.7:1, got {ratio}");
@@ -1164,5 +1176,79 @@ mod tests {
         assert_eq!(blue.rotate_hue(0.0), blue);
         let grey = Rgb::parse_hex("#808080").unwrap();
         assert!(grey.chroma() < 0.01);
+    }
+
+    /// The published palette cases (docs/task-colours.json): validation of both settings,
+    /// the source order, the requests sent or skipped, and the resolved colors or notice,
+    /// with a fake terminal answering the case's replies.
+    #[test]
+    fn the_published_palette_cases_resolve_as_specified() {
+        let document: serde_json::Value = serde_json::from_str(crate::recipe::DOCUMENT).unwrap();
+        let cases = document["palette_cases"].as_array().unwrap();
+        assert!(cases.len() >= 15, "{}", cases.len());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let expect = &case["expect"];
+            let env = |key: &str| case["env"][key].as_str();
+            let configured = env("TASKS_PALETTE")
+                .map(Palette::parse)
+                .transpose()
+                .and_then(|palette| {
+                    Ok((
+                        palette,
+                        env("TASKS_THEME").map(ThemeSource::parse).transpose()?,
+                    ))
+                });
+            let (explicit, theme) = match configured {
+                Ok(pair) => {
+                    assert!(expect["error"].is_null(), "{name}: expected an error");
+                    pair
+                }
+                Err(error) => {
+                    assert_eq!(
+                        Some(error.to_string().as_str()),
+                        expect["error"].as_str(),
+                        "{name}"
+                    );
+                    continue;
+                }
+            };
+            let replies = case["terminal"]["replies"].as_str().unwrap_or("");
+            let mut tty = Fake::new(replies.as_bytes(), 7);
+            let terminal = case["terminal"]["stdout"] == "terminal";
+            let resolved = resolve(explicit, theme, terminal, || exchange(&mut tty, T));
+            assert_eq!(
+                !tty.sent.is_empty(),
+                expect["queried"].as_bool().unwrap(),
+                "{name}: requests sent"
+            );
+            if !tty.sent.is_empty() {
+                assert_eq!(tty.sent, QUERY, "{name}");
+            }
+            let notices: Vec<String> = match &resolved {
+                Ok(palette) if palette.magenta.is_none() => vec![NO_MAGENTA_NOTICE.into()],
+                Ok(_) => vec![],
+                Err(reason) => vec![unavailable_notice(reason)],
+            };
+            let expected_notices: Vec<String> = expect["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(notices, expected_notices, "{name}");
+            let hex = |c: Rgb| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+            let palette = resolved.ok().map(|p| {
+                serde_json::json!({
+                    "fg": hex(p.fg), "bg": hex(p.bg), "cyan": hex(p.cyan),
+                    "magenta": p.magenta.map(hex),
+                })
+            });
+            assert_eq!(
+                palette.as_ref(),
+                Some(&expect["palette"]).filter(|p| !p.is_null()),
+                "{name}"
+            );
+        }
     }
 }

@@ -829,7 +829,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 rendered.push_str(&format!(
                     "periodic: {} scheduled, next due {} (in {days}d)\n",
                     o.periodic.scheduled,
-                    crate::time::day(next)
+                    crate::time::display_day(next)
                 ));
             }
             if o.deferred.waiting > 0 || o.deferred.due > 0 {
@@ -1442,7 +1442,7 @@ fn title_cell(row: &TaskSummary, painter: &Painter, title: bool) -> String {
         let when = periodic
             .due
             .as_deref()
-            .map(|due| crate::time::day(due).to_string())
+            .map(crate::time::display_day)
             .unwrap_or_else(|| "now".into());
         cell.push_str("  ");
         cell.push_str(&painter.paint(

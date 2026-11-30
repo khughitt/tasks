@@ -1,0 +1,1365 @@
+{
+  "version": 1,
+  "about": "Task date and priority colour recipes, owned by tasks. Derivations: docs/configuration.md#task-colour-recipes. Copy the whole file; readers refuse any other version.",
+  "default_palette": {
+    "fg": "#e5e3d7",
+    "bg": "#13140d",
+    "cyan": "#00d7ff",
+    "magenta": "#d75fd7"
+  },
+  "title": {
+    "cold_lightness": 0.6,
+    "lightness_span": 0.3,
+    "min_contrast": 3.5
+  },
+  "date": {
+    "horizon_days": 180,
+    "offset_days": 0.1,
+    "old_toward_background": 0.45
+  },
+  "priority": {
+    "steps": [
+      0,
+      0,
+      0.3333333333333333,
+      0.6666666666666666,
+      1
+    ],
+    "toward_background": 0.75
+  },
+  "palettes": {
+    "dark": {
+      "fg": "#e5e3d7",
+      "bg": "#13140d",
+      "cyan": "#00d7ff",
+      "magenta": "#d75fd7"
+    },
+    "light": {
+      "fg": "#2b2b2b",
+      "bg": "#fafaf5",
+      "cyan": "#0087af",
+      "magenta": "#af00af"
+    },
+    "low-chroma": {
+      "fg": "#c0c0b8",
+      "bg": "#262624",
+      "cyan": "#8aa0a3",
+      "magenta": "#a38fa0"
+    },
+    "dark-without-magenta": {
+      "fg": "#e5e3d7",
+      "bg": "#13140d",
+      "cyan": "#00d7ff",
+      "magenta": null
+    }
+  },
+  "palette_cases": [
+    {
+      "name": "explicit palette in any key order",
+      "env": {
+        "TASKS_PALETTE": "magenta=#af00af cyan=#0087af bg=#fafaf5 fg=#2b2b2b",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": false,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "explicit palette wins over the built-in theme",
+      "env": {
+        "TASKS_PALETTE": "fg=#2b2b2b bg=#fafaf5 cyan=#0087af magenta=#af00af",
+        "TASKS_THEME": "default"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "explicit palette wins over terminal discovery",
+      "env": {
+        "TASKS_PALETTE": "fg=#2b2b2b bg=#fafaf5 cyan=#0087af magenta=#af00af",
+        "TASKS_THEME": "terminal"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": false,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "built-in theme sends no query",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": "default"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": false,
+        "palette": {
+          "fg": "#e5e3d7",
+          "bg": "#13140d",
+          "cyan": "#00d7ff",
+          "magenta": "#d75fd7"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "terminal discovery takes all four replies",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "terminal theme named explicitly",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": "terminal"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "discovery accepts BEL terminators and two-digit components",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b/2b/2b\u0007\u001b]11;rgb:fa/fa/f5\u0007\u001b]4;5;rgb:af/00/af\u0007\u001b]4;6;rgb:00/87/af\u0007\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": {
+          "fg": "#2b2b2b",
+          "bg": "#fafaf5",
+          "cyan": "#0087af",
+          "magenta": "#af00af"
+        },
+        "error": null,
+        "notices": []
+      }
+    },
+    {
+      "name": "palette without magenta keeps dates and drops priority scaling",
+      "env": {
+        "TASKS_PALETTE": "fg=#e5e3d7 bg=#13140d cyan=#00d7ff",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": {
+          "fg": "#e5e3d7",
+          "bg": "#13140d",
+          "cyan": "#00d7ff",
+          "magenta": null
+        },
+        "error": null,
+        "notices": [
+          "priority colors off: TASKS_PALETTE has no magenta; add magenta=#rrggbb"
+        ]
+      }
+    },
+    {
+      "name": "unknown palette key",
+      "env": {
+        "TASKS_PALETTE": "fg=#e5e3d7 bg=#13140d cyan=#00d7ff pink=#ff00ff",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": unknown key \"pink\"",
+        "notices": []
+      }
+    },
+    {
+      "name": "duplicate palette key",
+      "env": {
+        "TASKS_PALETTE": "fg=#e5e3d7 fg=#e5e3d7 bg=#13140d cyan=#00d7ff",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": fg is given twice",
+        "notices": []
+      }
+    },
+    {
+      "name": "malformed palette colour",
+      "env": {
+        "TASKS_PALETTE": "fg=#e5e3d7 bg=#13140d cyan=#00d7f",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": cyan: \"#00d7f\" is not #rrggbb",
+        "notices": []
+      }
+    },
+    {
+      "name": "palette entry without a value",
+      "env": {
+        "TASKS_PALETTE": "fg bg=#13140d cyan=#00d7ff",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": \"fg\" is not key=#rrggbb",
+        "notices": []
+      }
+    },
+    {
+      "name": "palette missing required colours",
+      "env": {
+        "TASKS_PALETTE": "bg=#13140d",
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": missing fg, cyan",
+        "notices": []
+      }
+    },
+    {
+      "name": "invalid theme is reported though an explicit palette would win",
+      "env": {
+        "TASKS_PALETTE": "fg=#2b2b2b bg=#fafaf5 cyan=#0087af",
+        "TASKS_THEME": "dark"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_THEME must be terminal or default, got \"dark\"",
+        "notices": []
+      }
+    },
+    {
+      "name": "an invalid palette is reported before an invalid theme",
+      "env": {
+        "TASKS_PALETTE": "fg=#2b2b2b",
+        "TASKS_THEME": "dark"
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": null
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": "TASKS_PALETTE must be \"fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]\": missing bg, cyan",
+        "notices": []
+      }
+    },
+    {
+      "name": "incomplete replies disable theme shading",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (answered without the colors); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "a silent terminal times out",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": ""
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (timed out after 300 ms); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "a malformed reply disables theme shading",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "terminal",
+        "replies": "\u001b]10;rgb:zz/zz/zz\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": true,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (unparsable reply \"10;rgb:zz/zz/zz\"); set TASKS_PALETTE to supply them"
+        ]
+      }
+    },
+    {
+      "name": "redirected stdout is never queried",
+      "env": {
+        "TASKS_PALETTE": null,
+        "TASKS_THEME": null
+      },
+      "terminal": {
+        "stdout": "redirected",
+        "replies": "\u001b]10;rgb:2b2b/2b2b/2b2b\u001b\\\u001b]11;rgb:fafa/fafa/f5f5\u001b\\\u001b]4;5;rgb:afaf/0000/afaf\u001b\\\u001b]4;6;rgb:0000/8787/afaf\u001b\\\u001b[?62;22c"
+      },
+      "expect": {
+        "queried": false,
+        "palette": null,
+        "error": null,
+        "notices": [
+          "theme colors off: the terminal did not report its colors (stdout is not a terminal); set TASKS_PALETTE to supply them"
+        ]
+      }
+    }
+  ],
+  "calendar_cases": [
+    {
+      "name": "UTC midnight has passed, local midnight is ahead",
+      "zone": "America/New_York",
+      "event": "2026-11-30T23:30:00Z",
+      "reference": "2026-12-01T01:00:00Z",
+      "local_date": "2026-11-30",
+      "distance": 0
+    },
+    {
+      "name": "Local midnight arrives for the same event",
+      "zone": "America/New_York",
+      "event": "2026-11-30T23:30:00Z",
+      "reference": "2026-12-01T05:00:00Z",
+      "local_date": "2026-11-30",
+      "distance": 1
+    },
+    {
+      "name": "Short spring day, less than 24 hours apart",
+      "zone": "America/New_York",
+      "event": "2026-03-08T05:30:00Z",
+      "reference": "2026-03-09T04:00:00Z",
+      "local_date": "2026-03-08",
+      "distance": 1
+    },
+    {
+      "name": "Long autumn day, more than 24 hours apart",
+      "zone": "America/New_York",
+      "event": "2026-11-01T04:05:00Z",
+      "reference": "2026-11-02T04:55:00Z",
+      "local_date": "2026-11-01",
+      "distance": 0
+    }
+  ],
+  "date_vectors": [
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#00d7ff",
+      "sgr": "38;2;0;215;255"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#58bad1",
+      "sgr": "38;2;88;186;209"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#6ca4ae",
+      "sgr": "38;2;108;164;174"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#6ca4ae",
+      "sgr": "38;2;108;164;174"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#8bf4e4",
+      "sgr": "38;2;139;244;228"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#8bcdbe",
+      "sgr": "38;2;139;205;190"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#88afa2",
+      "sgr": "38;2;136;175;162"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#88afa2",
+      "sgr": "38;2;136;175;162"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#ffd2c7",
+      "sgr": "38;2;255;210;199"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#d4b6ab",
+      "sgr": "38;2;212;182;171"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#b3a196",
+      "sgr": "38;2;179;161;150"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#b3a196",
+      "sgr": "38;2;179;161;150"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#dedede",
+      "sgr": "38;2;222;222;222"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#bebeba",
+      "sgr": "38;2;190;190;186"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#a6a6a0",
+      "sgr": "38;2;166;166;160"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#a6a6a0",
+      "sgr": "38;2;166;166;160"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#7d7d73",
+      "sgr": "38;2;125;125;115"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#0087af",
+      "sgr": "38;2;0;135;175"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#4786a0",
+      "sgr": "38;2;71;134;160"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#5f8594",
+      "sgr": "38;2;95;133;148"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#5f8594",
+      "sgr": "38;2;95;133;148"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#003630",
+      "sgr": "38;2;0;54;48"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#304d48",
+      "sgr": "38;2;48;77;72"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#4e605b",
+      "sgr": "38;2;78;96;91"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#4e605b",
+      "sgr": "38;2;78;96;91"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#571100",
+      "sgr": "38;2;87;17;0"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#68382b",
+      "sgr": "38;2;104;56;43"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#735349",
+      "sgr": "38;2;115;83;73"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#735349",
+      "sgr": "38;2;115;83;73"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#2e2e2e",
+      "sgr": "38;2;46;46;46"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#474746",
+      "sgr": "38;2;71;71;70"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#5b5b5a",
+      "sgr": "38;2;91;91;90"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#5b5b5a",
+      "sgr": "38;2;91;91;90"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#81817f",
+      "sgr": "38;2;129;129;127"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#8aa0a3",
+      "sgr": "38;2;138;160;163"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#849293",
+      "sgr": "38;2;132;146;147"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#7f8886",
+      "sgr": "38;2;127;136;134"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#7f8886",
+      "sgr": "38;2;127;136;134"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#8bf4e4",
+      "sgr": "38;2;139;244;228"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#89cabe",
+      "sgr": "38;2;137;202;190"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#84aba1",
+      "sgr": "38;2;132;171;161"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#84aba1",
+      "sgr": "38;2;132;171;161"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#ffd2c7",
+      "sgr": "38;2;255;210;199"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#d2b4ab",
+      "sgr": "38;2;210;180;171"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#af9d95",
+      "sgr": "38;2;175;157;149"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#af9d95",
+      "sgr": "38;2;175;157;149"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-30",
+      "distance": 0,
+      "rgb": "#dedede",
+      "sgr": "38;2;222;222;222"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-29",
+      "distance": 1,
+      "rgb": "#bbbbba",
+      "sgr": "38;2;187;187;186"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-11-23",
+      "distance": 7,
+      "rgb": "#a1a19e",
+      "sgr": "38;2;161;161;158"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-12-07",
+      "distance": 7,
+      "rgb": "#a1a19e",
+      "sgr": "38;2;161;161;158"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2026-06-03",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2027-05-29",
+      "distance": 180,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "today": "2026-11-30",
+      "date": "2025-11-30",
+      "distance": 365,
+      "rgb": "#767671",
+      "sgr": "38;2;118;118;113"
+    }
+  ],
+  "priority_vectors": [
+    {
+      "palette": "dark",
+      "priority": 0,
+      "rgb": "#d75fd7",
+      "bold": true,
+      "sgr": "1;38;2;215;95;215"
+    },
+    {
+      "palette": "dark",
+      "priority": 1,
+      "rgb": "#d75fd7",
+      "bold": false,
+      "sgr": "38;2;215;95;215"
+    },
+    {
+      "palette": "dark",
+      "priority": 2,
+      "rgb": "#a3589f",
+      "bold": false,
+      "sgr": "38;2;163;88;159"
+    },
+    {
+      "palette": "dark",
+      "priority": 3,
+      "rgb": "#704e6a",
+      "bold": false,
+      "sgr": "38;2;112;78;106"
+    },
+    {
+      "palette": "dark",
+      "priority": 4,
+      "rgb": "#404038",
+      "bold": false,
+      "sgr": "38;2;64;64;56"
+    },
+    {
+      "palette": "light",
+      "priority": 0,
+      "rgb": "#af00af",
+      "bold": true,
+      "sgr": "1;38;2;175;0;175"
+    },
+    {
+      "palette": "light",
+      "priority": 1,
+      "rgb": "#af00af",
+      "bold": false,
+      "sgr": "38;2;175;0;175"
+    },
+    {
+      "palette": "light",
+      "priority": 2,
+      "rgb": "#ba5eb6",
+      "bold": false,
+      "sgr": "38;2;186;94;182"
+    },
+    {
+      "palette": "light",
+      "priority": 3,
+      "rgb": "#c092bb",
+      "bold": false,
+      "sgr": "38;2;192;146;187"
+    },
+    {
+      "palette": "light",
+      "priority": 4,
+      "rgb": "#c1c1bd",
+      "bold": false,
+      "sgr": "38;2;193;193;189"
+    },
+    {
+      "palette": "low-chroma",
+      "priority": 0,
+      "rgb": "#a38fa0",
+      "bold": true,
+      "sgr": "1;38;2;163;143;160"
+    },
+    {
+      "palette": "low-chroma",
+      "priority": 1,
+      "rgb": "#a38fa0",
+      "bold": false,
+      "sgr": "38;2;163;143;160"
+    },
+    {
+      "palette": "low-chroma",
+      "priority": 2,
+      "rgb": "#837680",
+      "bold": false,
+      "sgr": "38;2;131;118;128"
+    },
+    {
+      "palette": "low-chroma",
+      "priority": 3,
+      "rgb": "#655f62",
+      "bold": false,
+      "sgr": "38;2;101;95;98"
+    },
+    {
+      "palette": "low-chroma",
+      "priority": 4,
+      "rgb": "#484845",
+      "bold": false,
+      "sgr": "38;2;72;72;69"
+    },
+    {
+      "palette": "dark-without-magenta",
+      "priority": 0,
+      "rgb": null,
+      "bold": true,
+      "sgr": "1"
+    },
+    {
+      "palette": "dark-without-magenta",
+      "priority": 1,
+      "rgb": null,
+      "bold": true,
+      "sgr": "1"
+    },
+    {
+      "palette": "dark-without-magenta",
+      "priority": 2,
+      "rgb": null,
+      "bold": false,
+      "sgr": ""
+    },
+    {
+      "palette": "dark-without-magenta",
+      "priority": 3,
+      "rgb": null,
+      "bold": false,
+      "sgr": ""
+    },
+    {
+      "palette": "dark-without-magenta",
+      "priority": 4,
+      "rgb": null,
+      "bold": false,
+      "sgr": ""
+    }
+  ]
+}

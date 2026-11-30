@@ -41,7 +41,7 @@ fn test_path(home: &Path) -> std::ffi::OsString {
 /// invoking process leaks in, and a failing case cannot print a credential. `PATH` puts
 /// `<home>/.fake-bin` first and drops host entries holding `relay`, `HOME` is the test home,
 /// git gets an identity and no global or system config, and `GIT_CEILING_DIRECTORIES` and
-/// `TMPDIR` are copied when set. `TASKS_PALETTE` keeps the child from querying the terminal
+/// `TMPDIR` are copied when set, `TZ` is UTC. `TASKS_PALETTE` keeps the child from querying the terminal
 /// of whoever runs the suite.
 pub fn isolated_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
     let mut vars: Vec<(&'static str, std::ffi::OsString)> = vec![
@@ -51,6 +51,9 @@ pub fn isolated_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
         ("XDG_STATE_HOME", home.join(".local/state").into()),
         ("USER", "tester".into()),
         ("LC_ALL", "C".into()),
+        // Pretty dates are the viewer's local days; a fixed zone keeps them the UTC days
+        // the assertions compute, whatever the host's zone.
+        ("TZ", "UTC".into()),
         ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         // Detached maintenance can change .git while a fixture snapshots it.

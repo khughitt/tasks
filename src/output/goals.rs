@@ -127,7 +127,7 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
             ideas,
             deps,
             unresolved,
-            crate::time::day(closed).into(),
+            crate::time::display_day(closed),
             row.title.clone(),
             String::new(),
         ];
@@ -304,8 +304,8 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
         }
         if !fields.contains(&Field::Status) {
             let active = match goal.closed.as_deref() {
-                Some(closed) => crate::time::day(closed),
-                None => crate::time::day(&goal.last_activity),
+                Some(closed) => crate::time::display_day(closed),
+                None => crate::time::display_day(&goal.last_activity),
             };
             row.details.push((
                 "state",

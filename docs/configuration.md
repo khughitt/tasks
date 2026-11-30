@@ -261,12 +261,79 @@ titles stay plain, and activity is absent from JSON. Dates start from their
 project's hottest title shade (cyan without a project color), fall off steeply
 from today toward the dimmed foreground, and are clipped at six months; priorities use bold/color scales where available. Missing terminal colors
 produce a warning and plain fallback; a palette without magenta disables only
-priority colors. These presentation choices do not alter task values.
+priority colors. These presentation choices do not alter task values; the
+[task colour recipes](#task-colour-recipes) define them exactly.
 
 `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and related platform directories select
 host files/state; configure them consistently for an isolated automation run.
 Editor, clipboard and provider executables must be available on PATH when used.
 Variables named for internal test stop points are not configuration interfaces.
+
+### Task colour recipes
+
+Pretty output paints task dates and priorities by two recipes that tasks publishes
+for other renderers in [`task-colours.json`](task-colours.json). tasks embeds that
+document and paints with its parameters, so the published data is the data in use.
+Readers refuse any `version` other than the one they implement, before reading
+further fields. A change to fields, input resolution or rendering semantics
+increments the version; tasks-tui adopts each change to the data or cases through
+an adoption task that names the tasks revision and the changed cases.
+
+**Calendar days.** A pretty date label is the viewer's local calendar day. Each UTC
+timestamp converts with the local zone's offset at that instant, and the reference
+instant (the moment of rendering, read once per run) converts the same way. The
+date's distance is the absolute difference of the two civil dates in days, whatever
+the elapsed hours: an event at 23:30 local stays at distance 0 until local midnight,
+and a 23-hour or 25-hour daylight-saving day still counts as one. A date-only value
+(a deferral) is already a calendar day. Stored stamps, JSON, filters and a field
+that shows the exact stamp keep their UTC spelling; an exact stamp is shaded by its
+local day. `calendar_cases` fixes four rollover cases in `America/New_York`.
+
+**Palette.** The scales need foreground, background, cyan and magenta, resolved in
+this order, with `TASKS_PALETTE` and `TASKS_THEME` both validated first whichever
+wins:
+
+1. `TASKS_PALETTE` (keys in any order; unknown, duplicate, malformed or missing
+   required keys refuse) wins without asking the terminal.
+2. `TASKS_THEME=default` selects `default_palette` without asking.
+3. Otherwise the terminal is asked for OSC 10, OSC 11 and OSC 4 slots 5 (magenta)
+   and 6 (cyan), fenced by a primary device attributes request, in one exchange
+   bounded at 300 ms that keeps typed input. A redirected stdout is never asked.
+
+A failed exchange (no terminal, typed input waiting, a timeout, fewer than four
+replies, an unparsable reply) leaves date and priority shading off and warns with
+the reason and the `TASKS_PALETTE` remedy. A palette without magenta keeps date
+shading and leaves priorities on their fallback, with a notice when priorities
+are shown. `palette_cases` lists the inputs, requests, resolved colors and notices.
+
+**Color arithmetic.** Mixing interpolates in OKLab (Björn Ottosson's matrices) and
+returns either end exactly at fractions 0 and 1. sRGB channels quantize by rounding
+after clamping to 0–1. Contrast is the WCAG 2.x ratio.
+
+**Title shade.** The readable ink is white when white contrasts at least as well as
+black with the background, else black. A color at lightness `L` keeps its OKLab hue
+and reduces chroma (24 bisection steps) until it fits sRGB. The cold lightness is
+`title.cold_lightness`; when that shade misses `title.min_contrast` after
+quantization, 20 bisection steps between it and the ink lightness find the
+lightness nearest the target that passes. The hot lightness moves
+`title.lightness_span` from the cold one toward the ink, clamped to 0–1, and is
+repaired the same way.
+
+**Date.** The recent end is the date's project title shade at full activity, or
+the palette's cyan without a project color. The old end is the foreground mixed
+`date.old_toward_background` toward the background. A date at distance `d` days
+mixes from the recent end toward the old end by
+`min(1, log1p(d / date.offset_days) / log1p(date.horizon_days / date.offset_days))`,
+so equally distant past and future dates match. Without a palette dates are plain.
+
+**Priority.** The scale's end is the foreground mixed
+`priority.toward_background` toward the background; P0 to P4 mix from magenta
+toward it by `priority.steps`, and P0 is also bold. Without magenta, P0 and P1 are
+bold and P2 to P4 plain. Priority labels are always printed.
+
+`date_vectors` and `priority_vectors` give the expected RGB and SGR parameters at
+truecolor for dark, light and low-chroma palettes, projects with and without color,
+today, yesterday, seven days either side, the horizon either side and beyond.
 
 ## Validation and rollout
 
