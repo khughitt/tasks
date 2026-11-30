@@ -76,7 +76,9 @@ impl PrerequisiteTree<'_> {
         let project_color = self.color(&id.prefix);
         let state = if self.expanded.insert(id.clone()) {
             let mut children = Vec::new();
-            for child in self.projects.children_scanned_canonical(&id)? {
+            let mut local_children = self.projects.children_scanned_canonical(&id)?;
+            local_children.sort_by(crate::query::ready_order);
+            for child in local_children {
                 children.extend(self.visit(child, Some(TreeEdge::Child))?);
             }
             for dependency in &task.depends {

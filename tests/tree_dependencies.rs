@@ -54,6 +54,13 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
     );
     record(&local, "sci-000005", "Leaf", "status: todo\ndepends: []\n");
     record(
+        &local,
+        "sci-000006",
+        "Urgent child",
+        "status: todo\nparent: sci-000001\ndepends: []\n",
+    );
+    env.json(&local, &["edit", "sci-000006", "-p", "0"]);
+    record(
         &foreign,
         "fam-000001",
         "Foreign piece",
@@ -65,6 +72,7 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
         tree["root"],
         json!({
             "id": "sci-000001", "state": "expanded", "title": "Root", "status": "todo", "children": [
+                {"id": "sci-000006", "edge": "child", "state": "expanded", "title": "Urgent child", "status": "todo", "children": []},
                 {"id": "sci-000002", "edge": "child", "state": "expanded", "title": "Child", "status": "todo", "children": [
                     {"id": "fam-000001", "edge": "dependency", "state": "expanded", "title": "Foreign piece", "status": "todo", "children": [
                         {"id": "sci-000003", "edge": "dependency", "state": "expanded", "title": "Local prerequisite", "status": "blocked", "children": [
@@ -84,8 +92,8 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
     );
 
     let all = env.json(&local, &["tree", "sci-000001", "--deps", "--all"]);
-    assert_eq!(all["root"]["children"][2]["id"], "sci-000004");
-    assert_eq!(all["root"]["children"][2]["status"], "done");
+    assert_eq!(all["root"]["children"][3]["id"], "sci-000004");
+    assert_eq!(all["root"]["children"][3]["status"], "done");
     assert_eq!(
         env.json(&local, &["tree", "sci-000004", "--deps"])["root"],
         json!(null)
