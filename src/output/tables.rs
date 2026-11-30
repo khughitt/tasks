@@ -438,7 +438,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                             .to_string()
                     })
                     .unwrap_or_default();
-                let mut parts = vec![r.input.clone(), r.status.into(), answer.into(), via];
+                let answer = if r.id.is_some() {
+                    present::id(answer, r.color)
+                } else {
+                    present::project(answer, r.color)
+                }.paint(painter);
+                let mut parts = vec![r.input.clone(), r.status.into(), answer, via];
                 if let Some(entry) = &r.entry {
                     parts.extend(entry.name.iter().cloned());
                     if let Some(freshness) = &entry.freshness {
@@ -734,7 +739,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 .map(|row| {
                     Row::new(vec![
                         row.id.clone(),
-                        row.claim.session.clone(),
+                        present::claim_session(&row.claim).paint(painter),
                         match (&row.claim.unverified, row.claim.live) {
                             (Some(why), _) => format!("unverifiable: {why}"),
                             (None, true) => "live".into(),
@@ -830,10 +835,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let section = |rows: &[crate::table::Row]| {
                 crate::table::render(&columns, rows, layout, Some(&shared), painter)
             };
+            let project = |prefix: &str| {
+                present::project(prefix, o.project_colors.get(prefix).copied()).paint(painter)
+            };
+            let projects = o.projects.iter().map(|prefix| project(prefix)).collect::<Vec<_>>().join(", ");
             let header = match (&o.prefix, &o.group) {
-                (Some(prefix), _) => format!("project {prefix}"),
-                (None, Some(group)) => format!("group {group}: projects {}", o.projects.join(", ")),
-                (None, None) => format!("projects {}", o.projects.join(", ")),
+                (Some(prefix), _) => format!("project {}", project(prefix)),
+                (None, Some(group)) => format!("group {group}: projects {projects}"),
+                (None, None) => format!("projects {projects}"),
             };
             // One row, so labels stay beside their values instead of over them - but the
             // columns and their colors are the same definition `projects` renders.
@@ -2500,6 +2509,7 @@ mod tests {
             prefix: Some("xx".into()),
             group: None,
             projects: vec!["xx".into()],
+            project_colors: Default::default(),
             counts: Counts::default(),
             periodic: crate::output::PeriodicSummary::default(),
             deferred: crate::output::DeferredSummary::default(),

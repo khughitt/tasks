@@ -194,6 +194,7 @@ pub enum Style {
         activity: Activity,
     },
     Project(Rgb),
+    Identity(Rgb),
     /// A task id: its fixed project shade toward white, independent of title activity.
     Id(Rgb),
     /// A goal id: bold, in its fixed project shade when assigned, else bold alone.
@@ -577,7 +578,9 @@ impl Painter {
                 };
                 format!("38;2;{};{};{}", shade.r, shade.g, shade.b)
             }
-            Style::Project(color) => format!("38;2;{};{};{}", color.r, color.g, color.b),
+            Style::Project(color) | Style::Identity(color) => {
+                format!("38;2;{};{};{}", color.r, color.g, color.b)
+            }
             Style::Id(color) => {
                 let shade = id_color(color);
                 format!("38;2;{};{};{}", shade.r, shade.g, shade.b)

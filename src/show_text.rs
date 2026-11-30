@@ -375,13 +375,13 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
         rows.push(("source", vec![present::owner(source)]));
     }
     if let Some(agent) = &t.agent {
-        rows.push(("agent", vec![present::owner(agent)]));
+        rows.push(("agent", present::agent(agent)));
     }
     if let Some(origin) = t.origin {
         rows.push(("origin", vec![present::owner(origin.as_str())]));
     }
     if let Some(model) = &t.model {
-        rows.push(("model", vec![present::owner(model)]));
+        rows.push(("model", vec![present::model(model)]));
     }
     if let Some(spec) = &t.spec {
         rows.push((

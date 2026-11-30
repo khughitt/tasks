@@ -200,16 +200,54 @@ pub fn today(project: Option<Rgb>) -> Span {
 
 /// `<owner> [<session>]`, with ` stale` or ` unverifiable: <why>` inside the brackets
 /// when the claim is not plainly live.
+fn identity(text: &str, color: Option<Rgb>) -> Span {
+    match color {
+        Some(color) => Span::styled(text, Style::Identity(color)),
+        None => Span::styled(text, Style::Chrome),
+    }
+}
+
+pub fn agent(label: &str) -> Vec<Span> {
+    if let Some((harness, model_label)) = label.split_once('/') {
+        let raw = model_label
+            .split_once('@')
+            .map_or(model_label, |(model, _)| model);
+        vec![
+            identity(harness, crate::hq_palette::harness(harness)),
+            Span::plain("/"),
+            identity(model_label, crate::hq_palette::model(raw)),
+        ]
+    } else {
+        vec![identity(label, crate::hq_palette::harness(label))]
+    }
+}
+
+pub fn model(label: &str) -> Span {
+    let raw = label.split_once('@').map_or(label, |(model, _)| model);
+    identity(label, crate::hq_palette::model(raw))
+}
+
+fn claim_harness(claim: &ClaimInfo) -> Option<Rgb> {
+    claim
+        .root_session
+        .as_deref()
+        .unwrap_or(&claim.session)
+        .split_once(':')
+        .and_then(|(harness, _)| crate::hq_palette::harness(harness))
+}
+
+pub fn claim_session(claim: &ClaimInfo) -> Span {
+    identity(&claim.session, claim_harness(claim))
+}
+
 pub fn claim(claim: &ClaimInfo) -> Span {
     let state = match (&claim.unverified, claim.live) {
         (Some(why), _) => format!(" unverifiable: {why}"),
         (None, true) => String::new(),
         (None, false) => " stale".into(),
     };
-    Span::styled(
-        format!("{} [{}{state}]", claim.owner, claim.session),
-        Style::Chrome,
-    )
+    let text = format!("{} [{}{state}]", claim.owner, claim.session);
+    identity(&text, claim_harness(claim))
 }
 
 /// A status count, dimmed at zero whatever its status: a red `0` under `blocked` reads
@@ -400,5 +438,22 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use crate::output::Format;
+    use crate::style::ColorMode;
+
+    #[test]
+    fn named_agent_parts_follow_the_hq_harness_and_model_colors() {
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let spans = agent("codex/gpt-6.1-sol@high");
+        let rendered: String = spans.iter().map(|span| span.paint(&painter)).collect();
+        assert!(rendered.contains("\x1b[38;2;75;153;215mcodex\x1b[0m"));
+        assert!(rendered.contains("\x1b[38;2;62;157;202mgpt-6.1-sol@high\x1b[0m"));
+        assert_eq!(agent("person")[0].text, "person");
     }
 }

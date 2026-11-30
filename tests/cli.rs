@@ -9470,6 +9470,30 @@ fn project_colors_paint_prefixes_and_titles_and_reach_only_projects_json() {
 }
 
 #[test]
+fn pretty_prime_and_resolve_paint_the_project_prefix() {
+    let mut env = TestEnv::new();
+    let root = env.init("fixture");
+    write_project_color(&root, "fixture", "#123456");
+    for args in [&["prime"][..], &["resolve", "fixture"][..]] {
+        let out = env
+            .cmd(&root)
+            .env("TASKS_FORMAT", "pretty")
+            .arg("--color=always")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let colored = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            colored.contains("\x1b[38;2;18;52;86mfixture\x1b[0m"),
+            "{colored}"
+        );
+        assert_eq!(strip_ansi(&colored), env.pretty(&root, args));
+        assert!(!env.json(&root, args).to_string().contains("\x1b"));
+    }
+}
+
+#[test]
 fn project_colors_paint_show_groups_and_where_without_moving_json() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");

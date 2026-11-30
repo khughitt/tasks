@@ -1177,17 +1177,17 @@ fn goals_pretty_contract_legend_keeps_relocated_categories() {
         String::from_utf8(out.stdout).unwrap()
     };
     let text = run();
-    let intro = text.split(&g).next().unwrap();
+    let (_, key) = text.split_once("\n\nKey\n").unwrap();
     for category in ["+ideas", "deps:", "?unresolved"] {
-        assert!(intro.contains(category), "{text}");
+        assert!(key.contains(category), "{text}");
     }
     assert!(text.contains("progress:"), "{text}");
     env.json(&aa, &["drop", &idea, "not now"]);
     set_field(&aa, &g, "depends", Some("[]"));
     let text = run();
-    let intro = text.split(&g).next().unwrap();
+    let (_, key) = text.split_once("\n\nKey\n").unwrap();
     for category in ["+ideas", "deps:", "?unresolved"] {
-        assert!(!intro.contains(category), "{text}");
+        assert!(!key.contains(category), "{text}");
     }
 }
 

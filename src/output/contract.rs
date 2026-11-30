@@ -1451,6 +1451,8 @@ pub struct PrimeOut {
     pub group: Option<String>,
     /// Every prefix in scope; one entry locally.
     pub projects: Vec<String>,
+    #[serde(skip)]
+    pub project_colors: ProjectColors,
     pub counts: Counts,
     pub periodic: PeriodicSummary,
     pub deferred: DeferredSummary,

@@ -158,6 +158,10 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
 const TLDR_MIN_WIDTH: usize = 100;
 
 pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> String {
+    let layout = &Layout {
+        width: Some(layout.width.unwrap_or(100)),
+        ..*layout
+    };
     if out.goals.is_empty() {
         return "no goals you asked for; goals without an origin are not shown (tasks edit <id> --origin user)".into();
     }
@@ -259,7 +263,6 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
     if has_unresolved {
         legend.push("?unresolved: unknown targets");
     }
-    text.push_str(&paragraph(&legend.join("; "), painter, layout));
 
     let mut open = Vec::new();
     let mut closed = Vec::new();
@@ -367,6 +370,9 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
             painter,
         ));
     }
+    text.push('\n');
+    text.push_str(&paragraph("Key", painter, layout));
+    text.push_str(&paragraph(&legend.join("; "), painter, layout));
     text.push_str(&paragraph(
         &format!(
             "parks and claims: host-local evidence from {} (drives stalled and you)",

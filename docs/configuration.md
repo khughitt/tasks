@@ -379,3 +379,6 @@ Tasks selects the nearest entry in OKLab from indices 16–255 that have at leas
 3:1 contrast against both `#1e1e1e` and white; equal distances choose the lower
 index. This is a fixed fallback palette, independent of the caller's terminal.
 The authored RGB color and existing pretty output are unchanged.
+
+Pretty task and claim views use the copied HQ v1 palette for named harnesses
+and models. The project resolver and prime summary use tasks' own project hues.

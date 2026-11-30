@@ -30,6 +30,7 @@ mod hierarchy;
 mod history;
 mod holds;
 mod hooks;
+mod hq_palette;
 mod inventory;
 mod lanes;
 mod link;

@@ -185,6 +185,7 @@ mod tests {
             prefix: Some("demo".into()),
             group: None,
             projects: vec!["demo".into()],
+            project_colors: Default::default(),
             counts: Counts::default(),
             periodic: PeriodicSummary::default(),
             deferred: DeferredSummary::default(),
