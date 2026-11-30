@@ -1278,6 +1278,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         id: Option<String>,
         #[arg(long)]
         all: bool,
+        /// Follow children and prerequisites across projects from the given task.
+        #[arg(long, requires = "id")]
+        deps: bool,
         #[command(flatten)]
         scope: ScopeArgs,
     },

@@ -7,6 +7,7 @@ pub(crate) mod closeout;
 use crate::error::Result;
 use crate::hierarchy::{HierarchyIndex, HierarchyView, project_records};
 use crate::model::{Task, TaskId};
+use crate::palette::Rgb;
 use crate::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -14,13 +15,18 @@ use std::sync::Arc;
 struct ProjectScan {
     tasks: Vec<Task>,
     index: Arc<HierarchyIndex>,
+    color: Option<Rgb>,
 }
 
 impl ProjectScan {
-    fn new(tasks: Vec<Task>, registry: &Registry) -> Self {
+    fn new(tasks: Vec<Task>, registry: &Registry, color: Option<Rgb>) -> Self {
         let refs: Vec<&Task> = tasks.iter().collect();
         let index = Arc::new(HierarchyIndex::new(&refs, registry));
-        ProjectScan { tasks, index }
+        ProjectScan {
+            tasks,
+            index,
+            color,
+        }
     }
 }
 
@@ -63,7 +69,7 @@ impl<'r> Membership<'r> {
         }
         let projects = grouped
             .into_iter()
-            .map(|(prefix, tasks)| (prefix, Some(ProjectScan::new(tasks, registry))))
+            .map(|(prefix, tasks)| (prefix, Some(ProjectScan::new(tasks, registry, None))))
             .collect();
         Membership {
             registry,
@@ -211,25 +217,44 @@ impl<'r> Membership<'r> {
         }
     }
 
-    /// A project's records, scanning it once; None when it is unreachable.
-    pub fn project(&mut self, prefix: &str) -> Result<Option<&[Task]>> {
+    fn scan(&mut self, prefix: &str) -> Result<Option<&ProjectScan>> {
         let prefix = self.registry.canonical_prefix(prefix).to_string();
         if !self.projects.contains_key(&prefix) {
             let scan = self.open(&prefix)?;
             self.projects.insert(prefix.clone(), scan);
         }
-        Ok(self.projects[&prefix]
-            .as_ref()
-            .map(|entry| entry.tasks.as_slice()))
+        Ok(self.projects[&prefix].as_ref())
+    }
+
+    /// A project's records, scanning it once; None when it is unreachable.
+    pub fn project(&mut self, prefix: &str) -> Result<Option<&[Task]>> {
+        Ok(self.scan(prefix)?.map(|scan| scan.tasks.as_slice()))
     }
 
     /// Cached per-project hierarchy index, opening through [`Self::project`] when needed.
     pub fn hierarchy(&mut self, prefix: &str) -> Result<Option<Arc<HierarchyIndex>>> {
-        let canonical = self.registry.canonical_prefix(prefix).to_string();
-        let _ = self.project(&canonical)?;
-        Ok(self.projects[&canonical]
-            .as_ref()
-            .map(|entry| Arc::clone(&entry.index)))
+        Ok(self.scan(prefix)?.map(|scan| Arc::clone(&scan.index)))
+    }
+
+    /// Forward lookup for a walk that uses both records and each project's child index.
+    pub(crate) fn lookup_scanned_canonical(&mut self, id: &TaskId) -> Result<Option<Task>> {
+        Ok(self
+            .scan(&id.prefix)?
+            .and_then(|scan| scan.index.position(id).map(|slot| scan.tasks[slot].clone())))
+    }
+
+    pub(crate) fn children_scanned_canonical(&mut self, id: &TaskId) -> Result<Vec<Task>> {
+        Ok(self.scan(&id.prefix)?.map_or_else(Vec::new, |scan| {
+            scan.index
+                .children_of_id(id)
+                .iter()
+                .map(|&slot| scan.tasks[slot].clone())
+                .collect()
+        }))
+    }
+
+    pub(crate) fn scanned_color(&self, prefix: &str) -> Option<Rgb> {
+        self.projects.get(prefix)?.as_ref()?.color
     }
 
     /// Opens and scans a project not in scope. Each warning is pushed once per prefix,
@@ -259,7 +284,11 @@ impl<'r> Membership<'r> {
                 self.warnings.push(warning);
             }
         }
-        Ok(Some(ProjectScan::new(mixed.tasks, self.registry)))
+        Ok(Some(ProjectScan::new(
+            mixed.tasks,
+            self.registry,
+            project.color,
+        )))
     }
 
     /// Canonical prefixes of every member returned so far.
@@ -286,7 +315,7 @@ impl<'r> Membership<'r> {
                 .map(|(prefix, scan)| {
                     (
                         prefix.to_string(),
-                        scan.map(|tasks| ProjectScan::new(tasks, registry)),
+                        scan.map(|tasks| ProjectScan::new(tasks, registry, None)),
                     )
                 })
                 .collect(),

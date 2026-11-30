@@ -579,6 +579,27 @@ Compatibility and drift checks separate three change axes:
   last revision.
 
 
+### Dependency tree
+
+`tree <id> --deps` reads the root project from the invoking checkout when its
+prefix matches. A foreign root and subsequent foreign projects use registered
+records. An explicit `--project` selects the root project's registered records.
+Each reached project supplies one scan and child index for the walk.
+
+The response contains `root` and `warnings`. The root is `null` when it is
+closed and `--all` is absent. Each node has an `id` and a `state`, with `edge`
+set to `child` or `dependency` on non-root rows. Children are followed in ready
+order, then dependencies in stored order. Declared foreign pieces already
+appear as dependencies. The first visit to a resolved canonical ID is
+`expanded` with `title`, `status` and a `children` array, empty at a leaf.
+Further visits carry `state: "reference"` with the same ID, title and status.
+
+Dependency resolution follows aliases and move redirects. An unresolved node
+uses the canonical requested ID and has `state: "unresolved"`. Unavailable
+projects and unsupported record formats also generate scan warnings. A parse,
+configuration or IO failure aborts the command with the usual typed error.
+Absent `--all`, a done or dropped task and the branch through it are omitted.
+
 ## Read-only actions
 
 `show` includes a top-level `actions` array. `list --actions` and

@@ -4,10 +4,43 @@ use crate::present;
 use crate::style::{Painter, Role, Style};
 
 use super::contract::{
-    CarriedOut, Counts, DateColumn, DroppedOut, GoalWork, HaltRow, MigrateOut, Output, ParkedRow,
-    TaskSummary, TreeNode,
+    CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState, DroppedOut, GoalWork,
+    HaltRow, MigrateOut, Output, ParkedRow, TaskSummary, TreeNode,
 };
 use super::project::count_columns;
+
+fn dependency_tree_lines(
+    node: &DependencyTreeNode,
+    depth: usize,
+    painter: &Painter,
+    rendered: &mut String,
+) {
+    use std::fmt::Write;
+
+    rendered.push_str(&"  ".repeat(depth));
+    if let Some(edge) = node.edge {
+        rendered.push_str(edge.as_str());
+        rendered.push(' ');
+    }
+    rendered.push_str(&present::id(&node.id.to_string(), node.project_color).paint(painter));
+    match &node.state {
+        DependencyTreeState::Expanded { title, status, .. }
+        | DependencyTreeState::Reference { title, status } => {
+            let status = present::status(*status).paint(painter);
+            write!(rendered, " {status} {title}").expect("write to String");
+            if matches!(node.state, DependencyTreeState::Reference { .. }) {
+                rendered.push_str(" (reference)");
+            }
+        }
+        DependencyTreeState::Unresolved => rendered.push_str(" unresolved"),
+    }
+    rendered.push('\n');
+    if let DependencyTreeState::Expanded { children, .. } = &node.state {
+        for child in children {
+            dependency_tree_lines(child, depth + 1, painter, rendered);
+        }
+    }
+}
 
 fn collect_tree_goal_work<'a>(nodes: &'a [TreeNode], out: &mut Vec<&'a GoalWork>) {
     for node in nodes {
@@ -950,6 +983,13 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             if o.errors.is_empty() {
                 rendered.push_str(&painter.paint(Style::Ok, "ok"));
                 rendered.push('\n');
+            }
+            rendered
+        }
+        Output::DependencyTree(o) => {
+            let mut rendered = String::new();
+            if let Some(root) = &o.root {
+                dependency_tree_lines(root, 0, painter, &mut rendered);
             }
             rendered
         }

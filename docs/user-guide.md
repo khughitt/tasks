@@ -275,6 +275,20 @@ host-wide namespace: matching names in different projects refer to the same
 resource. Claims reserve exclusive needs; advisory needs do not serialize work.
 See [configuration](configuration.md#project-settings).
 
+### Cross-project prerequisites
+
+```sh
+tasks tree app-000001 --deps --pretty
+```
+
+`--deps` requires a task ID. Each row below the root follows either a `child`
+or a `dependency` edge. Read down to find the work to tackle first. A row
+marked `(reference)` points to the same ID's expanded row elsewhere in the
+tree. An `unresolved` row marks a dependency whose target could not be reached.
+Add `--all` to follow branches through done and dropped tasks. By default,
+the walk stops at those branches and omits them. See the
+[dependency tree contract](task-model.md#dependency-tree) for JSON and routing.
+
 ## Review, waits and recurring work
 
 `tasks show ID` includes actions for the current record, with who can take each

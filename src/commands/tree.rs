@@ -1,9 +1,118 @@
 use super::ReadCtx;
 use crate::error::{Error, Result};
 use crate::membership::Membership;
-use crate::model::TaskId;
-use crate::output::{Format, GoalWork, Output, TreeNode, TreeOut};
+use crate::model::{Task, TaskId};
+use crate::output::{
+    DependencyTreeNode, DependencyTreeOut, DependencyTreeState, Format, GoalWork, Output, TreeEdge,
+    TreeNode, TreeOut,
+};
+use crate::palette::Rgb;
 use crate::registry::Registry;
+use std::collections::HashSet;
+
+pub(super) fn prerequisites(mut ctx: ReadCtx, id: &str, all: bool) -> Result<Output> {
+    let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
+    let [project] = ctx.scope.projects() else {
+        unreachable!("a tree rooted at an id has one project in scope");
+    };
+    let prefix = ctx.registry.canonical_prefix(&project.prefix).to_owned();
+    if id.prefix != prefix {
+        return Err(Error::TaskNotFound(id.to_string()));
+    }
+    let color = project.color;
+    let tasks = ctx.scan_mixed()?;
+    let mut tree = PrerequisiteTree {
+        projects: Membership::new(&ctx.registry, std::slice::from_ref(&prefix), &tasks),
+        registry: &ctx.registry,
+        prefix,
+        color,
+        all,
+        expanded: HashSet::new(),
+    };
+    let task = tree
+        .resolve(&id)?
+        .ok_or_else(|| Error::TaskNotFound(id.to_string()))?;
+    let root = tree.visit(task, None)?;
+    for warning in tree.projects.take_warnings() {
+        if !ctx.warnings.contains(&warning) {
+            ctx.warnings.push(warning);
+        }
+    }
+    Ok(Output::DependencyTree(DependencyTreeOut {
+        root,
+        warnings: ctx.warnings,
+    }))
+}
+
+struct PrerequisiteTree<'a> {
+    projects: Membership<'a>,
+    registry: &'a Registry,
+    prefix: String,
+    color: Option<Rgb>,
+    all: bool,
+    expanded: HashSet<TaskId>,
+}
+
+impl PrerequisiteTree<'_> {
+    fn resolve(&mut self, canonical: &TaskId) -> Result<Option<Task>> {
+        crate::dependency::resolve_canonical(self.registry, canonical, |id| {
+            self.projects.lookup_scanned_canonical(id)
+        })
+    }
+
+    fn color(&self, prefix: &str) -> Option<Rgb> {
+        if prefix == self.prefix {
+            self.color
+        } else {
+            self.projects.scanned_color(prefix)
+        }
+    }
+
+    fn visit(&mut self, task: Task, edge: Option<TreeEdge>) -> Result<Option<DependencyTreeNode>> {
+        if !self.all && !task.status.is_open() {
+            return Ok(None);
+        }
+        let id = self.registry.canonical_id(&task.id);
+        let project_color = self.color(&id.prefix);
+        let state = if self.expanded.insert(id.clone()) {
+            let mut children = Vec::new();
+            let mut local_children = self.projects.children_scanned_canonical(&id)?;
+            local_children.sort_by(crate::query::ready_order);
+            for child in local_children {
+                children.extend(self.visit(child, Some(TreeEdge::Child))?);
+            }
+            for dependency in &task.depends {
+                let target = self.registry.canonical_id(dependency);
+                if let Some(record) = self.resolve(&target)? {
+                    children.extend(self.visit(record, Some(TreeEdge::Dependency))?);
+                } else {
+                    children.push(DependencyTreeNode {
+                        project_color: self.color(&target.prefix),
+                        id: target,
+                        edge: Some(TreeEdge::Dependency),
+                        state: DependencyTreeState::Unresolved,
+                    });
+                }
+            }
+            DependencyTreeState::Expanded {
+                title: task.title,
+                status: task.status,
+                children,
+            }
+        } else {
+            DependencyTreeState::Reference {
+                title: task.title,
+                status: task.status,
+            }
+        };
+        Ok(Some(DependencyTreeNode {
+            id,
+            edge,
+            state,
+            project_color,
+        }))
+    }
+}
 
 pub(super) fn populate_tree_goal_work(
     nodes: &mut [TreeNode],
