@@ -1018,6 +1018,7 @@ mod tests {
             periodic: None,
             deferred: None,
             files: vec![],
+            blobs: vec![],
             multipart: vec![],
             inventory: vec![],
             decisions: vec![],

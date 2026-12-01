@@ -582,7 +582,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
         Output::Doc(o) => o.body.clone(),
-        Output::Raw(_) => unreachable!("raw bytes are written directly"),
+        Output::Raw(_) | Output::RawStream(_) => unreachable!("raw bytes are written directly"),
         Output::Export(o) => {
             let mut text = format!(
                 "{} {}: {} bytes, sha256 {}\nintegrity: {}",

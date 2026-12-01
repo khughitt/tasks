@@ -61,6 +61,47 @@ pub fn run_declared(
     whole: &[u8],
     timeout: Duration,
 ) -> Validation {
+    run_declared_input(
+        validators,
+        config_bytes,
+        toplevel,
+        name,
+        ValidatorInput::Bytes(whole),
+        timeout,
+    )
+}
+
+pub fn run_declared_file(
+    validators: &[ValidatorSpec],
+    config_bytes: &[u8],
+    toplevel: &Path,
+    name: &str,
+    file: &mut fs::File,
+    timeout: Duration,
+) -> Validation {
+    run_declared_input(
+        validators,
+        config_bytes,
+        toplevel,
+        name,
+        ValidatorInput::File(file),
+        timeout,
+    )
+}
+
+enum ValidatorInput<'a> {
+    Bytes(&'a [u8]),
+    File(&'a mut fs::File),
+}
+
+fn run_declared_input(
+    validators: &[ValidatorSpec],
+    config_bytes: &[u8],
+    toplevel: &Path,
+    name: &str,
+    mut input: ValidatorInput<'_>,
+    timeout: Duration,
+) -> Validation {
     run_with(|| {
         let entry = children()
             .and_then(|pids| {
@@ -85,7 +126,7 @@ pub fn run_declared(
             } else if let Err(error) = matching {
                 run.stderr = error.to_string();
             } else if run.stderr.is_empty()
-                && let Err(error) = execute(&mut run, toplevel, name, whole, timeout)
+                && let Err(error) = execute(&mut run, toplevel, name, &mut input, timeout)
             {
                 run.outcome = "unavailable";
                 append_error(&mut run, &error.to_string());
@@ -389,15 +430,23 @@ fn execute(
     run: &mut ValidatorRun,
     toplevel: &Path,
     name: &str,
-    whole: &[u8],
+    input: &mut ValidatorInput<'_>,
     timeout: Duration,
 ) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
     let home = Home::create()?;
     // Launch exactly the path identified above, without a second PATH search.
     let program = run
         .selected_program
         .as_ref()
         .ok_or_else(|| io::Error::other("validator program was not resolved"))?;
+    let stdin_cfg = match input {
+        ValidatorInput::Bytes(_) => Stdio::piped(),
+        ValidatorInput::File(file) => {
+            file.seek(SeekFrom::Start(0))?;
+            Stdio::from(file.try_clone()?)
+        }
+    };
     let mut child = Command::new(program)
         .arg0(&run.command[0])
         .args(&run.command[1..])
@@ -411,28 +460,29 @@ fn execute(
         .env("LANG", "C")
         .env("TASKS_ATTACHMENT_NAME", name)
         .process_group(0)
-        .stdin(Stdio::piped())
+        .stdin(stdin_cfg)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let leader = child.id();
     let mut threads: Vec<IoThread> = Vec::new();
-    let input = whole.to_vec();
-    let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let jobs: [(&str, IoJob); 3] = [
-        (
+    let mut jobs: Vec<(&str, IoJob)> = Vec::with_capacity(3);
+    if let ValidatorInput::Bytes(whole) = input {
+        let bytes = whole.to_vec();
+        let mut stdin = child.stdin.take().unwrap();
+        jobs.push((
             "stdin",
-            Box::new(move || match stdin.write_all(&input) {
+            Box::new(move || match stdin.write_all(&bytes) {
                 Ok(()) => Ok(Vec::new()),
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(Vec::new()),
                 Err(error) => Err(error),
             }),
-        ),
-        ("stdout", Box::new(move || drain(stdout))),
-        ("stderr", Box::new(move || drain(stderr))),
-    ];
+        ));
+    }
+    jobs.push(("stdout", Box::new(move || drain(stdout))));
+    jobs.push(("stderr", Box::new(move || drain(stderr))));
     let mut failure = None;
     for (name, job) in jobs {
         match thread::Builder::new()

@@ -35,6 +35,11 @@ pub fn present(
             LocatedEntry::Special(path) => Presence::Special(path),
         }),
         Location::Attachment(name) => {
+            if crate::attachments::blob::live_declarations(task).contains_key(name) {
+                return Ok(Presence::Here(
+                    attachments::task_dir(project, &task.id).join(name),
+                ));
+            }
             if matches!(
                 crate::multipart::audit::declarations(task).get(name),
                 Some(crate::multipart::audit::DeclState::Live(_))

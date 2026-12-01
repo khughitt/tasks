@@ -1,6 +1,6 @@
 use super::audit::{self, DeclState};
 use super::git_objects::Revision;
-use super::validate::{Validation, run_declared};
+use super::validate::{Validation, run_declared, run_declared_file};
 use crate::error::{Error, Result};
 use crate::model::TaskId;
 use crate::repo::Project;
@@ -108,6 +108,31 @@ pub fn validate(project: &Project, name: &str, bytes: &[u8]) -> Result<Validatio
         bytes,
         Duration::from_secs(120),
     ))
+}
+
+/// Validates a verified open blob file handle when `[attachments].multipart_validators` is
+/// declared; returns `Ok(None)` when no validators are declared for the project.
+pub fn validate_file_optional(
+    project: &Project,
+    name: &str,
+    file: &mut std::fs::File,
+) -> Result<Option<Validation>> {
+    let config = std::fs::read_to_string(project.records.join(crate::repo::CONFIG_REL))?;
+    let current = Project::from_config(project.records.clone(), &config)?;
+    let Some(validators) = current.multipart.validators.as_deref() else {
+        return Ok(None);
+    };
+    let toplevel =
+        crate::record_commit::working_tree(&project.records).map_err(Error::Validation)?;
+    let cwd = toplevel.as_deref().unwrap_or(&project.records);
+    Ok(Some(run_declared_file(
+        validators,
+        config.as_bytes(),
+        cwd,
+        name,
+        file,
+        Duration::from_secs(120),
+    )))
 }
 
 pub fn validation_cause(validation: &Validation) -> &'static str {

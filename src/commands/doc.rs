@@ -1,8 +1,10 @@
 use super::Ctx;
+use crate::attachments::blob::{self, cache::CHUNK_BYTES};
 use crate::error::{Error, Result};
-use crate::output::{DocOut, Output};
+use crate::output::{DocOut, Output, RawStreamOut};
 use crate::refs::{Location, Presence};
 use crate::resolve::{DocKind, Fetch, Resolver};
+use std::io::{Read, Seek, SeekFrom};
 
 pub enum DocTarget {
     Plan,
@@ -28,6 +30,17 @@ pub fn run(mut ctx: Ctx, id: String, target: DocTarget, fetch: Fetch) -> Result<
                 })?;
             if let Location::Attachment(name) = crate::refs::location(&entry.reference)? {
                 crate::refs::refuse_member(project, &task, name)?;
+                if let Some(decl) = blob::effective_declaration(&task, name)? {
+                    let allow_fetch = fetch == Fetch::Allowed;
+                    let mut obj =
+                        super::export::open_or_fetch_verified_blob(&ctx, &decl, allow_fetch)?;
+                    validate_utf8_stream(&mut obj.file, name)?;
+                    ctx.warnings.extend(resolver.take_warnings());
+                    return Ok(Output::RawStream(RawStreamOut {
+                        obj,
+                        warnings: ctx.warnings,
+                    }));
+                }
             }
             if let Location::Attachment(name) = crate::refs::location(&entry.reference)?
                 && matches!(
@@ -92,4 +105,37 @@ pub fn run(mut ctx: Ctx, id: String, target: DocTarget, fetch: Fetch) -> Result<
         body,
         warnings: ctx.warnings,
     }))
+}
+
+/// Validates UTF-8 across chunk boundaries before emitting the first document byte,
+/// then rewinds `file` to offset 0 for streaming output.
+fn validate_utf8_stream(file: &mut std::fs::File, name: &str) -> Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut combined: Vec<u8> = Vec::new();
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            if !carry.is_empty() {
+                return Err(Error::RefNotText(format!("{name} is not UTF-8 text")));
+            }
+            break;
+        }
+        combined.clear();
+        combined.extend_from_slice(&carry);
+        combined.extend_from_slice(&buf[..n]);
+        carry.clear();
+        match std::str::from_utf8(&combined) {
+            Ok(_) => {}
+            Err(err) => {
+                if err.error_len().is_some() {
+                    return Err(Error::RefNotText(format!("{name} is not UTF-8 text")));
+                }
+                carry.extend_from_slice(&combined[err.valid_up_to()..]);
+            }
+        }
+    }
+    file.seek(SeekFrom::Start(0))?;
+    Ok(())
 }

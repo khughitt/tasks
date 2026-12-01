@@ -156,6 +156,12 @@ pub struct RawOut {
     pub warnings: Vec<String>,
 }
 
+/// Verified open blob handle streamed directly to stdout in bounded chunks.
+pub struct RawStreamOut {
+    pub obj: crate::attachments::blob::cache::VerifiedCacheObject,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct DocOut {
     pub body: String,
@@ -838,6 +844,8 @@ pub struct ShowFields {
     pub deferred: Option<DeferredInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<BlobInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub multipart: Vec<MultipartOut>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1668,6 +1676,8 @@ pub enum Output {
     Show(Box<ShowOut>),
     Doc(DocOut),
     Raw(RawOut),
+    #[serde(skip)]
+    RawStream(RawStreamOut),
     Export(ExportOut),
     Next(Box<NextOut>),
     List(ListOut),

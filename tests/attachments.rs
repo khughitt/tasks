@@ -2424,3 +2424,243 @@ fn blob_attach_stdin_failed_retry_from_cache_path_without_second_staging() {
     );
     assert!(task_notes.iter().any(|n| n == "caller note"));
 }
+
+#[test]
+fn blob_read_two_hosts_cold_list_offline_export_doc_nofetch_and_utf8() {
+    let (env1, dir, _cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "ReadTest"]));
+
+    let text_payload = "hello verified blob document across chunks\n".repeat(4);
+    let mut bin_payload = vec![b'a'; 64];
+    bin_payload.push(0xFF); // Invalid final UTF-8 byte!
+
+    let text_src = write(&dir.join("scratch/doc.txt"), text_payload.as_bytes());
+    let bin_src = write(&dir.join("scratch/bin.dat"), &bin_payload);
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            text_src.to_str().unwrap(),
+            bin_src.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    env1.json(
+        &dir,
+        &[
+            "edit",
+            &id,
+            "--ref",
+            "doc-ref (context): files:doc.txt",
+            "--ref",
+            "bin-ref (context): files:bin.dat",
+        ],
+    );
+
+    // Host 2: separate HOME/config/cache pointing at the same records checkout and fake remote.
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    // Cold offline `show` on Host 2 lists blobs with cached=false and makes ZERO network calls.
+    let _ = std::fs::remove_file(fake_dir.join("calls.jsonl"));
+    let shown: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let blobs = shown["blobs"].as_array().expect("show must expose blobs");
+    assert_eq!(blobs.len(), 2, "{shown}");
+    assert!(blobs.iter().all(|b| b["cached"] == false), "{blobs:?}");
+    assert!(
+        !fake_dir.join("calls.jsonl").exists(),
+        "metadata show must make zero remote calls"
+    );
+
+    // Cold `doc --no-fetch` fails explicitly with zero network calls.
+    let no_fetch = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref", "--no-fetch"])
+        .output()
+        .unwrap();
+    assert!(!no_fetch.status.success());
+    assert!(no_fetch.stdout.is_empty());
+    assert!(!fake_dir.join("calls.jsonl").exists());
+
+    // First `doc` fetches on demand, verifies, and streams exact UTF-8 bytes.
+    let doc_out = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(doc_out, text_payload.as_bytes());
+
+    // Subsequent `doc --no-fetch` succeeds offline from warm cache with zero network calls!
+    let _ = std::fs::remove_file(fake_dir.join("calls.jsonl"));
+    let warm_doc = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref", "--no-fetch"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(warm_doc, text_payload.as_bytes());
+    assert!(!fake_dir.join("calls.jsonl").exists());
+
+    // Binary document with invalid final UTF-8 byte fails `doc` with zero stdout.
+    let bad_doc = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "bin-ref"])
+        .output()
+        .unwrap();
+    assert!(!bad_doc.status.success());
+    assert!(bad_doc.stdout.is_empty(), "zero stdout on invalid UTF-8");
+    let err: serde_json::Value = serde_json::from_slice(&bad_doc.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "ref_not_text", "{err}");
+
+    // Export to file, stdout pipe, and --verify on Host 2.
+    let dest = env2.home.path().join("exported.dat");
+    let exp_file: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["export", &id, "bin.dat", "-o", dest.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(exp_file["integrity"]["passed"], true);
+    assert_eq!(std::fs::read(&dest).unwrap(), bin_payload);
+
+    let exp_pipe = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(exp_pipe, bin_payload);
+
+    let exp_verify: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["export", &id, "bin.dat", "--verify"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(exp_verify["integrity"]["passed"], true);
+
+    // Corrupt Host 2's cache: export fails integrity, writes zero stdout, and preserves existing dest!
+    let bin_sha = format!("{:x}", sha2::Sha256::digest(&bin_payload));
+    let cached_bin = cache2.join("sha256").join(&bin_sha[..2]).join(&bin_sha);
+    std::fs::write(&cached_bin, vec![0x00u8; bin_payload.len()]).unwrap();
+    std::fs::write(&dest, b"previous-destination-content").unwrap();
+
+    let corrupt_file = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", dest.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!corrupt_file.status.success());
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        b"previous-destination-content",
+        "destination must be preserved on integrity failure"
+    );
+    let corrupt_pipe = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(!corrupt_pipe.status.success());
+    assert!(
+        corrupt_pipe.stdout.is_empty(),
+        "zero stdout on corrupt cache"
+    );
+}
+
+#[test]
+fn blob_read_pinned_historical_after_detach_reuse_and_host_loss() {
+    let (env1, dir, cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "HistoricalBlob"]));
+
+    let v1 = vec![0x11u8; 64];
+    let v2 = vec![0x22u8; 80];
+    let src1 = write(&dir.join("scratch/artifact.bin"), &v1);
+    let out1: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env1, &dir, &fake_dir)
+            .args(["attach", &id, src1.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let c1 = out1["publication"]["commit"].as_str().unwrap().to_string();
+
+    // Detach and reuse the same logical name with v2.
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args(["detach", &id, "artifact.bin", "superseded by v2"])
+        .assert()
+        .success();
+    let src2 = write(&dir.join("scratch/v2/artifact.bin"), &v2);
+    let out2: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env1, &dir, &fake_dir)
+            .args(["attach", &id, src2.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let c2 = out2["publication"]["commit"].as_str().unwrap().to_string();
+
+    // Lose original source files and Host 1's entire cache.
+    std::fs::remove_file(&src1).unwrap();
+    std::fs::remove_file(&src2).unwrap();
+    std::fs::remove_dir_all(&cache1).unwrap();
+
+    // Cold Host 2 recovers both historical C1 and C2 cleanly!
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    let out_v1 = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "artifact.bin", "--at", &c1, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_v1, v1);
+
+    let out_v2 = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "artifact.bin", "--at", &c2, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_v2, v2);
+}

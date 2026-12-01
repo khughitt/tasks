@@ -65,6 +65,7 @@ impl Output {
             Output::Show(o) => OutputMeta::priority(&o.warnings),
             Output::Doc(o) => OutputMeta::plain(&o.warnings),
             Output::Raw(o) => OutputMeta::plain(&o.warnings),
+            Output::RawStream(o) => OutputMeta::plain(&o.warnings),
             Output::Export(o) => OutputMeta::plain(&o.warnings),
             Output::Next(o) => OutputMeta::priority(&o.warnings),
             Output::List(o) => OutputMeta::priority(&o.warnings),
