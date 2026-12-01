@@ -1303,7 +1303,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::ArchiveApply(o) => format!("{}: {} ({})", o.id, o.action, o.archive_name),
         Output::Attach(o) if o.publication.is_some() => {
             let publication = o.publication.as_ref().expect("present");
-            match publication.cause {
+            let mut lines = vec![match publication.cause {
                 Some(cause) => format!(
                     "local ({cause}); {}",
                     publication.next.as_deref().unwrap_or("")
@@ -1312,14 +1312,31 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     "published at {}",
                     publication.commit.as_deref().unwrap_or("")
                 ),
+            }];
+            for blob in &o.blobs {
+                lines.push(format!(
+                    "blob {} ({}, store {}, {})",
+                    blob.name,
+                    crate::attachments::human_size(blob.bytes),
+                    blob.store,
+                    blob.sha256
+                ));
             }
+            lines.join("\n")
         }
-        Output::Attach(o) => o
-            .files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Output::Attach(o) => {
+            let mut lines: Vec<String> = o.files.iter().map(|file| file.path.clone()).collect();
+            for blob in &o.blobs {
+                lines.push(format!(
+                    "blob {} ({}, store {}, {})",
+                    blob.name,
+                    crate::attachments::human_size(blob.bytes),
+                    blob.store,
+                    blob.sha256
+                ));
+            }
+            lines.join("\n")
+        }
         Output::Detach(o) if o.publication.is_some() => {
             let publication = o.publication.as_ref().expect("present");
             let mut text = match publication.cause {

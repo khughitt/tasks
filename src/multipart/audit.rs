@@ -71,6 +71,10 @@ pub fn later_owned(task: &Task, logical: &str, member: &str) -> bool {
     closing_ordinal(task, logical).is_some_and(|closed| {
         task.notes.iter().skip(closed + 1).any(|note| {
             attachments::parse_ledger_note(&note.text).is_some_and(|(_, name)| name == member)
+                || attachments::blob::parse_declaration_note(&note.text)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|decl| decl.name == member)
         })
     })
 }

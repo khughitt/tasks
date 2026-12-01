@@ -3090,3 +3090,310 @@ fn blob_round_trip_real_crypt_over_local_no_spooling_retry() {
     assert_eq!(recovered.len(), payload.len());
     assert_eq!(format!("{:x}", sha2::Sha256::digest(&recovered)), want_sha);
 }
+
+#[test]
+fn blob_review_fix_same_digest_batch_no_deadlock() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "SameDigestBatch"]));
+    let payload = vec![0x91u8; 64];
+    let f1 = write(&dir.join("scratch/copy1.bin"), &payload);
+    let f2 = write(&dir.join("scratch/copy2.bin"), &payload);
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+    let mut child = env
+        .raw(&dir)
+        .env("TASKS_RCLONE_BIN", script)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id, f1.to_str().unwrap(), f2.to_str().unwrap()])
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("same-digest multi-blob attach deadlocked!");
+    };
+    assert!(status.success(), "same-digest batch must succeed: {status}");
+    let out = child.wait_with_output().unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(val["blobs"].as_array().unwrap().len(), 2);
+    assert_eq!(val["blobs"][0]["sha256"], val["blobs"][1]["sha256"]);
+}
+
+#[test]
+fn blob_review_fix_multipart_detach_then_blob_reuse_and_detach() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(512, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let cfg = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str("multipart_validators = []\n");
+    std::fs::write(&cfg, text).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "enable multipart validators"]);
+
+    let id = id_of(env.json(&dir, &["add", "MpThenBlob"]));
+    let mp_src = write(
+        &dir.join("scratch/report.txt"),
+        "line\n".repeat(150).as_bytes(),
+    );
+    env.json(
+        &dir,
+        &["attach", &id, mp_src.to_str().unwrap(), "--multipart"],
+    );
+    env.json(&dir, &["detach", &id, "report.txt", "replace with blob"]);
+
+    let blob_src = write(&dir.join("scratch/report.txt"), &[0xABu8; 600]);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, blob_src.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let det: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["detach", &id, "report.txt", "remove blob"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(det["name"], "report.txt");
+    let shown = env.json(&dir, &["show", &id]);
+    assert!(
+        shown.get("blobs").is_none() || shown["blobs"].as_array().unwrap().is_empty(),
+        "blob must be detached, not left live: {shown}"
+    );
+}
+
+#[test]
+fn blob_review_fix_inventory_no_synthetic_path_and_pretty_blobs() {
+    let (env1, dir, _cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "InventoryBlobs"]));
+    let s1 = write(&dir.join("scratch/refd.bin"), &[0x31u8; 64]);
+    let s2 = write(&dir.join("scratch/unrefd.bin"), &[0x32u8; 64]);
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args(["attach", &id, s1.to_str().unwrap(), s2.to_str().unwrap()])
+        .assert()
+        .success();
+    env1.json(
+        &dir,
+        &["edit", &id, "--ref", "r1 (context): files:refd.bin"],
+    );
+
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+    let shown: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let inv = shown["inventory"].as_array().unwrap();
+    let r1 = inv
+        .iter()
+        .find(|r| r["reference"] == "files:refd.bin")
+        .expect("referenced blob in inventory");
+    assert_eq!(r1["status"], "not_local", "{r1}");
+    assert!(
+        r1.get("path").is_none(),
+        "must not synthesize ordinary path: {r1}"
+    );
+
+    let r2 = inv
+        .iter()
+        .find(|r| r["reference"] == "files:unrefd.bin")
+        .expect("unreferenced blob must appear in inventory");
+    assert_eq!(r2["status"], "not_local", "{r2}");
+    assert!(
+        r2.get("path").is_none(),
+        "must not synthesize ordinary path: {r2}"
+    );
+
+    let pretty = String::from_utf8(
+        blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id, "--pretty"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        pretty.contains("refd.bin") && pretty.contains("unrefd.bin"),
+        "{pretty}"
+    );
+}
+
+#[test]
+fn blob_review_fix_migrate_journal_recovery_and_over_cap_legacy() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(128, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MigrateRecover"]));
+    let bytes = vec![0x44u8; 96];
+    let src = write(&dir.join("scratch/old-large.bin"), &bytes);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+    let old_commit = String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let cfg = dir.join("tasks/.config.toml");
+    let updated = std::fs::read_to_string(&cfg)
+        .unwrap()
+        .replace("max_bytes = 128", "max_bytes = 32");
+    std::fs::write(&cfg, updated).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "lower cap"]);
+
+    let interrupted = blob_cmd(&env, &dir, &fake_dir)
+        .env("TASKS_ATTACH_STOP_AFTER", "saved")
+        .args(["blob", "migrate", &id, "old-large.bin", "--at", &old_commit])
+        .output()
+        .unwrap();
+    assert_eq!(interrupted.status.code(), Some(86));
+    assert!(
+        stored(&dir, &id, "old-large.bin").exists(),
+        "interrupted before removal"
+    );
+
+    let _ = blob_cmd(&env, &dir, &fake_dir)
+        .args(["show", &id])
+        .assert()
+        .success();
+    assert!(
+        !stored(&dir, &id, "old-large.bin").exists(),
+        "journal recovery must remove physical file atomically"
+    );
+    let (ok, check) = check_json(&env, &dir);
+    assert!(ok, "check must be clean after journal recovery: {check}");
+}
+
+#[test]
+#[ignore = "explicit multi-GiB streaming pilot; run with just test-one --test attachments -- --ignored blob_round_trip_multi_gib_streaming"]
+fn blob_round_trip_multi_gib_streaming() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let rclone_bin = std::process::Command::new("which")
+        .arg("rclone")
+        .output()
+        .expect("check rclone");
+    assert!(rclone_bin.status.success());
+    let real_rclone = String::from_utf8(rclone_bin.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let (env1, dir, cache1, _) =
+        setup_blob_env(1024 * 1024, 10_000, serde_json::json!([{ "free": 0 }]));
+    let id = id_of(env1.json(&dir, &["add", "MultiGiB"]));
+
+    let rclone_root = env1.home.path().join("rclone-multi");
+    let remote_dir = rclone_root.join("backing");
+    let tmp_dir = rclone_root.join("tmp");
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let obscure = |s: &str| {
+        let out = std::process::Command::new(&real_rclone)
+            .args(["obscure", s])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let rclone_conf = rclone_root.join("rclone.conf");
+    std::fs::write(
+        &rclone_conf,
+        format!(
+            "[gdrive]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = gdrive:{}\npassword = {}\npassword2 = {}\n",
+            remote_dir.display(),
+            obscure("multi-gib-pass"),
+            obscure("multi-gib-salt")
+        ),
+    )
+    .unwrap();
+    let quota_file = rclone_root.join("quota.json");
+    std::fs::write(&quota_file, r#"{"free": 100000000000}"#).unwrap();
+    let wrapper = rclone_root.join("wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
+            quota_file.display(),
+            real_rclone,
+            rclone_conf.display(),
+            tmp_dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    write(
+        &env1.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache1.display()
+        )
+        .as_bytes(),
+    );
+
+    let total_mib = 2150usize;
+    let src_path = env1.home.path().join("multi.bin");
+    let mut f = std::fs::File::create(&src_path).unwrap();
+    let mut hasher = sha2::Sha256::new();
+    let chunk = vec![0x5Au8; 1024 * 1024];
+    for _ in 0..total_mib {
+        f.write_all(&chunk).unwrap();
+        hasher.update(&chunk);
+    }
+    drop(f);
+    let want_sha = format!("{:x}", hasher.finalize());
+
+    let out: serde_json::Value = serde_json::from_slice(
+        &env1
+            .cmd(&dir)
+            .env("TASKS_RCLONE_BIN", &wrapper)
+            .args(["attach", &id, src_path.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(out["blobs"][0]["sha256"], want_sha);
+    assert_eq!(out["blobs"][0]["bytes"], (total_mib as u64) * 1024 * 1024);
+}

@@ -170,6 +170,10 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    pub fn host(&self) -> &'a crate::config::HostConfig {
+        self.host
+    }
+
     /// `Ok(None)` when the id is unreachable (unregistered prefix, missing root, or
     /// missing file); `Err` when a file exists but cannot be parsed.
     pub fn resolve_task(&self, id: &TaskId) -> Result<Option<Task>> {

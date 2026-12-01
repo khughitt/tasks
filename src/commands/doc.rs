@@ -61,6 +61,9 @@ pub fn run(mut ctx: Ctx, id: String, target: DocTarget, fetch: Fetch) -> Result<
                         resolver.note_main_entry(&handle, &entry.reference, &root);
                         path
                     }
+                    Presence::Blob { .. } => {
+                        unreachable!("live blob attachments are handled before refs::present")
+                    }
                     Presence::Absent(_) => {
                         return Err(Error::DocNotFound(format!(
                             "{} reference {handle} {} does not exist yet",

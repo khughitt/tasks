@@ -64,7 +64,17 @@ pub fn scan(registry: &Registry, current: &Project, store_id: &str) -> Reachabil
         if tasks_dir.is_dir() {
             match fs::read_dir(&tasks_dir) {
                 Ok(entries) => {
-                    for entry in entries.flatten() {
+                    for entry in entries {
+                        let entry = match entry {
+                            Ok(e) => e,
+                            Err(e) => {
+                                gaps.push(format!(
+                                    "project {prefix}: failed iterating {}: {e}",
+                                    tasks_dir.display()
+                                ));
+                                continue;
+                            }
+                        };
                         let path = entry.path();
                         if path.extension().and_then(|e| e.to_str()) == Some("md") && path.is_file()
                         {
@@ -80,6 +90,7 @@ pub fn scan(registry: &Registry, current: &Project, store_id: &str) -> Reachabil
                                         ),
                                         &mut referenced_digests,
                                         &mut referenced_by,
+                                        &mut gaps,
                                     );
                                 }
                                 Err(e) => gaps.push(format!(
@@ -98,37 +109,70 @@ pub fn scan(registry: &Registry, current: &Project, store_id: &str) -> Reachabil
 
             // Scan working note archives under tasks/files/<id>/notes-*.notes
             let files_dir = tasks_dir.join("files");
-            if files_dir.is_dir()
-                && let Ok(task_dirs) = fs::read_dir(&files_dir)
-            {
-                for td in task_dirs.flatten() {
-                    if !td.path().is_dir() {
-                        continue;
-                    }
-                    if let Ok(files) = fs::read_dir(td.path()) {
-                        for f in files.flatten() {
-                            let fname = f.file_name();
-                            let s = fname.to_string_lossy();
-                            if s.starts_with("notes-")
-                                && s.ends_with(".notes")
-                                && f.path().is_file()
-                            {
-                                match fs::read_to_string(f.path()) {
-                                    Ok(raw) => collect_from_text(
-                                        &raw,
-                                        store_id,
-                                        &format!("{prefix}:archive:{s}"),
-                                        &mut referenced_digests,
-                                        &mut referenced_by,
-                                    ),
-                                    Err(e) => gaps.push(format!(
-                                        "project {prefix}: failed reading archive {}: {e}",
-                                        f.path().display()
-                                    )),
+            if files_dir.exists() {
+                match fs::read_dir(&files_dir) {
+                    Ok(task_dirs) => {
+                        for td in task_dirs {
+                            let td = match td {
+                                Ok(d) => d,
+                                Err(e) => {
+                                    gaps.push(format!(
+                                        "project {prefix}: failed iterating {}: {e}",
+                                        files_dir.display()
+                                    ));
+                                    continue;
                                 }
+                            };
+                            if !td.path().is_dir() {
+                                continue;
+                            }
+                            match fs::read_dir(td.path()) {
+                                Ok(files) => {
+                                    for f in files {
+                                        let f = match f {
+                                            Ok(file) => file,
+                                            Err(e) => {
+                                                gaps.push(format!(
+                                                    "project {prefix}: failed iterating {}: {e}",
+                                                    td.path().display()
+                                                ));
+                                                continue;
+                                            }
+                                        };
+                                        let fname = f.file_name();
+                                        let s = fname.to_string_lossy();
+                                        if s.starts_with("notes-")
+                                            && s.ends_with(".notes")
+                                            && f.path().is_file()
+                                        {
+                                            match fs::read_to_string(f.path()) {
+                                                Ok(raw) => collect_from_text(
+                                                    &raw,
+                                                    store_id,
+                                                    &format!("{prefix}:archive:{s}"),
+                                                    &mut referenced_digests,
+                                                    &mut referenced_by,
+                                                    &mut gaps,
+                                                ),
+                                                Err(e) => gaps.push(format!(
+                                                    "project {prefix}: failed reading archive {}: {e}",
+                                                    f.path().display()
+                                                )),
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => gaps.push(format!(
+                                    "project {prefix}: failed listing {}: {e}",
+                                    td.path().display()
+                                )),
                             }
                         }
                     }
+                    Err(e) => gaps.push(format!(
+                        "project {prefix}: failed listing {}: {e}",
+                        files_dir.display()
+                    )),
                 }
             }
         } else {
@@ -156,24 +200,43 @@ pub fn scan(registry: &Registry, current: &Project, store_id: &str) -> Reachabil
         });
     }
 
-    // Check host-local pending attach journals: any active journal makes ownership uncertain.
-    if let Some(state_root) = std::env::var_os("XDG_STATE_HOME")
+    // Check host-local pending attach journals: any active journal or unreadable state dir
+    // makes ownership uncertain.
+    match std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
     {
-        let attach_dir = state_root.join("tasks/attach");
-        if attach_dir.is_dir()
-            && let Ok(entries) = fs::read_dir(&attach_dir)
-        {
-            for entry in entries.flatten() {
-                if entry.path().is_file() {
-                    gaps.push(format!(
-                        "pending attach journal present at {}",
-                        entry.path().display()
-                    ));
+        Some(state_root) => {
+            let attach_dir = state_root.join("tasks/attach");
+            if attach_dir.exists() {
+                match fs::read_dir(&attach_dir) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            match entry {
+                                Ok(entry) if entry.path().is_file() => {
+                                    gaps.push(format!(
+                                        "pending attach journal present at {}",
+                                        entry.path().display()
+                                    ));
+                                }
+                                Ok(_) => {}
+                                Err(e) => gaps.push(format!(
+                                    "failed iterating attach journal directory {}: {e}",
+                                    attach_dir.display()
+                                )),
+                            }
+                        }
+                    }
+                    Err(e) => gaps.push(format!(
+                        "failed listing attach journal directory {}: {e}",
+                        attach_dir.display()
+                    )),
                 }
             }
         }
+        None => gaps.push(
+            "neither XDG_STATE_HOME nor HOME is set; cannot inspect pending attach journals".into(),
+        ),
     }
 
     ReachabilityReport {
@@ -192,20 +255,23 @@ fn collect_from_text(
     source_label: &str,
     digests: &mut BTreeSet<String>,
     by: &mut BTreeMap<String, Vec<String>>,
+    gaps: &mut Vec<String>,
 ) {
     for line in text.lines() {
         let Some(pos) = line.find("blob: {") else {
             continue;
         };
         let candidate = &line[pos..];
-        if let Ok(Some(decl)) = blob::parse_declaration_note(candidate)
-            && decl.store == store_id
-        {
-            digests.insert(decl.sha256.clone());
-            let list = by.entry(decl.sha256).or_default();
-            if !list.iter().any(|s| s == source_label) {
-                list.push(source_label.to_owned());
+        match blob::parse_declaration_note(candidate) {
+            Ok(Some(decl)) if decl.store == store_id => {
+                digests.insert(decl.sha256.clone());
+                let list = by.entry(decl.sha256).or_default();
+                if !list.iter().any(|s| s == source_label) {
+                    list.push(source_label.to_owned());
+                }
             }
+            Ok(_) => {}
+            Err(e) => gaps.push(format!("{source_label}: malformed blob declaration: {e}")),
         }
     }
 }
@@ -228,8 +294,10 @@ fn scan_git_history(
         return 0;
     };
     if !top_out.status.success() {
-        // Records directory outside Git: no git history to scan, record as non-git gap?
-        // Only record a gap if it's not a git repo so operators know history wasn't scanned.
+        gaps.push(format!(
+            "project {prefix}: records directory {} is not a Git repository; history not scanned",
+            records_path.display()
+        ));
         return 0;
     }
 
@@ -249,11 +317,24 @@ fn scan_git_history(
         })
         .unwrap_or(0);
 
-    let rev_out = Command::new("git")
+    // Check whether HEAD resolves (detached HEAD must be scanned alongside --all; unborn repos have no HEAD).
+    let head_ok = Command::new("git")
         .arg("-C")
         .arg(records_path)
-        .args(["rev-list", "--all", "--", "tasks"])
-        .output();
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    let mut rev_cmd = Command::new("git");
+    rev_cmd
+        .arg("-C")
+        .arg(records_path)
+        .args(["rev-list", "--all"]);
+    if head_ok {
+        rev_cmd.arg("HEAD");
+    }
+    rev_cmd.args(["--", "tasks"]);
+    let rev_out = rev_cmd.output();
     let Ok(rev_out) = rev_out else {
         gaps.push(format!("project {prefix}: failed running git rev-list"));
         return refs_count;
@@ -286,6 +367,7 @@ fn scan_git_history(
                     &format!("{prefix}:commit:{commit}"),
                     digests,
                     by,
+                    gaps,
                 );
             }
             Ok(out) if out.status.code() == Some(1) => {

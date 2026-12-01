@@ -133,6 +133,27 @@ pub fn build(
         row.relation = None;
         rows.push(row);
     }
+    for (name, _decl) in attachments::blob::live_declarations(task) {
+        let reference = format!("files:{name}");
+        if task.refs.iter().any(|entry| entry.reference == reference)
+            || rows.iter().any(|row| row.reference == reference)
+        {
+            continue;
+        }
+        let entry = Ref {
+            handle: name,
+            relation: Relation::Context,
+            required: false,
+            kind: None,
+            reference,
+            description: None,
+        };
+        let mut row = entry_row(resolver, project, task, &entry, warnings)?;
+        row.origin = Origin::Attachment;
+        row.handle = None;
+        row.relation = None;
+        rows.push(row);
+    }
     Ok(rows)
 }
 
@@ -165,24 +186,32 @@ fn entry_row(
     }
     if location != RowLocation::External {
         let (status, path) = match refs::present(resolver, project, task, entry)? {
-            Presence::Here(path) => (RowStatus::Present, path),
+            Presence::Here(path) => (RowStatus::Present, Some(path)),
             Presence::Main { root, path } => {
                 resolver.note_main_entry(&entry.handle, &entry.reference, &root);
-                (RowStatus::Present, path)
+                (RowStatus::Present, Some(path))
             }
+            Presence::Blob { cached } => (
+                if cached {
+                    RowStatus::Present
+                } else {
+                    RowStatus::NotLocal
+                },
+                None,
+            ),
             Presence::Absent(path) => (
                 if entry.relation == Relation::Output && row.multipart.is_none() {
                     RowStatus::Pending
                 } else {
                     RowStatus::Missing
                 },
-                path,
+                Some(path),
             ),
-            Presence::Special(path) => (RowStatus::Special, path),
-            Presence::Unsafe { path, .. } => (RowStatus::Missing, path),
+            Presence::Special(path) => (RowStatus::Special, Some(path)),
+            Presence::Unsafe { path, .. } => (RowStatus::Missing, Some(path)),
         };
         row.status = status;
-        row.path = Some(path.display().to_string());
+        row.path = path.map(|p| p.display().to_string());
         if status == RowStatus::Special {
             warn_special(&row, warnings);
         }

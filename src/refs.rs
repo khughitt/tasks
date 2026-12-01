@@ -14,6 +14,7 @@ pub enum Location<'a> {
 pub enum Presence {
     Here(PathBuf),
     Main { root: PathBuf, path: PathBuf },
+    Blob { cached: bool },
     Absent(PathBuf),
     Special(PathBuf),
     Unsafe { path: PathBuf, detail: String },
@@ -35,10 +36,20 @@ pub fn present(
             LocatedEntry::Special(path) => Presence::Special(path),
         }),
         Location::Attachment(name) => {
-            if crate::attachments::blob::live_declarations(task).contains_key(name) {
-                return Ok(Presence::Here(
-                    attachments::task_dir(project, &task.id).join(name),
-                ));
+            if let Some(decl) = crate::attachments::blob::live_declarations(task).get(name) {
+                let cached = resolver
+                    .host()
+                    .blob_store(&decl.store)
+                    .ok()
+                    .filter(|store| store.validate_cache_outside(project).is_ok())
+                    .map(|store| {
+                        crate::attachments::blob::cache::object_path(&store.cache_dir, &decl.sha256)
+                    })
+                    .is_some_and(|path| {
+                        std::fs::symlink_metadata(&path)
+                            .is_ok_and(|meta| meta.file_type().is_file())
+                    });
+                return Ok(Presence::Blob { cached });
             }
             if matches!(
                 crate::multipart::audit::declarations(task).get(name),
@@ -111,7 +122,7 @@ pub fn require_targets(
             continue;
         }
         match present(resolver, project, task, entry)? {
-            Presence::Here(_) => {}
+            Presence::Here(_) | Presence::Blob { .. } => {}
             Presence::Main { root, .. } => {
                 resolver.note_main_entry(&entry.handle, &entry.reference, &root)
             }
@@ -172,7 +183,7 @@ pub fn require_outputs(resolver: &Resolver, project: &Project, task: &Task) -> R
             continue;
         }
         match present(resolver, project, task, entry)? {
-            Presence::Here(_) | Presence::Main { .. } => {}
+            Presence::Here(_) | Presence::Main { .. } | Presence::Blob { .. } => {}
             Presence::Absent(_) => {
                 missing.push(format!("{} ({})", entry.handle, entry.reference));
             }

@@ -15,8 +15,6 @@ use crate::multipart::{
 use crate::output::{BlobCheckOut, BlobGcOut, BlobMigrateOut, BlobPruneOut, BlobRepairOut, Output};
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub fn check(ctx: Ctx, id: String, name: String) -> Result<Output> {
@@ -99,30 +97,9 @@ pub fn repair(ctx: Ctx, id: String, name: String) -> Result<Output> {
     let store = ctx.host.blob_store(&decl.store)?;
     store.validate_cache_outside(&ctx.project)?;
 
-    let obj_path = cache::object_path(&store.cache_dir, &decl.sha256);
-    let mut preserved_path: Option<String> = None;
-
-    {
-        let _excl = cache::try_acquire_exclusive_guard(&store.cache_dir, &decl.sha256)
-            .map_err(Error::from)?;
-        if obj_path.exists() {
-            let quarantine_dir = store.cache_dir.join("quarantine");
-            if !quarantine_dir.exists() {
-                fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&quarantine_dir)?;
-            }
-            let suspect = quarantine_dir.join(format!(
-                "{}.suspect-{}-{:016x}",
-                decl.sha256,
-                std::process::id(),
-                fastrand::u64(..)
-            ));
-            fs::rename(&obj_path, &suspect)?;
-            preserved_path = Some(suspect.display().to_string());
-        }
-    }
+    let preserved_path = cache::quarantine_object_safe(&store.cache_dir, &decl.sha256)
+        .map_err(Error::from)?
+        .map(|p| p.display().to_string());
 
     let cancel = AtomicBool::new(false);
     let verified = RcloneClient::default()
@@ -152,9 +129,8 @@ pub fn prune(ctx: Ctx, store_id: String, sha256: String, abandon: bool) -> Resul
     store.validate_cache_outside(&ctx.project)?;
 
     // Acquire exclusive lock first so prune refuses immediately if any reader/uploader holds it.
-    let _excl =
+    let excl =
         cache::try_acquire_exclusive_guard(&store.cache_dir, &sha256).map_err(Error::from)?;
-    let obj_path = cache::object_path(&store.cache_dir, &sha256);
 
     if abandon {
         let report = reachability::scan(&ctx.registry, &ctx.project, &store_id);
@@ -170,12 +146,8 @@ pub fn prune(ctx: Ctx, store_id: String, sha256: String, abandon: bool) -> Resul
                 refs.join(", ")
             )));
         }
-        let removed = if obj_path.exists() {
-            fs::remove_file(&obj_path)?;
-            true
-        } else {
-            false
-        };
+        let removed = cache::remove_object_safe_locked(&store.cache_dir, &sha256, &excl)
+            .map_err(Error::from)?;
         return Ok(Output::BlobPrune(BlobPruneOut {
             store: store_id,
             sha256,
@@ -209,12 +181,8 @@ pub fn prune(ctx: Ctx, store_id: String, sha256: String, abandon: bool) -> Resul
         )));
     };
 
-    let removed = if obj_path.exists() {
-        fs::remove_file(&obj_path)?;
-        true
-    } else {
-        false
-    };
+    let removed =
+        cache::remove_object_safe_locked(&store.cache_dir, &sha256, &excl).map_err(Error::from)?;
     Ok(Output::BlobPrune(BlobPruneOut {
         store: store_id,
         sha256,
@@ -305,7 +273,7 @@ pub fn migrate(mut ctx: Ctx, id: String, name: String, at: String) -> Result<Out
         .map_err(|e| Error::Validation(e.to_string()))?
         .to_path_buf();
     let pinned_bytes = pinned_rev
-        .read(&rel_file, ctx.project.attachments_max_bytes)?
+        .read(&rel_file, crate::multipart::RECOVERY_MAX_BYTES)?
         .ok_or_else(|| {
             Error::AttachmentMissing(format!(
                 "{} missing at commit {pinned_commit}",
@@ -384,23 +352,27 @@ pub fn migrate(mut ctx: Ctx, id: String, name: String, at: String) -> Result<Out
 
     let me = ctx.resolve_for_guard()?;
     ctx.claims_mut()?;
+    let removals = vec![(name.clone(), pinned_sha.clone())];
     super::save_with(&mut ctx, &mut task, |ctx, task| {
         ctx.project.publish_validated_task(
             &ctx.registry,
             task,
             crate::retained::publish::WritePermission::BlobAttachment,
-            |path, raw| attachments::transaction::publish(&ctx.project, &task.id, path, raw, &[]),
+            |path, raw| {
+                attachments::transaction::publish_with_removals(
+                    &ctx.project,
+                    &task.id,
+                    path,
+                    raw,
+                    &[],
+                    &removals,
+                )
+            },
         )
     })?;
 
-    // Remove working physical file and record its deletion for the scoped commit.
-    fs::remove_file(&working_file)?;
+    // Record the working file deletion for the scoped commit (removal already ran inside the journal).
     crate::written::record(&ctx.project.records, &working_file);
-    if let Some(dir) = working_file.parent()
-        && fs::read_dir(dir)?.next().is_none()
-    {
-        let _ = fs::remove_dir(dir);
-    }
     super::follow_holder(&mut ctx, &task.id, Some(&me), "the blob migration landed");
 
     let commits = super::finish_report(&mut ctx);
@@ -420,10 +392,10 @@ pub fn migrate(mut ctx: Ctx, id: String, name: String, at: String) -> Result<Out
             .task_at(&ctx.project, &task.id)?
             .ok_or_else(|| Error::Validation("migrated task missing in commit".into()))?;
         let old_still = pinned_rev
-            .read(&rel_file, ctx.project.attachments_max_bytes)?
+            .read(&rel_file, crate::multipart::RECOVERY_MAX_BYTES)?
             .is_some_and(|b| sha256_hex(&b) == pinned_sha);
         let new_file_gone = new_rev
-            .read(&rel_file, ctx.project.attachments_max_bytes)?
+            .read(&rel_file, crate::multipart::RECOVERY_MAX_BYTES)?
             .is_none();
         let new_decl_ok = blob::effective_declaration(&new_task, &name)? == Some(decl.clone());
         if old_still && new_file_gone && new_decl_ok {
@@ -488,6 +460,3 @@ fn protect_migration_target(
     let _ = project;
     Ok(())
 }
-
-#[allow(dead_code)]
-fn _path_ref(_p: &Path) {}

@@ -566,16 +566,18 @@ fn attach_with_blob_support(
     });
     let cancel = AtomicBool::new(false);
     let mut staged_items = Vec::with_capacity(input_plans.len());
+    let mut held_digests = std::collections::BTreeSet::<String>::new();
 
     for plan in input_plans {
         match plan {
             InputPlan::Path { name, path } => match &host_store_res {
                 Ok(store_cfg) => {
-                    let staged = cache::stage_path_with(
+                    let staged = cache::stage_path_in_batch_with(
                         &store_cfg.cache_dir,
                         &path,
                         max,
                         &cancel,
+                        &held_digests,
                         cache::create_private_staging_file,
                     )
                     .map_err(Error::from)?;
@@ -584,6 +586,7 @@ fn attach_with_blob_support(
                             staged_items.push(StagedBatchItem::Ordinary { name, bytes });
                         }
                         StagedInput::Blob(obj) => {
+                            held_digests.insert(obj.sha256.clone());
                             staged_items.push(StagedBatchItem::Blob { name, obj });
                         }
                     }
@@ -602,11 +605,12 @@ fn attach_with_blob_support(
             },
             InputPlan::Stdin { name } => match &host_store_res {
                 Ok(store_cfg) => {
-                    let staged = cache::stage_reader_with(
+                    let staged = cache::stage_reader_in_batch_with(
                         &store_cfg.cache_dir,
                         std::io::stdin().lock(),
                         max,
                         &cancel,
+                        &held_digests,
                         cache::create_private_staging_file,
                     )
                     .map_err(Error::from)?;
@@ -615,6 +619,7 @@ fn attach_with_blob_support(
                             staged_items.push(StagedBatchItem::Ordinary { name, bytes });
                         }
                         StagedInput::Blob(obj) => {
+                            held_digests.insert(obj.sha256.clone());
                             staged_items.push(StagedBatchItem::Blob { name, obj });
                         }
                     }
@@ -637,8 +642,10 @@ fn attach_with_blob_support(
     if has_blobs {
         let store_cfg = host_store_res?;
         let client = RcloneClient::default();
+        let mut verified_digests = std::collections::BTreeSet::<String>::new();
         for idx in 0..staged_items.len() {
             if let StagedBatchItem::Blob { ref mut obj, .. } = staged_items[idx]
+                && verified_digests.insert(obj.sha256.clone())
                 && let Err(err) = client.ensure_remote_verified(&store_id, &store_cfg, obj, &cancel)
             {
                 let summary = staged_recovery_summary(&preimage_task.id, &staged_items);
@@ -651,9 +658,30 @@ fn attach_with_blob_support(
 
     // Phase 2 (locked): acquire project mutation lock, reload and recheck preimage,
     // then publish atomically through the single existing transaction path.
+    let phase2_suffix = |id: &crate::model::TaskId| -> String {
+        if !has_blobs {
+            return String::new();
+        }
+        format!(
+            "; stage=publish; working_record=unchanged; staged: {}",
+            staged_recovery_summary(id, &staged_items)
+        )
+    };
     let routing = ctx.routing.clone();
     super::lock_and_revalidate(&mut ctx, &routing)?;
-    let mut task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions)?;
+    let mut task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions).map_err(|err| {
+        if has_blobs {
+            match err {
+                Error::TaskRevisionMismatch(tid) => Error::TaskRevisionMismatch(format!(
+                    "{tid}{}",
+                    phase2_suffix(&preimage_task.id)
+                )),
+                other => Error::Io(format!("{other}{}", phase2_suffix(&preimage_task.id))),
+            }
+        } else {
+            err
+        }
+    })?;
     let owner = owner_name(&ctx.project)?;
 
     if ctx.project.attachments_store != preimage_store {
@@ -663,7 +691,11 @@ fn attach_with_blob_support(
         )));
     }
     if sha256_hex(ctx.project.read_raw(&task.id)?.as_bytes()) != preimage_rev {
-        return Err(Error::TaskRevisionMismatch(task.id.to_string()));
+        return Err(Error::TaskRevisionMismatch(format!(
+            "{}{}",
+            task.id,
+            phase2_suffix(&task.id)
+        )));
     }
 
     let ledger = attachments::ledger(&task);
@@ -681,8 +713,9 @@ fn attach_with_blob_support(
                 let target = attachments::task_dir(&ctx.project, &task.id).join(name);
                 if ledger.get(name) == Some(&Ledger::Attached) {
                     return Err(Error::AttachmentExists(format!(
-                        "{} already has {name}",
-                        task.id
+                        "{} already has {name}{}",
+                        task.id,
+                        phase2_suffix(&task.id)
                     )));
                 }
                 let write = match attachments::entry_state(&target)? {
@@ -691,8 +724,9 @@ fn attach_with_blob_support(
                     EntryState::File(size) => {
                         if size != bytes.len() as u64 || std::fs::read(&target)? != *bytes {
                             return Err(Error::AttachmentExists(format!(
-                                "{} holds an unrecorded {name} with different bytes; detach it or choose another --name",
-                                task.id
+                                "{} holds an unrecorded {name} with different bytes; detach it or choose another --name{}",
+                                task.id,
+                                phase2_suffix(&task.id)
                             )));
                         }
                         false
@@ -713,8 +747,9 @@ fn attach_with_blob_support(
                 attachments::refuse_reserved(&ctx.project, &task, name)?;
                 if ledger.get(name) == Some(&Ledger::Attached) {
                     return Err(Error::AttachmentExists(format!(
-                        "{} already has {name}",
-                        task.id
+                        "{} already has {name}{}",
+                        task.id,
+                        phase2_suffix(&task.id)
                     )));
                 }
                 let target = attachments::task_dir(&ctx.project, &task.id).join(name);
@@ -722,8 +757,9 @@ fn attach_with_blob_support(
                     EntryState::Absent => {}
                     EntryState::File(_) => {
                         return Err(Error::AttachmentExists(format!(
-                            "{} already holds physical file {name}; detach it or choose another --name",
-                            task.id
+                            "{} already holds physical file {name}; detach it or choose another --name{}",
+                            task.id,
+                            phase2_suffix(&task.id)
                         )));
                     }
                     EntryState::Unsafe(detail) => return Err(Error::AttachmentUnsafe(detail)),
@@ -767,6 +803,13 @@ fn attach_with_blob_support(
             .publish_validated_task(&ctx.registry, task, permission, |path, raw| {
                 attachments::transaction::publish(&ctx.project, &task.id, path, raw, &pending)
             })
+    })
+    .map_err(|err| {
+        if has_blobs {
+            Error::Io(format!("{err}{}", phase2_suffix(&task.id)))
+        } else {
+            err
+        }
     })?;
     for file in &files {
         crate::written::record(&ctx.project.records, Path::new(&file.path));

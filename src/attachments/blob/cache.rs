@@ -366,6 +366,21 @@ pub(crate) fn install_staged_file(
     staging_path: &Path,
     sha256: &str,
 ) -> CacheResult<VerifiedCacheObject> {
+    install_staged_file_in_batch(cache_dir, staging_path, sha256, &BTreeSet::new())
+}
+
+fn install_staged_file_in_batch(
+    cache_dir: &Path,
+    staging_path: &Path,
+    sha256: &str,
+    held_digests: &BTreeSet<String>,
+) -> CacheResult<VerifiedCacheObject> {
+    if held_digests.contains(sha256) {
+        // This process already holds a shared lock on `sha256` from an earlier item in the same
+        // batch; acquiring an exclusive lock would self-deadlock. Open and verify under LOCK_SH.
+        let _ = fs::remove_file(staging_path);
+        return open_verified_cached(cache_dir, sha256);
+    }
     let excl = acquire_exclusive_guard(cache_dir, sha256)?;
     let sha_dir = cache_dir.join("sha256");
     let shard_dir = sha_dir.join(&sha256[..2]);
@@ -376,43 +391,70 @@ pub(crate) fn install_staged_file(
         return Err(e);
     }
 
-    match open_object_safe(cache_dir, sha256) {
+    let (file, bytes) = match open_object_safe(cache_dir, sha256) {
         Ok(mut existing) => {
             let _ = fs::remove_file(staging_path);
-            verify_open_handle(&mut existing, sha256, &dest)?;
-            drop(existing);
-            drop(excl);
-            open_verified_cached(cache_dir, sha256)
+            let bytes = verify_open_handle(&mut existing, sha256, &dest)?;
+            (existing, bytes)
         }
         Err(CacheError::NotFound(_)) => {
             let link_res = fs::hard_link(staging_path, &dest);
             let _ = fs::remove_file(staging_path);
             match link_res {
                 Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let mut existing = open_object_safe(cache_dir, sha256)?;
-                    verify_open_handle(&mut existing, sha256, &dest)?;
-                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(map_write_io(e)),
             }
             if let Ok(dir_file) = File::open(&shard_dir) {
                 let _ = dir_file.sync_all();
             }
-            drop(excl);
-            open_verified_cached(cache_dir, sha256)
+            let mut installed = open_object_safe(cache_dir, sha256)?;
+            let bytes = verify_open_handle(&mut installed, sha256, &dest)?;
+            (installed, bytes)
         }
         Err(other) => {
             let _ = fs::remove_file(staging_path);
-            Err(other)
+            return Err(other);
         }
-    }
+    };
+    // Downgrade LOCK_EX -> LOCK_SH in place on the same lock fd with zero unlock window.
+    excl._file.lock_shared().map_err(CacheError::Io)?;
+    Ok(VerifiedCacheObject {
+        file,
+        sha256: sha256.to_owned(),
+        bytes,
+        path: dest,
+        _guard: excl,
+    })
 }
 
 pub fn stage_reader_with<R, F>(
     cache_dir: &Path,
+    reader: R,
+    threshold: u64,
+    cancel: &AtomicBool,
+    create_staging: F,
+) -> CacheResult<StagedInput>
+where
+    R: Read,
+    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
+{
+    stage_reader_in_batch_with(
+        cache_dir,
+        reader,
+        threshold,
+        cancel,
+        &BTreeSet::new(),
+        create_staging,
+    )
+}
+
+pub fn stage_reader_in_batch_with<R, F>(
+    cache_dir: &Path,
     mut reader: R,
     threshold: u64,
     cancel: &AtomicBool,
+    held_digests: &BTreeSet<String>,
     mut create_staging: F,
 ) -> CacheResult<StagedInput>
 where
@@ -489,7 +531,7 @@ where
             }
             drop(file);
             let sha256 = format!("{:x}", hasher.finalize());
-            let verified = install_staged_file(cache_dir, &path, &sha256)?;
+            let verified = install_staged_file_in_batch(cache_dir, &path, &sha256, held_digests)?;
             Ok(StagedInput::Blob(verified))
         }
     }
@@ -527,6 +569,27 @@ pub fn stage_path_with<F>(
     input_path: &Path,
     threshold: u64,
     cancel: &AtomicBool,
+    create_staging: F,
+) -> CacheResult<StagedInput>
+where
+    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
+{
+    stage_path_in_batch_with(
+        cache_dir,
+        input_path,
+        threshold,
+        cancel,
+        &BTreeSet::new(),
+        create_staging,
+    )
+}
+
+pub fn stage_path_in_batch_with<F>(
+    cache_dir: &Path,
+    input_path: &Path,
+    threshold: u64,
+    cancel: &AtomicBool,
+    held_digests: &BTreeSet<String>,
     create_staging: F,
 ) -> CacheResult<StagedInput>
 where
@@ -583,11 +646,21 @@ where
             input_path.display()
         )));
     }
-    stage_reader_with(cache_dir, file, threshold, cancel, create_staging)
+    stage_reader_in_batch_with(
+        cache_dir,
+        file,
+        threshold,
+        cancel,
+        held_digests,
+        create_staging,
+    )
 }
 
-pub fn prune_local_cached(cache_dir: &Path, sha256: &str) -> CacheResult<bool> {
-    let _excl = try_acquire_exclusive_guard(cache_dir, sha256)?;
+pub fn remove_object_safe_locked(
+    cache_dir: &Path,
+    sha256: &str,
+    _excl: &DigestGuard,
+) -> CacheResult<bool> {
     let path = object_path(cache_dir, sha256);
     match open_object_safe(cache_dir, sha256) {
         Ok(file) => {
@@ -598,6 +671,32 @@ pub fn prune_local_cached(cache_dir: &Path, sha256: &str) -> CacheResult<bool> {
         Err(CacheError::NotFound(_)) => Ok(false),
         Err(other) => Err(other),
     }
+}
+
+pub fn quarantine_object_safe(cache_dir: &Path, sha256: &str) -> CacheResult<Option<PathBuf>> {
+    let _excl = try_acquire_exclusive_guard(cache_dir, sha256)?;
+    let path = object_path(cache_dir, sha256);
+    match open_object_safe(cache_dir, sha256) {
+        Ok(file) => {
+            drop(file);
+            let quarantine_dir = cache_dir.join("quarantine");
+            ensure_private_dir(&quarantine_dir)?;
+            let suspect = quarantine_dir.join(format!(
+                "{sha256}.suspect-{}-{:016x}",
+                std::process::id(),
+                fastrand::u64(..)
+            ));
+            fs::rename(&path, &suspect).map_err(CacheError::Io)?;
+            Ok(Some(suspect))
+        }
+        Err(CacheError::NotFound(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+pub fn prune_local_cached(cache_dir: &Path, sha256: &str) -> CacheResult<bool> {
+    let excl = try_acquire_exclusive_guard(cache_dir, sha256)?;
+    remove_object_safe_locked(cache_dir, sha256, &excl)
 }
 
 #[cfg(test)]

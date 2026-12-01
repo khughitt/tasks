@@ -532,9 +532,10 @@ pub enum RowLocation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum RowStatus {
     Present,
+    NotLocal,
     Missing,
     Pending,
     Special,
@@ -547,6 +548,7 @@ impl RowStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Present => "present",
+            Self::NotLocal => "not_local",
             Self::Missing => "missing",
             Self::Pending => "pending",
             Self::Special => "special",
