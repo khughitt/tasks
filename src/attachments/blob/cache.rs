@@ -361,7 +361,7 @@ pub fn open_verified_cached(cache_dir: &Path, sha256: &str) -> CacheResult<Verif
     })
 }
 
-fn install_staged_file(
+pub(crate) fn install_staged_file(
     cache_dir: &Path,
     staging_path: &Path,
     sha256: &str,
