@@ -167,7 +167,11 @@ and use false. Without step, these commands do not fetch; specs never trigger
 their optional fetch. External paths display stored references, local paths
 absolute filenames. `--no-fetch` runs no provider for show/next/doc: show/next
 omit external step_found without availability warnings; doc fails external
-reads with `doc_not_found`. Local reads continue normally.
+reads with `doc_not_found`. Local reads continue normally. For `files:<name>`
+references backed by a blob attachment, `doc` verifies and streams UTF-8 text
+from the local cache or fetches on demand; `--no-fetch` permits verified cache
+hits and fails explicitly on a cold cache without contacting the remote, and
+binary blobs fail `ref_not_text` before emitting stdout.
 
 ## Failures and rollout
 

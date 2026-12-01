@@ -2465,7 +2465,7 @@ fn blob_read_two_hosts_cold_list_offline_export_doc_nofetch_and_utf8() {
     write(
         &env2.home.path().join(".config/tasks/config.toml"),
         format!(
-            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
             cache2.display()
         )
         .as_bytes(),
@@ -2640,7 +2640,7 @@ fn blob_read_pinned_historical_after_detach_reuse_and_host_loss() {
     write(
         &env2.home.path().join(".config/tasks/config.toml"),
         format!(
-            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
             cache2.display()
         )
         .as_bytes(),
@@ -2663,4 +2663,430 @@ fn blob_read_pinned_historical_after_detach_reuse_and_host_loss() {
         .stdout
         .clone();
     assert_eq!(out_v2, v2);
+}
+
+#[test]
+fn blob_maintenance_check_repair_prune_abandon_and_gc() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MaintTest"]));
+    let payload = vec![0x77u8; 96];
+    let sha = format!("{:x}", sha2::Sha256::digest(&payload));
+    let src = write(&dir.join("scratch/maint.bin"), &payload);
+
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+
+    // 1. Healthy local + remote -> present_local (exit 0).
+    let chk: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "check", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(chk["state"], "present_local", "{chk}");
+    assert_eq!(chk["local_state"], "verified");
+    assert_eq!(chk["remote_candidates"], 1);
+
+    // 2. Corrupt local cache -> check exits 1 with state="corrupt".
+    let obj_path = cache_dir.join("sha256").join(&sha[..2]).join(&sha);
+    std::fs::write(&obj_path, vec![0x00u8; 96]).unwrap();
+    let corrupt_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!corrupt_out.status.success());
+    let corrupt_json: serde_json::Value = serde_json::from_slice(&corrupt_out.stdout).unwrap();
+    assert_eq!(corrupt_json["state"], "corrupt", "{corrupt_json}");
+
+    // 3. Repair preserves suspect bytes and installs verified replacement.
+    let rep: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "repair", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let preserved = PathBuf::from(rep["preserved_path"].as_str().unwrap());
+    assert!(preserved.is_file(), "suspect bytes must be preserved");
+    assert_eq!(std::fs::read(&preserved).unwrap(), vec![0x00u8; 96]);
+    assert_eq!(std::fs::read(&obj_path).unwrap(), payload);
+
+    // 4. Normal prune proves remote copy and removes local cache; check now says remote_present (exit 0).
+    let pruned: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "prune", "tasks-private", &sha])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(pruned["removed"], true);
+    assert!(pruned["verified_remote_candidate"].as_str().is_some());
+    assert!(!obj_path.exists());
+
+    let remote_only: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "check", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(remote_only["state"], "remote_present", "{remote_only}");
+
+    // 5. GC report classifies referenced vs candidate_orphan without deleting anything.
+    let orphan_sha = "f".repeat(64);
+    let orphan_name = format!("{orphan_sha}.orphan-uuid");
+    std::fs::write(fake_dir.join("objects").join(&orphan_name), b"orphan").unwrap();
+    let gc: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "gc", "tasks-private"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(gc["complete"], true, "{gc}");
+    assert!(
+        gc["referenced_digests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == &sha)
+    );
+    assert_eq!(gc["candidate_orphans"], serde_json::json!([orphan_name]));
+    assert!(
+        fake_dir.join("objects").join(&orphan_name).is_file(),
+        "gc must never delete remote bytes"
+    );
+
+    // 6. --abandon refuses referenced digest, succeeds on unreferenced stranded cache entry.
+    let bad_abandon = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "prune", "tasks-private", &sha, "--abandon"])
+        .output()
+        .unwrap();
+    assert!(!bad_abandon.status.success());
+
+    let stranded_path = cache_dir
+        .join("sha256")
+        .join(&orphan_sha[..2])
+        .join(&orphan_sha);
+    write(&stranded_path, b"stranded-stdin");
+    let ok_abandon: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "prune", "tasks-private", &orphan_sha, "--abandon"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(ok_abandon["mode"], "abandon");
+    assert_eq!(ok_abandon["removed"], true);
+    assert!(!stranded_path.exists());
+
+    // 7. Missing remote + absent local -> check exits 1 with state="missing".
+    for entry in std::fs::read_dir(fake_dir.join("objects")).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let missing_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!missing_out.status.success());
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing_out.stdout).unwrap();
+    assert_eq!(missing_json["state"], "missing", "{missing_json}");
+
+    // 8. Auth failure -> check exits 1 with state="unknown" and remote_state="auth_error".
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "list_override": { "code": 1, "stderr": "401 Unauthorized" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let auth_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!auth_out.status.success());
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_out.stdout).unwrap();
+    assert_eq!(auth_json["state"], "unknown", "{auth_json}");
+    assert_eq!(auth_json["remote_state"], "auth_error", "{auth_json}");
+}
+
+#[test]
+fn blob_maintenance_migrate_protects_and_verifies_exports() {
+    let (env, dir, _cache_dir, fake_dir) =
+        setup_blob_env(64, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MigrateTest"]));
+    let bytes = b"ordinary-attachment-to-migrate";
+    let src = write(&dir.join("scratch/legacy.bin"), bytes);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+    let old_commit = String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    // Protected retained manifest name is refused.
+    let bad = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "blob",
+            "migrate",
+            &id,
+            "retained-manifest-abc.json",
+            "--at",
+            &old_commit,
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+
+    // Eligible ordinary attachment migrates cleanly and removes working Git file.
+    let mig: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "migrate", &id, "legacy.bin", "--at", &old_commit])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(mig["publication"]["state"], "published", "{mig}");
+    assert!(!stored(&dir, &id, "legacy.bin").exists());
+
+    // Old pinned commit and new commit both export identical bytes!
+    let old_exp = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "legacy.bin", "--at", &old_commit, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(old_exp, bytes);
+
+    let new_commit = mig["publication"]["commit"].as_str().unwrap();
+    let new_exp = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "legacy.bin", "--at", new_commit, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(new_exp, bytes);
+}
+
+#[test]
+fn blob_round_trip_real_crypt_over_local_no_spooling_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rclone_bin = std::process::Command::new("which")
+        .arg("rclone")
+        .output()
+        .expect("check rclone");
+    assert!(
+        rclone_bin.status.success(),
+        "rclone must be installed for real crypt-over-local round-trip test"
+    );
+    let real_rclone = String::from_utf8(rclone_bin.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let (env1, dir, cache1, _unused_fake) =
+        setup_blob_env(65_536, 10_000, serde_json::json!([{ "free": 0 }]));
+    let id = id_of(env1.json(&dir, &["add", "RealCryptRoundTrip"]));
+
+    // Build an isolated real rclone crypt-over-local configuration.
+    let rclone_root = env1.home.path().join("rclone-real");
+    let remote_dir = rclone_root.join("backing-blobs");
+    let watched_tmp = rclone_root.join("watched-tmp");
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::create_dir_all(&watched_tmp).unwrap();
+
+    let obscure = |secret: &str| -> String {
+        let out = std::process::Command::new(&real_rclone)
+            .args(["obscure", secret])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let pw = obscure("test-passphrase-for-blob-tier");
+    let salt = obscure("test-salt-for-blob-tier");
+    let rclone_conf = rclone_root.join("rclone.conf");
+    std::fs::write(
+        &rclone_conf,
+        format!(
+            "[gdrive]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = gdrive:{}\npassword = {pw}\npassword2 = {salt}\n",
+            remote_dir.display()
+        ),
+    )
+    .unwrap();
+
+    // Wrapper delegates everything except `about` (which local backend lacks) to real rclone.
+    // For `rcat`, pin both --temp-dir and TMPDIR to `watched_tmp` so inotify verifies zero spooling.
+    let other_tmp = rclone_root.join("other-tmp");
+    std::fs::create_dir_all(&other_tmp).unwrap();
+    let quota_file = rclone_root.join("quota.json");
+    std::fs::write(&quota_file, r#"{"free": 0}"#).unwrap();
+    let wrapper = rclone_root.join("rclone-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"rcat\" ]; then\n  export TMPDIR='{}'\n  exec '{}' --config '{}' --temp-dir '{}' \"$@\"\nfi\nexport TMPDIR='{}'\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
+            quota_file.display(),
+            watched_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            watched_tmp.display(),
+            other_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            other_tmp.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Point host config at the real crypt remote root (the provisioned flat directory).
+    let host_cfg = env1.home.path().join(".config/tasks/config.toml");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache1.display()
+        )
+        .as_bytes(),
+    );
+
+    // Step 1: Above-threshold payload (200 KiB) via stdin fails quota=0 after staging into cache.
+    let payload: Vec<u8> = (0..(200 * 1024))
+        .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let want_sha = format!("{:x}", sha2::Sha256::digest(&payload));
+
+    let first = env1
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["attach", &id, "-", "--name", "real-stream.bin"])
+        .write_stdin(payload.clone())
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let cache_path = cache1.join("sha256").join(&want_sha[..2]).join(&want_sha);
+    assert!(cache_path.is_file());
+
+    // Step 2: Restore quota, lock cache staging dir read-only, start Linux inotify watch on
+    // `watched_tmp`, and run cache-path retry uploading to real crypt-over-local rclone!
+    std::fs::write(&quota_file, r#"{"free": 1000000000}"#).unwrap();
+    let staging_dir = cache1.join("staging");
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(inotify_fd >= 0, "inotify_init1 failed");
+    let c_watch = std::ffi::CString::new(watched_tmp.to_str().unwrap()).unwrap();
+    let wd = unsafe {
+        libc::inotify_add_watch(
+            inotify_fd,
+            c_watch.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY | libc::IN_Q_OVERFLOW,
+        )
+    };
+    assert!(wd >= 0, "inotify_add_watch failed");
+
+    let retry = env1
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args([
+            "attach",
+            &id,
+            cache_path.to_str().unwrap(),
+            "--name",
+            "real-stream.bin",
+        ])
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Drain inotify events: require zero file creation, move-in, modify, or overflow events!
+    let mut ev_buf = [0u8; 4096];
+    let n = unsafe { libc::read(inotify_fd, ev_buf.as_mut_ptr().cast(), ev_buf.len()) };
+    unsafe {
+        libc::close(inotify_fd);
+    }
+    if n > 0 {
+        let mut names = Vec::new();
+        let mut off = 0usize;
+        while off + std::mem::size_of::<libc::inotify_event>() <= n as usize {
+            let ev: libc::inotify_event =
+                unsafe { std::ptr::read_unaligned(ev_buf.as_ptr().add(off).cast()) };
+            let name_start = off + std::mem::size_of::<libc::inotify_event>();
+            let name_end = (name_start + ev.len as usize).min(n as usize);
+            let raw = &ev_buf[name_start..name_end];
+            let name = String::from_utf8_lossy(raw)
+                .trim_end_matches('\0')
+                .to_string();
+            names.push(format!("mask=0x{:x} name={name:?}", ev.mask));
+            off = name_end;
+        }
+        panic!(
+            "rclone or tasks created/wrote transient file in watched temp dir: {names:?}; retry status={:?} stderr={}",
+            retry.status,
+            String::from_utf8_lossy(&retry.stderr)
+        );
+    }
+    assert!(
+        retry.status.success(),
+        "real crypt retry failed: {}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+
+    // Step 3: Discard Host 1's cache completely and recover exact bytes on cold Host 2!
+    std::fs::remove_dir_all(&cache1).unwrap();
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    let recovered = env2
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["export", &id, "real-stream.bin", "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(recovered.len(), payload.len());
+    assert_eq!(format!("{:x}", sha2::Sha256::digest(&recovered)), want_sha);
 }

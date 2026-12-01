@@ -170,7 +170,15 @@ relay = false
 [output]
 headers = false
 text_sizing = "auto"
+
+[blob_stores.<store-id>]
+# cache_dir = "/abs/path/outside/synced/checkout"
+# remote = "tasks-crypt:"
+# quota_remote = "gdrive"
+# reserve_bytes = 107374182400
 ```
+
+`[blob_stores.<store-id>]` binds a project's `[attachments] store = "<store-id>"` (matching `[a-z][a-z0-9-]*`) on this host. `cache_dir` must be an absolute path without `..` components outside the project's records and code checkouts. `remote` is the rclone crypt destination; `quota_remote` is the backing Drive remote whose `rclone about <quota_remote>: --json` free bytes gate uploads; `reserve_bytes` must be a positive integer when uploading (optional on read-only hosts). Store bindings are resolved only when an operation needs that store, so metadata reads and historical store IDs remain readable without a binding.
 
 `identity.relay` defaults false. Enabling it changes claim identity resolution
 to run `relay whoami --json` after an explicit session override; a relay that is

@@ -1342,6 +1342,30 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             o.path
         ),
         Output::Detach(o) => format!("recorded {} as detached; no file was present", o.name),
+        Output::BlobCheck(o) => format!(
+            "{} {} [{}]: store={} local={} remote={} (candidates={})",
+            o.id, o.name, o.state, o.store, o.local_state, o.remote_state, o.remote_candidates
+        ),
+        Output::BlobRepair(o) => format!(
+            "{} {}: repaired {} ({} bytes)",
+            o.id, o.name, o.repaired_path, o.bytes
+        ),
+        Output::BlobPrune(o) => format!(
+            "{} {}: {} (removed={})",
+            o.store, o.sha256, o.mode, o.removed
+        ),
+        Output::BlobGc(o) => format!(
+            "{}: complete={} referenced={} candidate_orphans={} gaps={}",
+            o.store,
+            o.complete,
+            o.referenced_digests.len(),
+            o.candidate_orphans.len(),
+            o.gaps.len()
+        ),
+        Output::BlobMigrate(o) => format!(
+            "{} {}: migrated to {} ({}) [{}]",
+            o.id, o.name, o.store, o.sha256, o.publication.state
+        ),
     }
 }
 

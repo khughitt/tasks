@@ -923,8 +923,8 @@ plus `retention resolution:` if the prior note had a diagnostic, and confirm
 `transfer` from that refreshed `basis`.
 
 Pending retained operations reserve task/evidence mutation while permitting reads,
-unrelated appended notes, start/claim refresh and park (`retention resolution:` and
-`multipart:` are reserved and cannot commute with a pending operation). Complete or
+unrelated appended notes, start/claim refresh and park (`retention resolution:`,
+`multipart:`, and `blob:` are reserved and cannot commute with a pending operation). Complete or
 reconcile them before closure or archival. Terminal archival keeps logical note
 ordinals; ID-changing move/migrate refuse tasks carrying `retention operation:`,
 `retention resolution:`, or JSON `retention checkpoint:` envelopes or protected
@@ -936,6 +936,24 @@ checkpoint artifacts, or forge machine operation/checkpoint notes through
 `tasks note`.
 
 ### Record commits
+
+### Blob attachment tier
+
+Projects configured with `[attachments] store = "<store-id>"` route regular files and
+named stdin above `[attachments] max_bytes` into a host-bound `[blob_stores.<id>]`
+content-addressed blob store (`cache_dir`, `remote`, `quota_remote`, positive
+`reserve_bytes` for uploads). On publication failure after local staging, retry from
+the reported cache path (`tasks attach <id> <cache-path> --name <name>`) to verify in
+place with zero additional staging or rclone temp-dir spooling. `show`, `next`, `list`,
+and `check` stay local and metadata-only (`blobs[].cached`); `export` and `doc` fetch
+and verify on demand (`doc --no-fetch` fails on a cold cache). Maintenance commands:
+`tasks blob check <id> <name>` (explicit remote probe; exits 1 on `missing`/`unknown`/`corrupt`),
+`tasks blob repair <id> <name>` (preserves suspect bytes in quarantine),
+`tasks blob prune <store> <sha256> [--abandon]`, `tasks blob gc <store>` (read-only
+candidate report; remote is append-only through `tasks`), and
+`tasks blob migrate <id> <name> --at <commit>`. Promoting retained evidence is opt-in:
+verify the retained source, attach, confirm committed pointer and independent export,
+then seek separate authorization before releasing retained custody.
 
 Prefix and records commit-lock waits print stderr notices after 2 seconds and
 then at most every 30 seconds, identifying the scope, known records location and

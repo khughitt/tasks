@@ -1033,6 +1033,11 @@ pub enum Command {
         name: String,
         why: String,
     },
+    /// Inspect, repair, prune, report reachability for, or migrate blob attachments.
+    Blob {
+        #[command(subcommand)]
+        action: BlobAction,
+    },
     /// Claim a task: status=doing, owner=you.
     Start {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
@@ -1407,6 +1412,41 @@ pub enum GroupAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum BlobAction {
+    /// Probe local cache and encrypted remote state for one logical blob attachment.
+    Check {
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+        name: String,
+    },
+    /// Preserve suspect local bytes and install a verified replacement from the remote.
+    Repair {
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+        name: String,
+    },
+    /// Remove one verified local cache object after proving an independent copy, or explicitly abandon an unreferenced last local copy.
+    Prune {
+        store: String,
+        sha256: String,
+        /// Explicitly discard an unreferenced last local copy after complete reachability check.
+        #[arg(long)]
+        abandon: bool,
+    },
+    /// Report candidate unreferenced remote blob objects across reachable records without deleting anything.
+    Gc { store: String },
+    /// Convert one eligible ordinary Git attachment at a pinned revision into a verified blob declaration.
+    Migrate {
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+        name: String,
+        /// Pinned Git revision to read the tracked attachment from.
+        #[arg(long, value_name = "COMMIT")]
+        at: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum RetainedAction {
     /// Read retained intent and observations at an immutable records revision.
     State {
@@ -1573,6 +1613,9 @@ impl Command {
                 expect: Some(_), ..
             } => "archive-notes",
             Command::Detach { .. } => "detach",
+            Command::Blob {
+                action: BlobAction::Migrate { .. },
+            } => "blob migrate",
             Command::Feedback { .. } => "feedback",
             Command::Move { .. } => "move",
             Command::Migrate { .. } => "migrate",

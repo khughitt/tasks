@@ -181,7 +181,7 @@ complexity and update metadata changes from park/start may commute. Each interve
 must fit those retry rules, keep attachment/archive trees and task mode unchanged,
 and match the task writer's exact serialized output. Reserved retention/evidence
 notes (`retained:`, `retention operation:`, `retention checkpoint:`,
-`retention resolution:`, `attached:`, `detached:`, and `multipart:`), byte-only
+`retention resolution:`, `attached:`, `detached:`, `multipart:`, and `blob:`), byte-only
 edits and their reverts still refuse, and none of those prefixes may appear
 between a complete machine checkpoint's `basis` and its publication. This
 exception never changes P or weakens new admission.

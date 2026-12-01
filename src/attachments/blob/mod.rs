@@ -2,6 +2,7 @@
 //! See docs/specs/2026-12-01-attachment-blob-tier.md.
 
 pub mod cache;
+pub mod reachability;
 pub mod remote;
 
 use crate::attachments::{self, Ledger, Problem, Severity};

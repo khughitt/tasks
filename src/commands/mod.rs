@@ -3,6 +3,7 @@ pub mod add;
 pub mod archive_notes;
 pub mod attach;
 pub mod attachments;
+pub mod blob;
 pub mod blockers;
 pub mod check;
 pub mod claims;
@@ -377,6 +378,23 @@ fn dispatch(
         Command::Detach { id, name, why } => {
             attach::detach(open_id_write_ctx(dir, &id, host.clone())?, id, name, why)
         }
+        Command::Blob { action } => match action {
+            crate::cli::BlobAction::Check { id, name } => {
+                blob::check(open_id_ctx(dir, &id, host.clone())?, id, name)
+            }
+            crate::cli::BlobAction::Repair { id, name } => {
+                blob::repair(open_id_ctx(dir, &id, host.clone())?, id, name)
+            }
+            crate::cli::BlobAction::Prune {
+                store,
+                sha256,
+                abandon,
+            } => blob::prune(open_ctx(dir, host.clone())?, store, sha256, abandon),
+            crate::cli::BlobAction::Gc { store } => blob::gc(open_ctx(dir, host.clone())?, store),
+            crate::cli::BlobAction::Migrate { id, name, at } => {
+                blob::migrate(open_id_ctx(dir, &id, host.clone())?, id, name, at)
+            }
+        },
         Command::Start {
             id,
             force,

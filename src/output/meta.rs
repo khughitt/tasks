@@ -100,6 +100,11 @@ impl Output {
             Output::ArchiveApply(o) => OutputMeta::plain(&o.warnings),
             Output::Attach(o) => OutputMeta::plain(&o.warnings),
             Output::Detach(o) => OutputMeta::plain(&o.warnings),
+            Output::BlobCheck(o) => OutputMeta::plain(&o.warnings),
+            Output::BlobRepair(o) => OutputMeta::plain(&o.warnings),
+            Output::BlobPrune(o) => OutputMeta::plain(&o.warnings),
+            Output::BlobGc(o) => OutputMeta::plain(&o.warnings),
+            Output::BlobMigrate(o) => OutputMeta::plain(&o.warnings),
         }
     }
 }
@@ -156,6 +161,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Attach { .. }
         | Command::ArchiveNotes { .. }
         | Command::Detach { .. }
+        | Command::Blob { .. }
         | Command::Start { .. }
         | Command::Park(_)
         | Command::Done { .. }

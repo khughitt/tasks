@@ -120,7 +120,7 @@ def main() -> int:
             sys.stderr.write(rcat_fail.get("stderr", "rcat failed") + "\n")
             return int(rcat_fail.get("code", 1))
         dest = argv[1]
-        name = dest.rsplit("/", 1)[-1]
+        name = dest.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
         if state.get("rcat_corrupt"):
             corrupted = bytes([b ^ 0xFF for b in data]) if data else b"x"
             (objects_dir / name).write_bytes(corrupted)
@@ -131,7 +131,7 @@ def main() -> int:
     if cmd == "cat":
         record_call(root, argv)
         target = argv[1]
-        name = target.rsplit("/", 1)[-1]
+        name = target.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
         read_fail = state.get("read_fail", {})
         if name in read_fail:
             mode = read_fail[name]

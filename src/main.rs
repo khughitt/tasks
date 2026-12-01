@@ -525,6 +525,11 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             {
                 std::process::exit(1);
             }
+            if let output::Output::BlobCheck(check) = &out
+                && matches!(check.state, "missing" | "unknown" | "corrupt")
+            {
+                std::process::exit(1);
+            }
             if let output::Output::Register(register) = &out
                 && register.results.iter().any(|row| row.outcome == "error")
             {

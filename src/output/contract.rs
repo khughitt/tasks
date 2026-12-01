@@ -1162,6 +1162,75 @@ pub struct DetachOut {
     pub warnings: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub struct BlobCheckOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub state: &'static str,
+    pub local_state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_detail: Option<String>,
+    pub remote_state: &'static str,
+    pub remote_candidates: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_detail: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobRepairOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub repaired_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserved_path: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobPruneOut {
+    pub store: String,
+    pub sha256: String,
+    pub mode: &'static str,
+    pub removed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_remote_candidate: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobGcOut {
+    pub store: String,
+    pub complete: bool,
+    pub bases: Vec<crate::attachments::blob::reachability::ScanBasis>,
+    pub gaps: Vec<String>,
+    pub referenced_digests: Vec<String>,
+    pub candidate_orphans: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobMigrateOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub from_commit: String,
+    pub publication: crate::multipart::publication::Publication,
+    pub warnings: Vec<String>,
+}
+
 /// A record's deferral and whether the clock has spent it (docs/task-model.md). Named apart from
 /// the raw `Task.defer` string so the two shapes never collide.
 #[derive(Debug, Clone, Serialize)]
@@ -1811,5 +1880,10 @@ pub enum Output {
     ArchivePreview(ArchivePreview),
     ArchiveApply(ArchiveApplyOut),
     Detach(DetachOut),
+    BlobCheck(BlobCheckOut),
+    BlobRepair(BlobRepairOut),
+    BlobPrune(BlobPruneOut),
+    BlobGc(BlobGcOut),
+    BlobMigrate(BlobMigrateOut),
     Retire(RetireOut),
 }
