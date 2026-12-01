@@ -2827,6 +2827,42 @@ fn blob_maintenance_check_repair_prune_abandon_and_gc() {
     assert_eq!(auth_json["remote_state"], "auth_error", "{auth_json}");
 }
 
+fn isolated_cmd(home: &std::path::Path, bin: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.env_clear();
+    for (k, v) in common::isolated_env(home) {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
+fn git_head(env: &TestEnv, dir: &std::path::Path) -> String {
+    let out = isolated_cmd(env.home.path(), "git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git rev-parse HEAD failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn find_real_rclone(env: &TestEnv) -> String {
+    let out = isolated_cmd(env.home.path(), "which")
+        .arg("rclone")
+        .output()
+        .expect("check rclone");
+    assert!(
+        out.status.success(),
+        "rclone must be installed for real crypt-over-local tests"
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 #[test]
 fn blob_maintenance_migrate_protects_and_verifies_exports() {
     let (env, dir, _cache_dir, fake_dir) =
@@ -2838,18 +2874,7 @@ fn blob_maintenance_migrate_protects_and_verifies_exports() {
         .args(["attach", &id, src.to_str().unwrap()])
         .assert()
         .success();
-    let old_commit = String::from_utf8(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let old_commit = git_head(&env, &dir);
 
     // Protected retained manifest name is refused.
     let bad = blob_cmd(&env, &dir, &fake_dir)
@@ -2903,21 +2928,9 @@ fn blob_maintenance_migrate_protects_and_verifies_exports() {
 fn blob_round_trip_real_crypt_over_local_no_spooling_retry() {
     use std::os::unix::fs::PermissionsExt;
 
-    let rclone_bin = std::process::Command::new("which")
-        .arg("rclone")
-        .output()
-        .expect("check rclone");
-    assert!(
-        rclone_bin.status.success(),
-        "rclone must be installed for real crypt-over-local round-trip test"
-    );
-    let real_rclone = String::from_utf8(rclone_bin.stdout)
-        .unwrap()
-        .trim()
-        .to_string();
-
     let (env1, dir, cache1, _unused_fake) =
         setup_blob_env(65_536, 10_000, serde_json::json!([{ "free": 0 }]));
+    let real_rclone = find_real_rclone(&env1);
     let id = id_of(env1.json(&dir, &["add", "RealCryptRoundTrip"]));
 
     // Build an isolated real rclone crypt-over-local configuration.
@@ -2928,7 +2941,7 @@ fn blob_round_trip_real_crypt_over_local_no_spooling_retry() {
     std::fs::create_dir_all(&watched_tmp).unwrap();
 
     let obscure = |secret: &str| -> String {
-        let out = std::process::Command::new(&real_rclone)
+        let out = isolated_cmd(env1.home.path(), &real_rclone)
             .args(["obscure", secret])
             .output()
             .unwrap();
@@ -3258,18 +3271,7 @@ fn blob_review_fix_migrate_journal_recovery_and_over_cap_legacy() {
         .args(["attach", &id, src.to_str().unwrap()])
         .assert()
         .success();
-    let old_commit = String::from_utf8(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let old_commit = git_head(&env, &dir);
 
     let cfg = dir.join("tasks/.config.toml");
     let updated = std::fs::read_to_string(&cfg)
@@ -3375,18 +3377,9 @@ fn blob_round_trip_multi_gib_streaming() {
         (events, overflow)
     }
 
-    let rclone_bin = std::process::Command::new("which")
-        .arg("rclone")
-        .output()
-        .expect("check rclone");
-    assert!(rclone_bin.status.success());
-    let real_rclone = String::from_utf8(rclone_bin.stdout)
-        .unwrap()
-        .trim()
-        .to_string();
-
     let (env1, dir, cache1, _) =
         setup_blob_env(1024 * 1024, 10_000, serde_json::json!([{ "free": 0 }]));
+    let real_rclone = find_real_rclone(&env1);
     let id = id_of(env1.json(&dir, &["add", "MultiGiB"]));
 
     let rclone_root = env1.home.path().join("rclone-multi");
@@ -3399,10 +3392,11 @@ fn blob_round_trip_multi_gib_streaming() {
     std::fs::create_dir_all(&other_tmp).unwrap();
 
     let obscure = |s: &str| {
-        let out = std::process::Command::new(&real_rclone)
+        let out = isolated_cmd(env1.home.path(), &real_rclone)
             .args(["obscure", s])
             .output()
             .unwrap();
+        assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
     let rclone_conf = rclone_root.join("rclone.conf");
@@ -3650,17 +3644,7 @@ fn blob_revise_side_branch_merge_not_abandoned() {
     )
     .unwrap();
     let sha = att["blobs"][0]["sha256"].as_str().unwrap().to_string();
-    let side_commit = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(&dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let side_commit = git_head(&env, &dir);
 
     git(&dir, &["checkout", "main"]);
     git(
@@ -3793,18 +3777,9 @@ fn blob_revise_concurrent_opposite_order_batches_no_deadlock() {
 fn blob_revise_rejects_rclone_crypt_remote_env_override() {
     use std::os::unix::fs::PermissionsExt;
 
-    let rclone_bin = std::process::Command::new("which")
-        .arg("rclone")
-        .output()
-        .expect("check rclone");
-    assert!(rclone_bin.status.success(), "rclone must be installed");
-    let real_rclone = String::from_utf8(rclone_bin.stdout)
-        .unwrap()
-        .trim()
-        .to_string();
-
     let (env, dir, cache, _) =
         setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let real_rclone = find_real_rclone(&env);
     let id = id_of(env.json(&dir, &["add", "EnvOverride"]));
 
     let root = env.home.path().join("rclone-override");
@@ -3814,10 +3789,11 @@ fn blob_revise_rejects_rclone_crypt_remote_env_override() {
     std::fs::create_dir_all(&backend_b).unwrap();
 
     let obscure = |s: &str| {
-        let out = std::process::Command::new(&real_rclone)
+        let out = isolated_cmd(env.home.path(), &real_rclone)
             .args(["obscure", s])
             .output()
             .unwrap();
+        assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
     let conf = root.join("rclone.conf");
@@ -3888,8 +3864,7 @@ fn blob_revise_rejects_rclone_crypt_remote_env_override() {
 
     // Case 2: pre-seed a valid encrypted object for `payload` on overridden backend-b ->
     // attach must still validate binding BEFORE listing/reusing candidates and refuse!
-    let mut seed = std::process::Command::new(&real_rclone)
-        .env_clear()
+    let mut seed = isolated_cmd(env.home.path(), &real_rclone)
         .env(
             "RCLONE_CRYPT_REMOTE",
             format!("backend-b:{}", backend_b.display()),
@@ -3950,17 +3925,7 @@ fn blob_revise_migrate_empty_attachment_no_panic() {
     let id = id_of(env.json(&dir, &["add", "EmptyMigrate"]));
     let empty_src = write(&dir.join("scratch/empty.bin"), b"");
     env.json(&dir, &["attach", &id, empty_src.to_str().unwrap()]);
-    let pinned = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(&dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let pinned = git_head(&env, &dir);
 
     let migrated: serde_json::Value = serde_json::from_slice(
         &blob_cmd(&env, &dir, &fake_dir)
