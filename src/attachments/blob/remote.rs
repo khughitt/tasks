@@ -263,7 +263,9 @@ impl RcloneClient {
         cmd
     }
 
-    /// Verifies that the configured crypt remote's underlying target matches `store.quota_remote`.
+    /// Verifies that the configured crypt remote's underlying target matches `store.quota_remote`,
+    /// and rejects rclone connection-string or environment overrides that could redirect the crypt
+    /// remote or quota remote away from the validated config-file binding.
     pub fn verify_quota_binding(&self, store: &BlobStoreConfig) -> RemoteResult<()> {
         let crypt_name = remote_prefix_name(&store.remote).ok_or_else(|| {
             RemoteError::BindingMismatch(format!(
@@ -271,11 +273,44 @@ impl RcloneClient {
                 store.remote
             ))
         })?;
+        if crypt_name.contains(',') {
+            return Err(RemoteError::BindingMismatch(format!(
+                "configured remote {:?} must not use rclone connection-string overrides",
+                store.remote
+            )));
+        }
         let quota_name = store.quota_remote.trim_end_matches(':');
         if quota_name.is_empty() {
             return Err(RemoteError::BindingMismatch(
                 "configured quota_remote is empty".into(),
             ));
+        }
+        if quota_name.contains(',') {
+            return Err(RemoteError::BindingMismatch(format!(
+                "configured quota_remote {:?} must not use rclone connection-string overrides",
+                store.quota_remote
+            )));
+        }
+
+        let norm = |name: &str| name.to_ascii_uppercase().replace('-', "_");
+        let crypt_prefix = format!("RCLONE_CONFIG_{}_", norm(crypt_name));
+        let quota_prefix = format!("RCLONE_CONFIG_{}_", norm(quota_name));
+        let mut effective_env: Vec<String> = std::env::vars_os()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for (k, _) in &self.extra_env {
+            effective_env.push(k.to_string_lossy().into_owned());
+        }
+        for key in effective_env {
+            let upper = key.to_ascii_uppercase();
+            if upper == "RCLONE_CRYPT_REMOTE"
+                || upper.starts_with(&crypt_prefix)
+                || upper.starts_with(&quota_prefix)
+            {
+                return Err(RemoteError::BindingMismatch(format!(
+                    "rclone environment override {key} can redirect {crypt_name:?} or {quota_name:?} away from rclone config; unset it before uploading"
+                )));
+            }
         }
 
         let output = self

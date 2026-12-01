@@ -325,6 +325,9 @@ fn scan_git_history(
         .output()
         .is_ok_and(|o| o.status.success());
 
+    // Traverse full reachable history without pathspec simplification so commits on merged side
+    // branches (including `-s ours` or conflict-resolved merges that keep main's `tasks/` tree)
+    // are never pruned.
     let mut rev_cmd = Command::new("git");
     rev_cmd
         .arg("-C")
@@ -333,7 +336,6 @@ fn scan_git_history(
     if head_ok {
         rev_cmd.arg("HEAD");
     }
-    rev_cmd.args(["--", "tasks"]);
     let rev_out = rev_cmd.output();
     let Ok(rev_out) = rev_out else {
         gaps.push(format!("project {prefix}: failed running git rev-list"));

@@ -3303,10 +3303,77 @@ fn blob_review_fix_migrate_journal_recovery_and_over_cap_legacy() {
 }
 
 #[test]
-#[ignore = "explicit multi-GiB streaming pilot; run with just test-one --test attachments -- --ignored blob_round_trip_multi_gib_streaming"]
+#[ignore = "explicit multi-GiB streaming pilot; run with just test-one --test attachments -- --ignored blob_round_trip_multi_gib_streaming --nocapture"]
 fn blob_round_trip_multi_gib_streaming() {
-    use std::io::Write;
+    use std::ffi::CString;
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
+
+    fn wait4_with_maxrss(mut child: std::process::Child) -> (i32, i64, Vec<u8>, Vec<u8>) {
+        let mut stdout_pipe = child.stdout.take().unwrap();
+        let mut stderr_pipe = child.stderr.take().unwrap();
+        let t_out = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let t_err = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let mut status: libc::c_int = 0;
+        let mut rusage: libc::rusage = unsafe { std::mem::zeroed() };
+        let pid = child.id() as libc::pid_t;
+        let rc = unsafe { libc::wait4(pid, &mut status, 0, &mut rusage) };
+        assert_eq!(rc, pid, "wait4 failed for pid {pid}");
+        let exit_code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            -1
+        };
+        let stdout = t_out.join().unwrap();
+        let stderr = t_err.join().unwrap();
+        // Child was already reaped by wait4; forget `child` so its Drop doesn't wait again.
+        std::mem::forget(child);
+        (exit_code, rusage.ru_maxrss, stdout, stderr)
+    }
+
+    fn drain_inotify(fd: libc::c_int) -> (Vec<String>, bool) {
+        let mut ev_buf = [0u8; 8192];
+        let mut events = Vec::new();
+        let mut overflow = false;
+        loop {
+            let n = unsafe { libc::read(fd, ev_buf.as_mut_ptr().cast(), ev_buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let mut off = 0usize;
+            while off + std::mem::size_of::<libc::inotify_event>() <= n as usize {
+                let ev: libc::inotify_event =
+                    unsafe { std::ptr::read_unaligned(ev_buf.as_ptr().add(off).cast()) };
+                if ev.mask & libc::IN_Q_OVERFLOW != 0 {
+                    overflow = true;
+                }
+                let name_start = off + std::mem::size_of::<libc::inotify_event>();
+                let name_end = name_start + ev.len as usize;
+                let name = if ev.len > 0 && name_end <= n as usize {
+                    let bytes = &ev_buf[name_start..name_end];
+                    let nul = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                    String::from_utf8_lossy(&bytes[..nul]).into_owned()
+                } else {
+                    String::new()
+                };
+                events.push(format!("mask={:#x} name={name:?}", ev.mask));
+                off = name_end;
+            }
+        }
+        unsafe {
+            libc::close(fd);
+        }
+        (events, overflow)
+    }
 
     let rclone_bin = std::process::Command::new("which")
         .arg("rclone")
@@ -3324,9 +3391,12 @@ fn blob_round_trip_multi_gib_streaming() {
 
     let rclone_root = env1.home.path().join("rclone-multi");
     let remote_dir = rclone_root.join("backing");
-    let tmp_dir = rclone_root.join("tmp");
+    let watched_tmp = rclone_root.join("watched-tmp");
+    let other_tmp = rclone_root.join("other-tmp");
+    let rcat_log = rclone_root.join("rcat.log");
     std::fs::create_dir_all(&remote_dir).unwrap();
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    std::fs::create_dir_all(&watched_tmp).unwrap();
+    std::fs::create_dir_all(&other_tmp).unwrap();
 
     let obscure = |s: &str| {
         let out = std::process::Command::new(&real_rclone)
@@ -3347,16 +3417,22 @@ fn blob_round_trip_multi_gib_streaming() {
     )
     .unwrap();
     let quota_file = rclone_root.join("quota.json");
-    std::fs::write(&quota_file, r#"{"free": 100000000000}"#).unwrap();
+    // Step 1 starts with free=0 so initial attach stages to cache1 then fails before upload.
+    std::fs::write(&quota_file, r#"{"free": 0}"#).unwrap();
     let wrapper = rclone_root.join("wrapper.sh");
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"rcat\" ]; then\n  echo \"rcat\" >> '{}'\n  export TMPDIR='{}'\n  exec '{}' --config '{}' --temp-dir '{}' \"$@\"\nfi\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
             quota_file.display(),
+            rcat_log.display(),
+            watched_tmp.display(),
             real_rclone,
             rclone_conf.display(),
-            tmp_dir.display()
+            watched_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            other_tmp.display(),
         ),
     )
     .unwrap();
@@ -3372,6 +3448,7 @@ fn blob_round_trip_multi_gib_streaming() {
     );
 
     let total_mib = 2150usize;
+    let total_bytes = (total_mib as u64) * 1024 * 1024;
     let src_path = env1.home.path().join("multi.bin");
     let mut f = std::fs::File::create(&src_path).unwrap();
     let mut hasher = sha2::Sha256::new();
@@ -3383,17 +3460,500 @@ fn blob_round_trip_multi_gib_streaming() {
     drop(f);
     let want_sha = format!("{:x}", hasher.finalize());
 
-    let out: serde_json::Value = serde_json::from_slice(
-        &env1
-            .cmd(&dir)
-            .env("TASKS_RCLONE_BIN", &wrapper)
-            .args(["attach", &id, src_path.to_str().unwrap()])
+    // Step 1: Initial attach stages into cache1, then fails quota check with 0 rcat transfers.
+    let mut c1 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
+    c1.current_dir(&dir)
+        .env("HOME", env1.home.path())
+        .env("XDG_CONFIG_HOME", env1.home.path().join(".config"))
+        .env("XDG_STATE_HOME", env1.home.path().join(".local/state"))
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["attach", &id, src_path.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let (code1, rss1_kib, _out1, err1) = wait4_with_maxrss(c1.spawn().unwrap());
+    assert_ne!(code1, 0, "initial attach must fail on free=0 quota");
+    let err1_str = String::from_utf8_lossy(&err1);
+    let cached_path = cache1.join("sha256").join(&want_sha[..2]).join(&want_sha);
+    assert!(
+        err1_str.contains(&cached_path.display().to_string()),
+        "failure must report cache path for retry: {err1_str}"
+    );
+    assert!(cached_path.is_file(), "staged cache object must exist");
+    assert!(
+        !rcat_log.exists(),
+        "zero rcat transfer attempts before quota passes"
+    );
+
+    // Step 2: Restore quota, watch rcat's temp dir AND cache1/staging with inotify, then retry
+    // directly from the reported cache path.
+    std::fs::write(&quota_file, r#"{"free": 100000000000}"#).unwrap();
+    let staging_dir = cache1.join("staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+
+    let tmp_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(tmp_fd >= 0);
+    let tmp_c = CString::new(watched_tmp.as_os_str().as_bytes()).unwrap();
+    let tmp_wd = unsafe {
+        libc::inotify_add_watch(
+            tmp_fd,
+            tmp_c.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY,
+        )
+    };
+    assert!(tmp_wd >= 0);
+
+    let stg_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(stg_fd >= 0);
+    let stg_c = CString::new(staging_dir.as_os_str().as_bytes()).unwrap();
+    let stg_wd = unsafe {
+        libc::inotify_add_watch(
+            stg_fd,
+            stg_c.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY,
+        )
+    };
+    assert!(stg_wd >= 0);
+
+    let mut c2 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
+    c2.current_dir(&dir)
+        .env("HOME", env1.home.path())
+        .env("XDG_CONFIG_HOME", env1.home.path().join(".config"))
+        .env("XDG_STATE_HOME", env1.home.path().join(".local/state"))
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args([
+            "attach",
+            &id,
+            cached_path.to_str().unwrap(),
+            "--name",
+            "multi.bin",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let (code2, rss2_kib, out2, err2) = wait4_with_maxrss(c2.spawn().unwrap());
+    let (tmp_events, tmp_overflow) = drain_inotify(tmp_fd);
+    let (stg_events, stg_overflow) = drain_inotify(stg_fd);
+
+    assert_eq!(
+        code2,
+        0,
+        "cache-path retry attach failed: {}",
+        String::from_utf8_lossy(&err2)
+    );
+    assert!(!tmp_overflow, "inotify overflow on watched_tmp");
+    assert!(
+        tmp_events.is_empty(),
+        "rcat spooled transient files into temp dir: {tmp_events:?}"
+    );
+    assert!(!stg_overflow, "inotify overflow on cache staging dir");
+    assert!(
+        stg_events.is_empty(),
+        "cache-path retry created second staging files: {stg_events:?}"
+    );
+    let rcat_attempts = std::fs::read_to_string(&rcat_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        rcat_attempts, 1,
+        "expected exactly 1 rcat transfer attempt on retry"
+    );
+
+    let out: serde_json::Value = serde_json::from_slice(&out2).unwrap();
+    assert_eq!(out["blobs"][0]["sha256"], want_sha);
+    assert_eq!(out["blobs"][0]["bytes"], total_bytes);
+
+    let max_rss_bound_kib: i64 = 512 * 1024; // 512 MiB ceiling, far below 2150 MiB object size
+    assert!(
+        rss1_kib < max_rss_bound_kib,
+        "initial stage MaxRSS {rss1_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+    assert!(
+        rss2_kib < max_rss_bound_kib,
+        "retry upload MaxRSS {rss2_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+
+    // Step 3: Discard Host 1 source and cache1 completely; recover on isolated cold Host 2.
+    std::fs::remove_file(&src_path).unwrap();
+    std::fs::remove_dir_all(&cache1).unwrap();
+
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+    let exported_path = env2.home.path().join("recovered.bin");
+    let mut c3 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
+    c3.current_dir(&dir)
+        .env("HOME", env2.home.path())
+        .env("XDG_CONFIG_HOME", env2.home.path().join(".config"))
+        .env("XDG_STATE_HOME", env2.home.path().join(".local/state"))
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args([
+            "export",
+            &id,
+            "multi.bin",
+            "--output",
+            exported_path.to_str().unwrap(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let (code3, rss3_kib, _out3, err3) = wait4_with_maxrss(c3.spawn().unwrap());
+    assert_eq!(
+        code3,
+        0,
+        "cold Host 2 export failed: {}",
+        String::from_utf8_lossy(&err3)
+    );
+    assert!(
+        rss3_kib < max_rss_bound_kib,
+        "cold export MaxRSS {rss3_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+
+    let mut exp_file = std::fs::File::open(&exported_path).unwrap();
+    let mut exp_hasher = sha2::Sha256::new();
+    let mut exp_total = 0u64;
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = exp_file.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        exp_hasher.update(&buf[..n]);
+        exp_total += n as u64;
+    }
+    assert_eq!(exp_total, total_bytes);
+    assert_eq!(format!("{:x}", exp_hasher.finalize()), want_sha);
+
+    let backing_bytes: u64 = std::fs::read_dir(&remote_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    let cache2_staging_entries = cache2
+        .join("staging")
+        .read_dir()
+        .map(|rd| rd.count())
+        .unwrap_or(0);
+    assert_eq!(
+        cache2_staging_entries, 0,
+        "no leftover staging files in cache2"
+    );
+
+    println!(
+        "MULTI_GIB_METRICS: object_bytes={total_bytes} backing_crypt_bytes={backing_bytes} stage_maxrss_kib={rss1_kib} retry_upload_maxrss_kib={rss2_kib} cold_export_maxrss_kib={rss3_kib} rcat_attempts={rcat_attempts} watched_tmp_events=0 retry_staging_events=0 sha256={want_sha}"
+    );
+}
+
+#[test]
+fn blob_revise_side_branch_merge_not_abandoned() {
+    let (env, dir, cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "SideBranchBlob"]));
+
+    // Create a side branch, attach a blob there, then merge it into main keeping main's tree (-s ours).
+    git(&dir, &["checkout", "-b", "side"]);
+    let payload = [0x61u8; 64];
+    let src = write(&dir.join("scratch/side.bin"), &payload);
+    let att: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["attach", &id, src.to_str().unwrap()])
             .assert()
             .success()
             .get_output()
             .stdout,
     )
     .unwrap();
-    assert_eq!(out["blobs"][0]["sha256"], want_sha);
-    assert_eq!(out["blobs"][0]["bytes"], (total_mib as u64) * 1024 * 1024);
+    let sha = att["blobs"][0]["sha256"].as_str().unwrap().to_string();
+    let side_commit = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    git(&dir, &["checkout", "main"]);
+    git(
+        &dir,
+        &[
+            "merge",
+            "-s",
+            "ours",
+            "side",
+            "-m",
+            "merge side keeping main tasks tree",
+        ],
+    );
+    git(&dir, &["branch", "-d", "side"]);
+
+    // Remove the remote copy so --abandon would destroy the last local copy if reachability missed it.
+    let remote_root = fake_dir.join("objects");
+    for entry in std::fs::read_dir(&remote_root).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+
+    let gc: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "gc", "tasks-private"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(gc["complete"], true, "gc should be complete: {gc}");
+    assert!(
+        gc["referenced_digests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str() == Some(sha.as_str())),
+        "side-branch commit reachable via merge parent must be referenced: {gc}"
+    );
+
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "prune", "tasks-private", &sha, "--abandon"])
+        .assert()
+        .failure();
+
+    assert!(
+        cache.join("sha256").join(&sha[..2]).join(&sha).exists(),
+        "local cache copy must remain intact after refused --abandon"
+    );
+    let exported = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "export",
+            &id,
+            "side.bin",
+            "--at",
+            &side_commit,
+            "--output",
+            "-",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(exported, payload);
+}
+
+#[test]
+fn blob_revise_concurrent_opposite_order_batches_no_deadlock() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id1 = id_of(env.json(&dir, &["add", "Batch1"]));
+    let id2 = id_of(env.json(&dir, &["add", "Batch2"]));
+
+    // Use two distinct blobs; spawn two concurrent attach processes in opposite order ([A, B] vs [B, A])
+    // repeated across a few pairs to reliably expose opposite-order lock cycles without hanging.
+    let fa = write(&dir.join("scratch/a.bin"), &[0x71u8; 64]);
+    let fb = write(&dir.join("scratch/b.bin"), &[0x72u8; 64]);
+    let rclone_bin =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+
+    let mut c1 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
+    c1.current_dir(&dir)
+        .env("HOME", env.home.path())
+        .env("XDG_CONFIG_HOME", env.home.path().join(".config"))
+        .env("XDG_STATE_HOME", env.home.path().join(".local/state"))
+        .env("TASKS_RCLONE_BIN", &rclone_bin)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id1, fa.to_str().unwrap(), fb.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut c2 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
+    c2.current_dir(&dir)
+        .env("HOME", env.home.path())
+        .env("XDG_CONFIG_HOME", env.home.path().join(".config"))
+        .env("XDG_STATE_HOME", env.home.path().join(".local/state"))
+        .env("TASKS_RCLONE_BIN", &rclone_bin)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id2, fb.to_str().unwrap(), fa.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child1 = c1.spawn().unwrap();
+    let mut child2 = c2.spawn().unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut done1 = false;
+    let mut done2 = false;
+    while !(done1 && done2) {
+        if !done1 && child1.try_wait().unwrap().is_some() {
+            done1 = true;
+        }
+        if !done2 && child2.try_wait().unwrap().is_some() {
+            done2 = true;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child1.kill();
+            let _ = child2.kill();
+            panic!("concurrent opposite-order multi-blob batches deadlocked!");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let out1 = child1.wait_with_output().unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(
+        out1.status.success(),
+        "batch 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        out2.status.success(),
+        "batch 2 failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+}
+
+#[test]
+fn blob_revise_rejects_rclone_crypt_remote_env_override() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rclone_bin = std::process::Command::new("which")
+        .arg("rclone")
+        .output()
+        .expect("check rclone");
+    assert!(rclone_bin.status.success(), "rclone must be installed");
+    let real_rclone = String::from_utf8(rclone_bin.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let (env, dir, cache, _) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "EnvOverride"]));
+
+    let root = env.home.path().join("rclone-override");
+    let backend_a = root.join("backend-a");
+    let backend_b = root.join("backend-b");
+    std::fs::create_dir_all(&backend_a).unwrap();
+    std::fs::create_dir_all(&backend_b).unwrap();
+
+    let obscure = |s: &str| {
+        let out = std::process::Command::new(&real_rclone)
+            .args(["obscure", s])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let conf = root.join("rclone.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "[backend-a]\ntype = local\n\n[backend-b]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = backend-a:{}\npassword = {}\npassword2 = {}\n",
+            backend_a.display(),
+            obscure("pass-a"),
+            obscure("salt-a")
+        ),
+    )
+    .unwrap();
+    let quota_file = root.join("quota.json");
+    std::fs::write(&quota_file, r#"{"free": 999999999}"#).unwrap();
+    let wrapper = root.join("wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nexec '{}' --config '{}' \"$@\"\n",
+            quota_file.display(),
+            real_rclone,
+            conf.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    write(
+        &env.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"backend-a\"\nreserve_bytes = 1000\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+
+    let src = write(&dir.join("scratch/override.bin"), &[0x88u8; 64]);
+    let out = env
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args(["attach", &id, src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "attach must refuse when RCLONE_CRYPT_REMOTE overrides crypt target; stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_b).unwrap().count(),
+        0,
+        "zero files must be written to overridden backend-b"
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_a).unwrap().count(),
+        0,
+        "zero files must be written to backend-a"
+    );
+}
+
+#[test]
+fn blob_revise_migrate_empty_attachment_no_panic() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "EmptyMigrate"]));
+    let empty_src = write(&dir.join("scratch/empty.bin"), b"");
+    env.json(&dir, &["attach", &id, empty_src.to_str().unwrap()]);
+    let pinned = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let migrated: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "migrate", &id, "empty.bin", "--at", &pinned])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(migrated["bytes"], 0);
+    assert_eq!(
+        migrated["sha256"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    let exported = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "empty.bin", "--output", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(exported.is_empty());
 }

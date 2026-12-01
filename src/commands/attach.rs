@@ -1,7 +1,7 @@
 use super::{Ctx, Writer, append_note, load, load_at_revision, owner_name, save};
 use crate::attachments::blob::{
     self, BlobDeclaration,
-    cache::{self, StagedInput, VerifiedCacheObject},
+    cache::{self, StagedBlobPending, UnlockedStagedInput, VerifiedCacheObject},
     remote::RcloneClient,
 };
 use crate::attachments::{self, EntryState, Ledger};
@@ -392,20 +392,20 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
 }
 
 enum StagedBatchItem {
-    Ordinary {
-        name: String,
-        bytes: Vec<u8>,
-    },
-    Blob {
-        name: String,
-        obj: VerifiedCacheObject,
-    },
+    Ordinary { name: String, bytes: Vec<u8> },
+    Blob { name: String, sha256: String },
 }
 
-fn staged_recovery_summary(id: &crate::model::TaskId, items: &[StagedBatchItem]) -> String {
+fn staged_recovery_summary(
+    id: &crate::model::TaskId,
+    items: &[StagedBatchItem],
+    verified_blobs: &std::collections::BTreeMap<String, VerifiedCacheObject>,
+) -> String {
     let mut parts = Vec::new();
     for item in items {
-        if let StagedBatchItem::Blob { name, obj } = item {
+        if let StagedBatchItem::Blob { name, sha256 } = item
+            && let Some(obj) = verified_blobs.get(sha256)
+        {
             parts.push(format!(
                 "{name} ({} bytes, sha256 {}, cache {}); retry: tasks attach {id} {} --name {name}",
                 obj.bytes,
@@ -566,28 +566,30 @@ fn attach_with_blob_support(
     });
     let cancel = AtomicBool::new(false);
     let mut staged_items = Vec::with_capacity(input_plans.len());
-    let mut held_digests = std::collections::BTreeSet::<String>::new();
+    // Stage 1a: stage every input without holding any per-digest lock so concurrent multi-blob
+    // batches can never hold a lock on one digest while waiting for another in opposite order.
+    let mut pending_blobs = std::collections::BTreeMap::<String, StagedBlobPending>::new();
 
     for plan in input_plans {
         match plan {
             InputPlan::Path { name, path } => match &host_store_res {
                 Ok(store_cfg) => {
-                    let staged = cache::stage_path_in_batch_with(
+                    let staged = cache::stage_path_unlocked(
                         &store_cfg.cache_dir,
                         &path,
                         max,
                         &cancel,
-                        &held_digests,
                         cache::create_private_staging_file,
                     )
                     .map_err(Error::from)?;
                     match staged {
-                        StagedInput::Ordinary(bytes) => {
+                        UnlockedStagedInput::Ordinary(bytes) => {
                             staged_items.push(StagedBatchItem::Ordinary { name, bytes });
                         }
-                        StagedInput::Blob(obj) => {
-                            held_digests.insert(obj.sha256.clone());
-                            staged_items.push(StagedBatchItem::Blob { name, obj });
+                        UnlockedStagedInput::Blob(pending) => {
+                            let sha256 = pending.sha256().to_owned();
+                            pending_blobs.entry(sha256.clone()).or_insert(pending);
+                            staged_items.push(StagedBatchItem::Blob { name, sha256 });
                         }
                     }
                 }
@@ -605,22 +607,22 @@ fn attach_with_blob_support(
             },
             InputPlan::Stdin { name } => match &host_store_res {
                 Ok(store_cfg) => {
-                    let staged = cache::stage_reader_in_batch_with(
+                    let staged = cache::stage_reader_unlocked(
                         &store_cfg.cache_dir,
                         std::io::stdin().lock(),
                         max,
                         &cancel,
-                        &held_digests,
                         cache::create_private_staging_file,
                     )
                     .map_err(Error::from)?;
                     match staged {
-                        StagedInput::Ordinary(bytes) => {
+                        UnlockedStagedInput::Ordinary(bytes) => {
                             staged_items.push(StagedBatchItem::Ordinary { name, bytes });
                         }
-                        StagedInput::Blob(obj) => {
-                            held_digests.insert(obj.sha256.clone());
-                            staged_items.push(StagedBatchItem::Blob { name, obj });
+                        UnlockedStagedInput::Blob(pending) => {
+                            let sha256 = pending.sha256().to_owned();
+                            pending_blobs.entry(sha256.clone()).or_insert(pending);
+                            staged_items.push(StagedBatchItem::Blob { name, sha256 });
                         }
                     }
                 }
@@ -635,20 +637,22 @@ fn attach_with_blob_support(
         }
     }
 
-    let has_blobs = staged_items
-        .iter()
-        .any(|item| matches!(item, StagedBatchItem::Blob { .. }));
-
+    let has_blobs = !pending_blobs.is_empty();
+    // Stage 1b: acquire per-digest locks and install/open every unique blob in canonical ascending
+    // digest order (BTreeMap iteration order matches `cache::batch_lock_order`).
+    let mut verified_blobs = std::collections::BTreeMap::<String, VerifiedCacheObject>::new();
     if has_blobs {
         let store_cfg = host_store_res?;
+        for (sha256, pending) in pending_blobs {
+            let verified =
+                cache::install_pending_blob(&store_cfg.cache_dir, pending).map_err(Error::from)?;
+            verified_blobs.insert(sha256, verified);
+        }
         let client = RcloneClient::default();
-        let mut verified_digests = std::collections::BTreeSet::<String>::new();
-        for idx in 0..staged_items.len() {
-            if let StagedBatchItem::Blob { ref mut obj, .. } = staged_items[idx]
-                && verified_digests.insert(obj.sha256.clone())
-                && let Err(err) = client.ensure_remote_verified(&store_id, &store_cfg, obj, &cancel)
-            {
-                let summary = staged_recovery_summary(&preimage_task.id, &staged_items);
+        for obj in verified_blobs.values_mut() {
+            if let Err(err) = client.ensure_remote_verified(&store_id, &store_cfg, obj, &cancel) {
+                let summary =
+                    staged_recovery_summary(&preimage_task.id, &staged_items, &verified_blobs);
                 return Err(Error::Io(format!(
                     "stage=remote_verify_failed; working_record=unchanged; {err}; staged: {summary}"
                 )));
@@ -664,7 +668,7 @@ fn attach_with_blob_support(
         }
         format!(
             "; stage=publish; working_record=unchanged; staged: {}",
-            staged_recovery_summary(id, &staged_items)
+            staged_recovery_summary(id, &staged_items, &verified_blobs)
         )
     };
     let routing = ctx.routing.clone();
@@ -685,7 +689,7 @@ fn attach_with_blob_support(
     let owner = owner_name(&ctx.project)?;
 
     if ctx.project.attachments_store != preimage_store {
-        let summary = staged_recovery_summary(&task.id, &staged_items);
+        let summary = staged_recovery_summary(&task.id, &staged_items, &verified_blobs);
         return Err(Error::Config(format!(
             "project [attachments].store changed while uploading; working_record=unchanged; staged: {summary}"
         )));
@@ -743,7 +747,10 @@ fn attach_with_blob_support(
                 });
                 append_note(&mut task, &owner, &note)?;
             }
-            StagedBatchItem::Blob { name, obj } => {
+            StagedBatchItem::Blob { name, sha256 } => {
+                let obj = verified_blobs
+                    .get(sha256)
+                    .expect("verified blob present for staged digest");
                 attachments::refuse_reserved(&ctx.project, &task, name)?;
                 if ledger.get(name) == Some(&Ledger::Attached) {
                     return Err(Error::AttachmentExists(format!(

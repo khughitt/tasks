@@ -97,6 +97,42 @@ pub enum StagedInput {
     Blob(VerifiedCacheObject),
 }
 
+/// An unlocked staged blob ready to be installed/opened in canonical digest lock order.
+/// Dropping a `TempFile` variant automatically removes the private staging file unless consumed.
+pub enum StagedBlobPending {
+    TempFile {
+        staging_path: Option<PathBuf>,
+        sha256: String,
+    },
+    CacheRetry {
+        input_path: PathBuf,
+        sha256: String,
+    },
+}
+
+impl StagedBlobPending {
+    pub fn sha256(&self) -> &str {
+        match self {
+            Self::TempFile { sha256, .. } | Self::CacheRetry { sha256, .. } => sha256,
+        }
+    }
+}
+
+impl Drop for StagedBlobPending {
+    fn drop(&mut self) {
+        if let Self::TempFile { staging_path, .. } = self
+            && let Some(path) = staging_path.take()
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub enum UnlockedStagedInput {
+    Ordinary(Vec<u8>),
+    Blob(StagedBlobPending),
+}
+
 /// Canonical deterministic lock acquisition order for a multi-blob batch (sorted, deduplicated).
 pub fn batch_lock_order(digests: &[&str]) -> Vec<String> {
     digests
@@ -449,14 +485,16 @@ where
     )
 }
 
-pub fn stage_reader_in_batch_with<R, F>(
+/// Stage a reader into an unlocked `UnlockedStagedInput` without acquiring any per-digest lock.
+/// Callers staging a multi-blob batch call this for every item first, then pass the unique
+/// pending blobs to `install_pending_blob` in canonical ascending digest order (`BTreeMap`).
+pub fn stage_reader_unlocked<R, F>(
     cache_dir: &Path,
     mut reader: R,
     threshold: u64,
     cancel: &AtomicBool,
-    held_digests: &BTreeSet<String>,
     mut create_staging: F,
-) -> CacheResult<StagedInput>
+) -> CacheResult<UnlockedStagedInput>
 where
     R: Read,
     F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
@@ -522,7 +560,7 @@ where
     }
 
     match staging {
-        None => Ok(StagedInput::Ordinary(small_buf)),
+        None => Ok(UnlockedStagedInput::Ordinary(small_buf)),
         Some((file, path)) => {
             if let Err(e) = file.sync_all() {
                 drop(file);
@@ -531,9 +569,190 @@ where
             }
             drop(file);
             let sha256 = format!("{:x}", hasher.finalize());
-            let verified = install_staged_file_in_batch(cache_dir, &path, &sha256, held_digests)?;
-            Ok(StagedInput::Blob(verified))
+            Ok(UnlockedStagedInput::Blob(StagedBlobPending::TempFile {
+                staging_path: Some(path),
+                sha256,
+            }))
         }
+    }
+}
+
+/// Unconditionally stage a reader as a blob in the local cache, including 0-byte inputs.
+pub fn stage_reader_as_blob_with<R, F>(
+    cache_dir: &Path,
+    mut reader: R,
+    cancel: &AtomicBool,
+    mut create_staging: F,
+) -> CacheResult<VerifiedCacheObject>
+where
+    R: Read,
+    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
+{
+    let (mut file, path) = create_staging(cache_dir)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; CHUNK_BYTES];
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(CacheError::Cancelled);
+        }
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&path);
+                return Err(CacheError::IncompleteInput(e.to_string()));
+            }
+        };
+        let slice = &chunk[..n];
+        hasher.update(slice);
+        if let Err(e) = file.write_all(slice) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(map_write_io(e));
+        }
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(map_write_io(e));
+    }
+    drop(file);
+    let sha256 = format!("{:x}", hasher.finalize());
+    install_staged_file(cache_dir, &path, &sha256)
+}
+
+/// Stage a filesystem path without acquiring any per-digest lock.
+pub fn stage_path_unlocked<F>(
+    cache_dir: &Path,
+    input_path: &Path,
+    threshold: u64,
+    cancel: &AtomicBool,
+    create_staging: F,
+) -> CacheResult<UnlockedStagedInput>
+where
+    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
+{
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CacheError::Cancelled);
+    }
+    if let Some(sha256) = match_cache_retry_key(cache_dir, input_path) {
+        return Ok(UnlockedStagedInput::Blob(StagedBlobPending::CacheRetry {
+            input_path: input_path.to_path_buf(),
+            sha256,
+        }));
+    }
+    let file = File::open(input_path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            CacheError::NotFound(input_path.to_path_buf())
+        } else {
+            CacheError::Io(e)
+        }
+    })?;
+    let meta = file.metadata().map_err(CacheError::Io)?;
+    if !meta.file_type().is_file() {
+        return Err(CacheError::UnsafePath(format!(
+            "{} is not a regular file",
+            input_path.display()
+        )));
+    }
+    stage_reader_unlocked(cache_dir, file, threshold, cancel, create_staging)
+}
+
+/// Install or open a pending blob in canonical lock order. When a `TempFile` digest is already
+/// present and verified in cache, opens it under `LOCK_SH` directly without contending for `LOCK_EX`.
+pub fn install_pending_blob(
+    cache_dir: &Path,
+    mut pending: StagedBlobPending,
+) -> CacheResult<VerifiedCacheObject> {
+    match pending {
+        StagedBlobPending::CacheRetry {
+            ref input_path,
+            ref sha256,
+        } => {
+            let guard = acquire_shared_guard(cache_dir, sha256)?;
+            let expected_path = object_path(cache_dir, sha256);
+            let mut file = open_object_safe(cache_dir, sha256)?;
+            let handle_meta = file.metadata().map_err(CacheError::Io)?;
+            let input_meta = fs::symlink_metadata(input_path).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    CacheError::NotFound(input_path.to_path_buf())
+                } else {
+                    CacheError::Io(e)
+                }
+            })?;
+            if !input_meta.file_type().is_file()
+                || handle_meta.dev() != input_meta.dev()
+                || handle_meta.ino() != input_meta.ino()
+            {
+                return Err(CacheError::UnsafePath(format!(
+                    "cache retry path {} does not match canonical cache handle {}",
+                    input_path.display(),
+                    expected_path.display()
+                )));
+            }
+            let bytes = verify_open_handle(&mut file, sha256, &expected_path)?;
+            Ok(VerifiedCacheObject {
+                file,
+                sha256: sha256.clone(),
+                bytes,
+                path: expected_path,
+                _guard: guard,
+            })
+        }
+        StagedBlobPending::TempFile {
+            ref mut staging_path,
+            ref sha256,
+        } => {
+            let path = staging_path
+                .take()
+                .expect("StagedBlobPending::TempFile consumed once");
+            match open_verified_cached(cache_dir, sha256) {
+                Ok(verified) => {
+                    let _ = fs::remove_file(&path);
+                    Ok(verified)
+                }
+                Err(CacheError::NotFound(_)) => install_staged_file(cache_dir, &path, sha256),
+                Err(other) => {
+                    let _ = fs::remove_file(&path);
+                    Err(other)
+                }
+            }
+        }
+    }
+}
+
+pub fn stage_reader_in_batch_with<R, F>(
+    cache_dir: &Path,
+    reader: R,
+    threshold: u64,
+    cancel: &AtomicBool,
+    held_digests: &BTreeSet<String>,
+    create_staging: F,
+) -> CacheResult<StagedInput>
+where
+    R: Read,
+    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
+{
+    match stage_reader_unlocked(cache_dir, reader, threshold, cancel, create_staging)? {
+        UnlockedStagedInput::Ordinary(bytes) => Ok(StagedInput::Ordinary(bytes)),
+        UnlockedStagedInput::Blob(mut pending) => match pending {
+            StagedBlobPending::TempFile {
+                ref mut staging_path,
+                ref sha256,
+            } => {
+                let path = staging_path.take().expect("staging path present");
+                let verified =
+                    install_staged_file_in_batch(cache_dir, &path, sha256, held_digests)?;
+                Ok(StagedInput::Blob(verified))
+            }
+            StagedBlobPending::CacheRetry { .. } => {
+                unreachable!("stage_reader_unlocked never returns CacheRetry")
+            }
+        },
     }
 }
 

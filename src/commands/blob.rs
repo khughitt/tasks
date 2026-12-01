@@ -3,7 +3,7 @@
 use super::{Ctx, Writer, append_note, load, owner_name};
 use crate::attachments::blob::{
     self, BlobDeclaration,
-    cache::{self, CacheError, StagedInput},
+    cache::{self, CacheError},
     reachability,
     remote::{RcloneClient, RemoteError},
 };
@@ -283,18 +283,13 @@ pub fn migrate(mut ctx: Ctx, id: String, name: String, at: String) -> Result<Out
     let pinned_sha = sha256_hex(&pinned_bytes);
 
     let cancel = AtomicBool::new(false);
-    let mut staged = match cache::stage_reader_with(
+    let mut staged = cache::stage_reader_as_blob_with(
         &store_cfg.cache_dir,
         &pinned_bytes[..],
-        0,
         &cancel,
         cache::create_private_staging_file,
     )
-    .map_err(Error::from)?
-    {
-        StagedInput::Blob(obj) => obj,
-        StagedInput::Ordinary(_) => unreachable!("threshold=0 always stages as blob"),
-    };
+    .map_err(Error::from)?;
     RcloneClient::default()
         .ensure_remote_verified(&store_id, &store_cfg, &mut staged, &cancel)
         .map_err(Error::from)?;
