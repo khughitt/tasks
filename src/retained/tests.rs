@@ -1741,3 +1741,50 @@ fn notes_mention_suffixes_handles_spaced_spaceless_malformed_and_unicode_escapes
         &suffixes
     ));
 }
+
+#[test]
+fn notes_mention_suffixes_excludes_only_unambiguous_top_level_digests() {
+    use super::incoming::notes_mention_suffixes;
+    use std::collections::BTreeSet;
+
+    let suffixes = BTreeSet::from(["1abe9f".to_string(), "1e0000".to_string()]);
+    let digest = format!("1AbE9F{}", "0".repeat(58));
+    let escaped_tail = &digest[1..];
+    for (text, expected) in [
+        (format!(r#"retained: {{"sha256":"{digest}"}}"#), false),
+        (
+            format!(r#"retained:{{"sha\u0032\u0035\u0036":"\u0031{escaped_tail}"}}"#),
+            false,
+        ),
+        (
+            format!(r#"retained: {{"sha256":"{digest}","next_owner":"task:sci-\u0031abe9f"}}"#),
+            true,
+        ),
+        (
+            format!(r#"retained: {{"sha256":"{digest}","purpose":"{digest}"}}"#),
+            true,
+        ),
+        (
+            format!(r#"retained: {{"sha256":"{digest}","other":{{"sha256":"{digest}"}}}}"#),
+            true,
+        ),
+        (
+            format!(r#"retained: {{"sha256":"{digest}","purpose":1e0000}}"#),
+            true,
+        ),
+        (r#"retained: {"sha256":"1abe9f"}"#.into(), true),
+        (format!(r#"retained: {{"sha256":"{digest}""#), true),
+        (
+            format!(r#"retained: {{"sha256":"{digest}","sha\u0032\u0035\u0036":null}}"#),
+            true,
+        ),
+    ] {
+        let mut holder = task();
+        crate::commands::append_note(&mut holder, "t", &text).unwrap();
+        assert_eq!(
+            notes_mention_suffixes(&holder.notes, &suffixes),
+            expected,
+            "{text}"
+        );
+    }
+}

@@ -3056,17 +3056,22 @@ mod tests {
             );
         }
 
-        // 5. Unrelated task + README.md commit in BEFORE_STATE_RETURN and DURING_INCOMING_RECHECK converges cleanly.
+        // 5. A digest-only change on a non-candidate holder converges in both windows.
+        let digest = format!("{:0<64}", id.hex);
         for window in ["before_return", "during_recheck"] {
             reset_all();
             let home_c = home.clone();
             let dir_c = dir.clone();
             let unrel_c = unrelated_task.clone();
+            let note = format!(
+                "- 2026-11-18T00:00:05Z (fixture): retained: {}\n",
+                serde_json::json!({"sha256": digest})
+            );
             let action: Box<dyn FnOnce()> = Box::new(move || {
                 std::fs::write(dir_c.join("README.md"), format!("unrelated {window}\n")).unwrap();
                 let p = dir_c.join(format!("tasks/{unrel_c}.md"));
                 let mut raw = std::fs::read_to_string(&p).unwrap();
-                raw.push_str("- 2026-11-18T00:00:05Z (fixture): harmless unrelated note\n");
+                raw.push_str(&note);
                 std::fs::write(&p, raw).unwrap();
                 git(&home_c, &dir_c, &["add", "."]);
                 git(&home_c, &dir_c, &["commit", "-qm", "unrelated commit"]);
@@ -3083,6 +3088,7 @@ mod tests {
                 panic!("expected state output");
             };
             assert!(out.complete, "unrelated {window}: {out:?}");
+            assert_eq!(out.basis.commit, sci_base, "unrelated {window}: {out:?}");
             assert_eq!(
                 out.incoming.complete,
                 Some(true),

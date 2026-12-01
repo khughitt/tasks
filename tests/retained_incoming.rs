@@ -70,6 +70,122 @@ fn seed_raw_note(records_dir: &Path, task_id: &str, note_text: &str) {
 }
 
 #[test]
+fn incoming_digest_only_matches_do_not_hold_closure() {
+    let env = TestEnv::new();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap();
+    let sci = init_git_project(&env, &root, "sci", "sci");
+    let sun = init_git_project(&env, &root, "sun", "sun");
+    let focal = env.json(&sci, &["add", "Focal"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let holder = env.json(&sun, &["add", "Foreign holder"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let suffix = focal.rsplit_once('-').unwrap().1;
+    let unrelated_suffix = if suffix == "000000" {
+        "111111"
+    } else {
+        "000000"
+    };
+    let unrelated_owner = format!("task:sun-{unrelated_suffix}");
+    let digest = format!("{suffix:0<64}");
+    let registry_state = || env.json(&sci, &["retained", "state", &focal, "--all-projects"]);
+    let next_ordinal = |id: &str| {
+        env.json(&sun, &["show", id])["task"]["notes"]
+            .as_array()
+            .unwrap()
+            .len()
+            + 1
+    };
+
+    let digest_ordinal = next_ordinal(&holder);
+    let mut malformed = json!({
+        "version": 1,
+        "host": "host-a",
+        "kind": "evidence",
+        "path": ".worktrees/artifact",
+        "state": "kept",
+        "verification": "verified",
+        "purpose": "Artifact fixture",
+        "next_owner": unrelated_owner,
+        "cleanup_trigger": "After review",
+        "sha256": digest,
+    });
+    seed_raw_note(&sun, &holder, &format!("retained: {malformed}"));
+
+    let state = registry_state();
+    assert_eq!(state["complete"], true, "{state}");
+    assert_eq!(state["items"], json!([]), "{state}");
+    assert_eq!(state["operations"], json!([]), "{state}");
+    assert_eq!(
+        state["incoming"],
+        json!({"scope": "all_projects", "complete": true, "items": [], "diagnostics": []}),
+        "{state}"
+    );
+    let holder_state = env.json(&sun, &["retained", "state", &holder]);
+    assert_eq!(holder_state["complete"], false, "{holder_state}");
+    assert!(
+        holder_state["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| {
+                d["code"] == "malformed_record" && d["source"]["ordinal"] == digest_ordinal
+            }),
+        "{holder_state}"
+    );
+
+    seed_raw_note(&sun, &holder, &format!("retained:{malformed}"));
+    let owner_ordinal = next_ordinal(&holder);
+    let focal_owner = format!("task:{focal}");
+    malformed["next_owner"] = json!(focal_owner);
+    seed_raw_note(&sun, &holder, &format!("retained: {malformed}"));
+
+    let state = registry_state();
+    assert_eq!(state["incoming"]["complete"], false, "{state}");
+    assert_eq!(state["incoming"]["items"], json!([]), "{state}");
+    let diagnostics = state["incoming"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{state}");
+    assert_eq!(diagnostics[0]["holder"], holder, "{state}");
+    assert_eq!(diagnostics[0]["code"], "malformed_record", "{state}");
+    assert_eq!(
+        diagnostics[0]["source"]["ordinal"], owner_ordinal,
+        "{state}"
+    );
+
+    let prior_holder = env.json(&sun, &["add", "Prior custody holder"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = ".worktrees/prior-custody";
+    let prior = kept_worktree("host-a", path, &focal_owner);
+    env.json(
+        &sun,
+        &["note", &prior_holder, &format!("retained: {prior}")],
+    );
+    let mut successor = kept_worktree("host-a", path, &unrelated_owner);
+    successor["sha256"] = json!(digest);
+    seed_raw_note(&sun, &prior_holder, &format!("retained: {successor}"));
+
+    let state = registry_state();
+    assert_eq!(state["incoming"]["complete"], false, "{state}");
+    assert_eq!(state["incoming"]["items"], json!([]), "{state}");
+    let diagnostics = state["incoming"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{state}");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d["holder"] == prior_holder
+                && d["code"] == "holder_item_blocked"
+                && d["identity"]["path"] == path
+        }),
+        "{state}"
+    );
+}
+
+#[test]
 fn same_project_and_all_projects_custody_with_retired_projects_and_host_filter() {
     let env = TestEnv::new();
     let ws = tempfile::tempdir().unwrap();
@@ -1190,6 +1306,26 @@ fn staged_only_index_handoff_and_working_tree_dirty_holder_fail_closed() {
 
     let holder_path = sci.join(format!("tasks/{holder}.md"));
     let orig_holder_raw = std::fs::read_to_string(&holder_path).unwrap();
+
+    let suffix = focal.rsplit_once('-').unwrap().1;
+    let digest_only_raw = format!(
+        "{orig_holder_raw}- 2026-11-18T00:00:01Z (fixture): retained: {}\n",
+        json!({"sha256": format!("{suffix:0<64}")})
+    );
+    for staged_only in [true, false] {
+        std::fs::write(&holder_path, &digest_only_raw).unwrap();
+        if staged_only {
+            git(&sci, &["add", &format!("tasks/{holder}.md")]);
+            std::fs::write(&holder_path, &orig_holder_raw).unwrap();
+        }
+        let state = env.json(&sci, &["retained", "state", &focal]);
+        assert_eq!(
+            state["incoming"]["complete"], true,
+            "{staged_only}: {state}"
+        );
+        assert_eq!(state["incoming"]["diagnostics"], json!([]), "{state}");
+        git(&sci, &["reset", "--hard", &clean_commit]);
+    }
 
     // 1. Staged-only `:0:` index handoff when BOTH `B_P` and working tree on disk lack the pointer!
     let mut staged_raw = orig_holder_raw.clone();

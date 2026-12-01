@@ -1,11 +1,13 @@
 //! Snapshot-bound Git and non-Git candidate discovery for incoming retained custody.
 
+use super::super::model::{decode_record, strict};
 use super::IncomingDiagnostic;
 use crate::error::{Error, Result};
 use crate::model::{Note, TaskId};
 use crate::registry::Registry;
 use crate::repo::Project;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -657,20 +659,54 @@ fn scan_non_git_project(
     }
 }
 
+fn text_mentions_suffix(text: &str, suffixes: &BTreeSet<String>) -> bool {
+    let lower = text.to_ascii_lowercase();
+    suffixes.iter().any(|hex| lower.contains(hex.as_str()))
+}
+
 fn value_mentions_suffix(value: &Value, suffixes: &BTreeSet<String>) -> bool {
     match value {
-        Value::String(s) => {
-            let lower = s.to_ascii_lowercase();
-            suffixes.iter().any(|hex| lower.contains(hex.as_str()))
-        }
+        Value::String(s) => text_mentions_suffix(s, suffixes),
         Value::Array(items) => items.iter().any(|v| value_mentions_suffix(v, suffixes)),
-        Value::Object(map) => map.iter().any(|(k, v)| {
-            let k_lower = k.to_ascii_lowercase();
-            suffixes.iter().any(|hex| k_lower.contains(hex.as_str()))
-                || value_mentions_suffix(v, suffixes)
-        }),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| text_mentions_suffix(k, suffixes) || value_mentions_suffix(v, suffixes)),
         _ => false,
     }
+}
+
+#[derive(Deserialize)]
+struct DigestField<'a> {
+    #[serde(borrow)]
+    sha256: &'a RawValue,
+}
+
+fn malformed_note_mentions_suffix(raw: &str, suffixes: &BTreeSet<String>) -> bool {
+    let Ok(mut parsed) = strict(raw.as_bytes()) else {
+        return text_mentions_suffix(raw, suffixes)
+            || serde_json::from_str::<Value>(raw)
+                .is_ok_and(|parsed| value_mentions_suffix(&parsed, suffixes));
+    };
+
+    if let Some(fields) = parsed.as_object_mut()
+        && fields
+            .get("sha256")
+            .and_then(Value::as_str)
+            .is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        && let Ok(DigestField { sha256 }) = serde_json::from_str(raw)
+    {
+        // The borrowed token marks just this field's value, even if its text repeats elsewhere.
+        let token = sha256.get();
+        let start = token.as_ptr().addr() - raw.as_ptr().addr();
+        fields.remove("sha256");
+        return text_mentions_suffix(&raw[..start], suffixes)
+            || text_mentions_suffix(&raw[start + token.len()..], suffixes)
+            || value_mentions_suffix(&parsed, suffixes);
+    }
+
+    text_mentions_suffix(raw, suffixes) || value_mentions_suffix(&parsed, suffixes)
 }
 
 pub(crate) fn notes_mention_suffixes(notes: &[Note], suffixes: &BTreeSet<String>) -> bool {
@@ -682,7 +718,7 @@ pub(crate) fn notes_mention_suffixes(notes: &[Note], suffixes: &BTreeSet<String>
             continue;
         };
         if let Some(raw) = after_prefix.strip_prefix(' ')
-            && let Ok(record) = super::super::model::decode_record(raw)
+            && let Ok(record) = decode_record(raw)
         {
             if record
                 .next_owner
@@ -694,14 +730,7 @@ pub(crate) fn notes_mention_suffixes(notes: &[Note], suffixes: &BTreeSet<String>
             }
             continue;
         }
-        let lower = note.text.to_ascii_lowercase();
-        if suffixes.iter().any(|hex| lower.contains(hex.as_str())) {
-            return true;
-        }
-        let trimmed = after_prefix.trim();
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
-            && value_mentions_suffix(&parsed, suffixes)
-        {
+        if malformed_note_mentions_suffix(after_prefix.trim(), suffixes) {
             return true;
         }
     }
