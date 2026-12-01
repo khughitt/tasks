@@ -44,13 +44,11 @@ fn frontier_pretty(
         let rows: Vec<_> = items
             .iter()
             .map(|item| {
-                let mut row = Row::new(vec![format!(
-                    "{}  {} · {}",
-                    item.owner
-                        .map_or("        ".into(), |owner| format!("{:8}", owner.label())),
-                    id(&item.subject),
-                    item.text
-                )]);
+                let owner = item.owner.map_or("", |owner| owner.label());
+                let mut row = Row::new(vec![
+                    format!("{owner:8}  {}", id(&item.subject)),
+                    format!("· {}", item.text),
+                ]);
                 let support: Vec<_> = item
                     .evidence
                     .iter()
@@ -123,7 +121,7 @@ fn frontier_pretty(
             })
             .collect();
         rendered.push_str(&crate::table::render(
-            &[Column::wrap("", 1, None)],
+            &[Column::fixed("id"), Column::wrap("action", 1, None)],
             &rows,
             &layout,
             None,
