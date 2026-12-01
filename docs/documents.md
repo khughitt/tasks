@@ -75,6 +75,38 @@ CommonMark code spans/blocks are literal; notes are not audited. Remove body
 citations together with entries. `list --ref`, `search --ref` and `--plan`
 filters compare the stored reference exactly without fetching or alias expansion.
 
+## Execution report placement
+
+For a small final report authorized for the task's records, declare an
+attachment output and attach the report under that name on the same task.
+
+```sh
+tasks edit <id> --ref 'report (output, kind=report): files:execution-report.md'
+tasks attach <id> <report-path> --name execution-report.md
+```
+
+An ordinary attachment output passes fresh completion when the task's live
+attachment ledger names the file and it exists in safe attachment storage.
+Verify publication and exact bytes separately when relying on a particular
+version. Give revised evidence a new attachment name and update the reference.
+Follow the [attachment limits and storage rules](attachments.md).
+
+For an evolving report authorized for the project's records or private overlay,
+use a records-relative output such as
+`report (output, kind=report): docs/notes/execution-report.md`. Fresh completion
+checks presence at the resolved path. Pin the repository, commit, path and hash
+separately for a review that relies on a particular version.
+
+For a report that stays on its host, follow the
+[tasks skill's placement guidance](../skills/tasks/SKILL.md#artifact-placement-and-retention)
+and the [retained lifecycle](retention.md). Cite the owning task and the member
+path in its workspace manifest. Inspect the custody history from another host
+with `tasks retained state <owner-id> --host <owning-host>`. To rely on the raw
+report, retrieve the pinned manifest and compare the file's SHA-256 with the
+manifest entry on the named host. Declare any authorized portable summary as its
+own output. Fresh completion checks the summary using its declared target's
+rules. Verification of the host-only report remains a separate custody step.
+
 ## Read and completion gates
 
 `tasks doc <id> <handle>` or `--spec` or `--plan` accepts exactly one target.

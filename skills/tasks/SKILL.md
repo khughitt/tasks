@@ -734,6 +734,31 @@ Put long reports, transcripts, inventories and repeated tables in artifacts:
 - Large, mutable or layout-refused raw evidence: use persistent task storage with
   its location, hash and ownership discoverable from the task.
 
+For a small final execution report authorized for the task's records, use the
+same task and name in both commands:
+
+    tasks edit <id> --ref 'report (output, kind=report): files:execution-report.md'
+    tasks attach <id> <report-path> --name execution-report.md
+
+For an authorized evolving report, declare a records-relative output such as
+`report (output, kind=report): docs/notes/execution-report.md`.
+
+For a host-only report covered by a parent workspace manifest, cite the owning
+parent and the manifest member path in the child task. For example, record that
+the parent owns `runs/execution-report.md` in its retained workspace on the
+recorded host. Follow the parent's custody history with
+`tasks retained state <parent-id> --host <owning-host>`, including from another
+host. Before relying on the raw report, retrieve and verify the pinned manifest,
+then hash the member on the named host and compare its SHA-256 with the manifest
+entry. Custody history records
+dated observations. Check with the owner when the recorded copy is uncertain.
+
+Declare an authorized portable summary with its own output handle. Fresh
+completion checks the local document's presence or the ordinary attachment's
+live ledger entry and safe file presence, according to the declared target.
+Verify exact report versions and host-only bytes through their own evidence.
+See [Execution report placement](../../docs/documents.md#execution-report-placement).
+
 Design-document permission does not authorize operational data in a code
 repository. Work/external projects need an authorized private records destination
 or persistent storage and a permitted pointer; resolve missing publication
@@ -1391,6 +1416,9 @@ Quote the reference inside the entry when it contains whitespace, a double quote
 or a backslash; inside those double quotes only `\"` and `\\` are escapes.
 Cross-project `@` references are not supported. Local `context` and `input` targets
 must exist when added or changed.
+
+For execution reports, follow [Artifact placement and retention](#artifact-placement-and-retention)
+when choosing a target.
 
 A named reference navigates to current content; it does not pin historical bytes.
 For a review or checkpoint, separately pin the records repository, commit, path
