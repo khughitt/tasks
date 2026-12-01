@@ -411,6 +411,7 @@ fn frontier_shared_plan_and_host_waits() {
     let hq = env.init("hq");
     let obs = env.init("obs");
     let relay = env.init("relay");
+    configure_color(&relay);
     let root = "hq-a4ed45";
     let plan = "obs-111111";
     let host_wait = "relay-f11acb";
@@ -484,7 +485,11 @@ fn frontier_shared_plan_and_host_waits() {
     let park = store["parks"][host_wait].as_table_mut().unwrap();
     park.insert("host".into(), "Titan".into());
     park.insert("reason".into(), "quiet".into());
-    park.insert("next_step".into(), "Provide idle Titan window".into());
+    let next_step = concat!(
+        "Provide idle Titan window so the controller can rerun the measurement. ",
+        "Keep the host free until the final selection map completes.",
+    );
+    park.insert("next_step".into(), next_step.into());
     std::fs::write(&store_path, toml::to_string(&store).unwrap()).unwrap();
 
     let args = ["tree", root, "--deps", "--frontier"];
@@ -508,7 +513,7 @@ fn frontier_shared_plan_and_host_waits() {
 
     let quiet = frontier_row(&report, "actions", host_wait, "host_condition");
     assert_eq!(quiet["owner"], "user");
-    assert_eq!(quiet["text"], "Provide idle Titan window");
+    assert_eq!(quiet["text"], next_step);
     assert_eq!(quiet["evidence"][0]["host"], "Titan");
     assert_eq!(quiet["evidence"][0]["at"], "2026-01-02T00:00:00Z");
     assert_eq!(quiet["affected"], host_affected);
@@ -531,6 +536,31 @@ fn frontier_shared_plan_and_host_waits() {
     ] {
         assert!(pretty.contains(text), "{pretty}");
     }
+
+    let wrapped = env
+        .cmd(&hq)
+        .env("COLUMNS", "68")
+        .args(args)
+        .args(["--pretty", "--color", "always"])
+        .assert()
+        .success();
+    let wrapped = String::from_utf8_lossy(&wrapped.get_output().stdout);
+    assert!(
+        wrapped.contains("\x1b[") && wrapped.contains(host_wait),
+        "{wrapped}"
+    );
+    assert!(
+        !wrapped.contains(next_step),
+        "expected a wrapped action: {wrapped}"
+    );
+    let words = wrapped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, after_action) = words
+        .split_once(next_step)
+        .expect("wrapped text is complete");
+    let (park_details, _) = after_action
+        .split_once("Draft replacement Stage B plan")
+        .unwrap();
+    assert!(park_details.contains("quiet park on Titan"), "{wrapped}");
 
     let elsewhere = tempfile::tempdir().unwrap();
     let other = || {
