@@ -236,12 +236,21 @@ pub fn audit(task: &Task) -> Vec<Problem> {
     for (index, first) in task.refs.iter().enumerate() {
         for second in &task.refs[index + 1..] {
             if first.reference == second.reference {
+                let mut detail = format!(
+                    "{} and {} both reference {}",
+                    first.handle, second.handle, first.reference
+                );
+                if matches!(
+                    (first.relation, second.relation),
+                    (Relation::Input, Relation::Output) | (Relation::Output, Relation::Input)
+                ) {
+                    detail.push_str(
+                        ". Use one (output, required) reference if the existing version must be read before revising it",
+                    );
+                }
                 problems.push(Problem {
                     kind: DUPLICATE,
-                    detail: format!(
-                        "{} and {} both reference {}",
-                        first.handle, second.handle, first.reference
-                    ),
+                    detail,
                 });
             }
         }

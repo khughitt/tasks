@@ -55,6 +55,19 @@ quoting with only `\"` and `\\` escapes. Changed inputs/context must exist local
 or be attached; outputs may be pending. External shape is validated without
 fetching for ordinary ref-entry validation.
 
+For a document the task reads and revises in place, use one required output:
+
+```text
+guide (output, required, kind=runbook): docs/runbooks/recovery.md — read the current procedure and revise the recovery steps
+```
+
+Read the existing version in the inventory's required reading order, then update
+that same target. A required output can be pending if it is genuinely new. Use
+`output` alone for a new document unless its current version should be read
+whenever present. If a document you expect to revise shows as pending, check the
+reference spelling and location before starting. Fresh completion checks that
+the output exists. Reading and revising the existing version are task obligations.
+
 `edit --ref` replaces a handle in place or appends it. `--rm-ref` removes named
 handles; `--no-refs` conflicts with both. Body citations use `[ref:<handle>]`;
 unknown/malformed citations fail saves and open-task checks. Citations inside

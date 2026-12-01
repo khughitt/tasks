@@ -1374,6 +1374,17 @@ the body when explaining which question the report must answer:
     --ref 'brief (input, required, kind=brief): docs/notes/topic-brief.md — question and constraints'
     --ref 'report (output, kind=report): docs/notes/topic-report.md — findings and recommendation'
 
+Use one required output handle for a document the task reads and revises in place:
+
+    --ref 'guide (output, required, kind=runbook): docs/runbooks/recovery.md — read the current procedure and revise the recovery steps'
+
+On pickup, read the existing version in the required inventory order, then
+revise that same target. A required output can legitimately be pending when new.
+Use `output` alone for a new document unless its current version should be read
+whenever present. If a known document unexpectedly shows as pending, check the
+reference spelling and location before starting. The completion gate checks
+presence. Reading and revising the current version are task obligations.
+
 References accept normalized records-relative file or directory paths (no trailing
 slash), `files:<name>` for an attachment, or an external `<scheme>:<rest>`.
 Quote the reference inside the entry when it contains whitespace, a double quote

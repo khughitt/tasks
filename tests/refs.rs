@@ -592,6 +592,42 @@ fn writes_refuse_broken_entries_and_citations() {
 }
 
 #[test]
+fn duplicate_targets_suggest_a_required_output_only_for_input_output_pairs() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/shared guide.md", "current guide");
+    for (first, second, hint) in [
+        ("input", "output", true),
+        ("output", "input", true),
+        ("context", "output", false),
+    ] {
+        let out = env
+            .cmd(&dir)
+            .args([
+                "add",
+                "Revise guide",
+                "--ref",
+                &format!(r#"first ({first}): "docs/shared guide.md""#),
+                "--ref",
+                &format!(r#"second ({second}): "docs/shared guide.md""#),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "ref_duplicate", "{error}");
+        let detail = error["error"]["detail"].as_str().unwrap();
+        let generic = "first and second both reference docs/shared guide.md";
+        if hint {
+            assert!(detail.starts_with(generic), "{detail}");
+            assert!(detail.contains("(output, required)"), "{detail}");
+        } else {
+            assert_eq!(detail, generic);
+        }
+    }
+}
+
+#[test]
 fn an_attachment_input_needs_its_bytes_not_just_its_ledger_entry() {
     let mut env = TestEnv::new();
     let dir = env.init("rf");
