@@ -3461,15 +3461,9 @@ fn blob_round_trip_multi_gib_streaming() {
     let want_sha = format!("{:x}", hasher.finalize());
 
     // Step 1: Initial attach stages into cache1, then fails quota check with 0 rcat transfers.
-    let mut c1 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
-    c1.current_dir(&dir)
-        .env("HOME", env1.home.path())
-        .env("XDG_CONFIG_HOME", env1.home.path().join(".config"))
-        .env("XDG_STATE_HOME", env1.home.path().join(".local/state"))
-        .env("TASKS_RCLONE_BIN", &wrapper)
-        .args(["attach", &id, src_path.to_str().unwrap()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let mut c1 = env1.raw(&dir);
+    c1.env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["attach", &id, src_path.to_str().unwrap()]);
     let (code1, rss1_kib, _out1, err1) = wait4_with_maxrss(c1.spawn().unwrap());
     assert_ne!(code1, 0, "initial attach must fail on free=0 quota");
     let err1_str = String::from_utf8_lossy(&err1);
@@ -3514,21 +3508,14 @@ fn blob_round_trip_multi_gib_streaming() {
     };
     assert!(stg_wd >= 0);
 
-    let mut c2 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
-    c2.current_dir(&dir)
-        .env("HOME", env1.home.path())
-        .env("XDG_CONFIG_HOME", env1.home.path().join(".config"))
-        .env("XDG_STATE_HOME", env1.home.path().join(".local/state"))
-        .env("TASKS_RCLONE_BIN", &wrapper)
-        .args([
-            "attach",
-            &id,
-            cached_path.to_str().unwrap(),
-            "--name",
-            "multi.bin",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let mut c2 = env1.raw(&dir);
+    c2.env("TASKS_RCLONE_BIN", &wrapper).args([
+        "attach",
+        &id,
+        cached_path.to_str().unwrap(),
+        "--name",
+        "multi.bin",
+    ]);
     let (code2, rss2_kib, out2, err2) = wait4_with_maxrss(c2.spawn().unwrap());
     let (tmp_events, tmp_overflow) = drain_inotify(tmp_fd);
     let (stg_events, stg_overflow) = drain_inotify(stg_fd);
@@ -3587,21 +3574,14 @@ fn blob_round_trip_multi_gib_streaming() {
         .as_bytes(),
     );
     let exported_path = env2.home.path().join("recovered.bin");
-    let mut c3 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
-    c3.current_dir(&dir)
-        .env("HOME", env2.home.path())
-        .env("XDG_CONFIG_HOME", env2.home.path().join(".config"))
-        .env("XDG_STATE_HOME", env2.home.path().join(".local/state"))
-        .env("TASKS_RCLONE_BIN", &wrapper)
-        .args([
-            "export",
-            &id,
-            "multi.bin",
-            "--output",
-            exported_path.to_str().unwrap(),
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let mut c3 = env2.raw(&dir);
+    c3.env("TASKS_RCLONE_BIN", &wrapper).args([
+        "export",
+        &id,
+        "multi.bin",
+        "--output",
+        exported_path.to_str().unwrap(),
+    ]);
     let (code3, rss3_kib, _out3, err3) = wait4_with_maxrss(c3.spawn().unwrap());
     assert_eq!(
         code3,
@@ -3765,27 +3745,15 @@ fn blob_revise_concurrent_opposite_order_batches_no_deadlock() {
     let rclone_bin =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
 
-    let mut c1 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
-    c1.current_dir(&dir)
-        .env("HOME", env.home.path())
-        .env("XDG_CONFIG_HOME", env.home.path().join(".config"))
-        .env("XDG_STATE_HOME", env.home.path().join(".local/state"))
-        .env("TASKS_RCLONE_BIN", &rclone_bin)
+    let mut c1 = env.raw(&dir);
+    c1.env("TASKS_RCLONE_BIN", &rclone_bin)
         .env("FAKE_RCLONE_DIR", &fake_dir)
-        .args(["attach", &id1, fa.to_str().unwrap(), fb.to_str().unwrap()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .args(["attach", &id1, fa.to_str().unwrap(), fb.to_str().unwrap()]);
 
-    let mut c2 = std::process::Command::new(env!("CARGO_BIN_EXE_tasks"));
-    c2.current_dir(&dir)
-        .env("HOME", env.home.path())
-        .env("XDG_CONFIG_HOME", env.home.path().join(".config"))
-        .env("XDG_STATE_HOME", env.home.path().join(".local/state"))
-        .env("TASKS_RCLONE_BIN", &rclone_bin)
+    let mut c2 = env.raw(&dir);
+    c2.env("TASKS_RCLONE_BIN", &rclone_bin)
         .env("FAKE_RCLONE_DIR", &fake_dir)
-        .args(["attach", &id2, fb.to_str().unwrap(), fa.to_str().unwrap()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .args(["attach", &id2, fb.to_str().unwrap(), fa.to_str().unwrap()]);
 
     let mut child1 = c1.spawn().unwrap();
     let mut child2 = c2.spawn().unwrap();
@@ -3887,7 +3855,11 @@ fn blob_revise_rejects_rclone_crypt_remote_env_override() {
         .as_bytes(),
     );
 
-    let src = write(&dir.join("scratch/override.bin"), &[0x88u8; 64]);
+    let payload = [0x88u8; 64];
+    let want_sha = format!("{:x}", sha2::Sha256::digest(payload));
+    let src = write(&dir.join("scratch/override.bin"), &payload);
+
+    // Case 1: overridden backend-b is empty -> must refuse and write zero files to either backend.
     let out = env
         .cmd(&dir)
         .env("TASKS_RCLONE_BIN", &wrapper)
@@ -3907,6 +3879,62 @@ fn blob_revise_rejects_rclone_crypt_remote_env_override() {
         std::fs::read_dir(&backend_b).unwrap().count(),
         0,
         "zero files must be written to overridden backend-b"
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_a).unwrap().count(),
+        0,
+        "zero files must be written to backend-a"
+    );
+
+    // Case 2: pre-seed a valid encrypted object for `payload` on overridden backend-b ->
+    // attach must still validate binding BEFORE listing/reusing candidates and refuse!
+    let mut seed = std::process::Command::new(&real_rclone)
+        .env_clear()
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args([
+            "--config",
+            conf.to_str().unwrap(),
+            "rcat",
+            &format!("tasks-crypt:{want_sha}.seeded-on-b"),
+            "--size",
+            "64",
+            "--retries",
+            "1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        seed.stdin.take().unwrap().write_all(&payload).unwrap();
+    }
+    let seed_out = seed.wait_with_output().unwrap();
+    assert!(
+        seed_out.status.success(),
+        "failed seeding backend-b: {}",
+        String::from_utf8_lossy(&seed_out.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&backend_b).unwrap().count(), 1);
+
+    let out2 = env
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args(["attach", &id, src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out2.status.success(),
+        "attach must refuse before reusing a valid object on overridden backend-b; stdout={}",
+        String::from_utf8_lossy(&out2.stdout)
     );
     assert_eq!(
         std::fs::read_dir(&backend_a).unwrap().count(),

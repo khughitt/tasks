@@ -564,6 +564,9 @@ impl RcloneClient {
         if cancel.load(Ordering::Relaxed) {
             return Err(RemoteError::Cancelled);
         }
+        // Validate crypt/quota binding and reject env/connection-string overrides BEFORE listing
+        // or reusing any candidate so an overridden backend can never satisfy verification.
+        self.verify_quota_binding(store)?;
         let listing = self.list_candidates(&store.remote, &obj.sha256)?;
         for candidate in &listing.unique_candidates {
             if cancel.load(Ordering::Relaxed) {
@@ -588,11 +591,10 @@ impl RcloneClient {
             }
         }
 
-        // No existing verified candidate: enforce reserve config, binding, and fresh quota.
+        // No existing verified candidate: enforce reserve config and fresh quota.
         let reserve_bytes = store
             .require_upload_reserve(store_id)
             .map_err(|e| RemoteError::BindingMismatch(e.to_string()))?;
-        self.verify_quota_binding(store)?;
         let free_bytes = match self.query_free_bytes(&store.quota_remote) {
             Ok(free) => Some(free),
             Err(RemoteError::Auth(e)) => return Err(RemoteError::Auth(e)),
