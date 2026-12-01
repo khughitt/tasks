@@ -412,10 +412,11 @@ resolution_ordinal`):
   item replay so lifecycle write admission (`retained transfer`, `checkpoint`,
   `reconcile`) is unchanged, while `incoming` custody discovery diagnoses any
   unresolved spaceless `retained:` note matching `<id>` under the suffix search or
-  falling within a matching identity's blast radius (`code: "malformed_record"`, `detail: "missing space
-  after 'retained:'"`, quarantining earlier provisional `IncomingItem`s in that blast
-  radius). Append a valid `version: 1` `retained: <json>` successor note if needed
-  (for example `state: "released"` or a re-homed `next_owner`) followed by a
+  falling within a matching identity's blast radius (`code: "malformed_record"`,
+  `detail: "missing space after 'retained:'"`, quarantining earlier provisional
+  `IncomingItem`s in that blast radius). Append a valid `version: 1`
+  `retained: <json>` successor note if needed (for example `state: "released"` or
+  a re-homed `next_owner`) followed by a
   standalone `retention resolution: <json>` note via `tasks note` binding `bad.basis`
   and `bad.ordinal` (`CheckpointRequest.resolutions` targets spaced `retained: ` notes
   only); once verified, `incoming` clears the spaceless diagnostic and replays the

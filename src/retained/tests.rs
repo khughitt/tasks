@@ -1753,11 +1753,13 @@ fn notes_mention_suffixes_excludes_only_unambiguous_top_level_digests() {
     for (text, expected) in [
         (format!(r#"retained: {{"sha256":"{digest}"}}"#), false),
         (
-            format!(r#"retained:{{"sha\u0032\u0035\u0036":"\u0031{escaped_tail}"}}"#),
+            format!(
+                r#"retained:{{"old":[{{"sha256":"other"}}],"flag":false,"sha\u0032\u0035\u0036":"\u0031{escaped_tail}"}}"#
+            ),
             false,
         ),
         (
-            format!(r#"retained: {{"sha256":"{digest}","next_owner":"task:sci-\u0031abe9f"}}"#),
+            format!(r#"retained: {{"sha256":"{digest}","next_owner":"task:sci-1ab\u00659f"}}"#),
             true,
         ),
         (
@@ -1787,4 +1789,33 @@ fn notes_mention_suffixes_excludes_only_unambiguous_top_level_digests() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn notes_mention_suffixes_preserves_digest_evidence_in_non_json_whitespace() {
+    use super::incoming::notes_mention_suffixes;
+    use std::collections::BTreeSet;
+
+    let digest = format!("1abe9f{}", "0".repeat(58));
+    let note = format!("retained: \u{00a0}{{\"sha256\":\"{digest}\"}}");
+    let mut holder = task();
+    crate::commands::append_note(&mut holder, "t", &note).unwrap();
+    assert!(notes_mention_suffixes(
+        &holder.notes,
+        &BTreeSet::from(["1abe9f".into()])
+    ));
+}
+
+#[test]
+fn notes_mention_suffixes_preserves_escaped_owners_in_duplicate_key_objects() {
+    use super::incoming::notes_mention_suffixes;
+    use std::collections::BTreeSet;
+
+    let note = r#"retained: {"$serde_json::private::RawValue":null,"host":"a","host":"b","next_owner":"task:sci-1ab\u00659f"}"#;
+    let mut holder = task();
+    crate::commands::append_note(&mut holder, "t", note).unwrap();
+    assert!(notes_mention_suffixes(
+        &holder.notes,
+        &BTreeSet::from(["1abe9f".into()])
+    ));
 }

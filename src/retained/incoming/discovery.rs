@@ -6,10 +6,11 @@ use crate::error::{Error, Result};
 use crate::model::{Note, TaskId};
 use crate::registry::Registry;
 use crate::repo::Project;
-use serde::Deserialize;
-use serde_json::{Value, value::RawValue};
+use serde::de::IgnoredAny;
+use serde_json::{Deserializer, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
@@ -675,16 +676,32 @@ fn value_mentions_suffix(value: &Value, suffixes: &BTreeSet<String>) -> bool {
     }
 }
 
-#[derive(Deserialize)]
-struct DigestField<'a> {
-    #[serde(borrow)]
-    sha256: &'a RawValue,
+fn digest_token_span(raw: &str) -> Option<Range<usize>> {
+    // Strict validation already proved this object. Decode keys and use offsets to skip values.
+    let mut fields = raw.trim_start().strip_prefix('{')?;
+    loop {
+        let mut key = Deserializer::from_str(fields).into_iter::<String>();
+        let name = key.next()?.ok()?;
+        let value = fields[key.byte_offset()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        let mut token = Deserializer::from_str(value).into_iter::<IgnoredAny>();
+        token.next()?.ok()?;
+        if name == "sha256" {
+            let start = raw.len() - value.len();
+            return Some(start..start + token.byte_offset());
+        }
+        fields = value[token.byte_offset()..]
+            .trim_start()
+            .strip_prefix(',')?;
+    }
 }
 
 fn malformed_note_mentions_suffix(raw: &str, suffixes: &BTreeSet<String>) -> bool {
     let Ok(mut parsed) = strict(raw.as_bytes()) else {
         return text_mentions_suffix(raw, suffixes)
-            || serde_json::from_str::<Value>(raw)
+            || serde_json::from_str::<Value>(raw.trim())
                 .is_ok_and(|parsed| value_mentions_suffix(&parsed, suffixes));
     };
 
@@ -695,14 +712,11 @@ fn malformed_note_mentions_suffix(raw: &str, suffixes: &BTreeSet<String>) -> boo
             .is_some_and(|digest| {
                 digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
             })
-        && let Ok(DigestField { sha256 }) = serde_json::from_str(raw)
+        && let Some(span) = digest_token_span(raw)
     {
-        // The borrowed token marks just this field's value, even if its text repeats elsewhere.
-        let token = sha256.get();
-        let start = token.as_ptr().addr() - raw.as_ptr().addr();
         fields.remove("sha256");
-        return text_mentions_suffix(&raw[..start], suffixes)
-            || text_mentions_suffix(&raw[start + token.len()..], suffixes)
+        return text_mentions_suffix(&raw[..span.start], suffixes)
+            || text_mentions_suffix(&raw[span.end..], suffixes)
             || value_mentions_suffix(&parsed, suffixes);
     }
 
@@ -730,7 +744,7 @@ pub(crate) fn notes_mention_suffixes(notes: &[Note], suffixes: &BTreeSet<String>
             }
             continue;
         }
-        if malformed_note_mentions_suffix(after_prefix.trim(), suffixes) {
+        if malformed_note_mentions_suffix(after_prefix, suffixes) {
             return true;
         }
     }
