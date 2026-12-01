@@ -409,6 +409,15 @@ and `dep` edges before writing the members' final scope audit notes.
 The edge puts the wait in the record (`show`'s `depends_on`) and keeps the block when
 the idea is later promoted to `todo`. When the follow-up closes, the edge readmits the idea by itself; the wake note still carries the finding to it.
 
+A wait on an event or an approval is recorded the same way, as a dependency on a gate
+record (the tasks skill's **Record gates as prerequisites**), never as a defer date
+chosen to follow the event. A reassessment task is made a prerequisite of each record
+it gates. When the evidence shows a ruling or event change has moved a gate, update
+the records it holds that are members of this pass, under §6. For other local records
+it holds, file the task that will update them. For foreign records, land the finding
+through **Land findings owned by another project** below. Never shift their dates
+mechanically.
+
 ### Land findings owned by another project
 
 A defect, gap or follow-up that another registered project owns is landed there in the
@@ -439,6 +448,14 @@ These writes reach the owner's registered checkout through `--project` and id ro
 never pass `-C` a worktree of either project. A refused write (`retired_project`,
 `stale_copy`, `task_not_found`) is reported with its error kind and is not retried.
 Follow a `moved` refusal's new id once.
+
+When a local member waits on the delivery (an edge from 2, or an existing dependency on
+the record noted in 1), the note or new body also carries the wake-and-close step for
+the delivery owner: `On delivery, run tasks note <member-id> --no-reviewed "<what
+landed>"` for an idea, or a plain note for a todo. The member's owner then closes or
+narrows it against what landed. The edge readmits the member when the record closes,
+but only this step tells the delivery owner that someone waits and what to send. It
+belongs inside that single note or body: it is not a further write.
 
 ## 6. Revalidate, write, and record
 
