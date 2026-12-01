@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+pub mod blob;
 mod eligibility;
 pub(crate) mod transaction;
 pub(crate) use eligibility::local_query;
@@ -79,6 +80,12 @@ pub fn refuse_reserved(
             }
             _ => {}
         }
+    }
+    if blob::live_declarations(task).contains_key(name) {
+        return Err(Error::AttachmentExists(format!(
+            "{} already has blob attachment {name}; detach it or choose another --name",
+            task.id
+        )));
     }
     Ok(())
 }
@@ -383,8 +390,9 @@ fn audit_task_dir(project: &Project, task: &Task) -> Result<(Vec<Attachment>, Ve
     let dir = task_dir(project, &task.id);
     let rel = format!("{}/{}", rel_root(), task.id);
     let ledger = ledger(task);
+    let folded_blobs = blob::fold_ledger(task);
     let mut files = Vec::new();
-    let mut problems = Vec::new();
+    let mut problems = folded_blobs.problems;
     let problem = |severity, kind, file: String, detail: String| Problem {
         severity,
         kind,
@@ -427,7 +435,14 @@ fn audit_task_dir(project: &Project, task: &Task) -> Result<(Vec<Attachment>, Ve
                         ),
                     ));
                 }
-                if ledger.get(name) != Some(&Ledger::Attached) {
+                if folded_blobs.live_blobs.contains_key(name) {
+                    problems.push(problem(
+                        Severity::Error,
+                        "attachment_ownership_conflict",
+                        shown,
+                        format!("{name} is live as a blob attachment, but a physical file also exists under tasks/files/{}/", task.id),
+                    ));
+                } else if ledger.get(name) != Some(&Ledger::Attached) {
                     problems.push(problem(
                         Severity::Error,
                         "attachment_unnoted",
@@ -444,7 +459,10 @@ fn audit_task_dir(project: &Project, task: &Task) -> Result<(Vec<Attachment>, Ve
         }
     }
     for (name, entry) in &ledger {
-        if *entry == Ledger::Attached && !files.iter().any(|file| &file.name == name) {
+        if *entry == Ledger::Attached
+            && !folded_blobs.live_blobs.contains_key(name)
+            && !files.iter().any(|file| &file.name == name)
+        {
             problems.push(problem(
                 Severity::Error,
                 "attachment_missing",

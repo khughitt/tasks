@@ -1901,3 +1901,260 @@ fn task_revision_guards_empty_and_changed_child_inputs() {
     );
     assert_eq!(notes(&env, &dir, &parent), ["empty set verified"]);
 }
+
+fn append_raw_note(dir: &Path, id: &str, text: &str) {
+    let path = dir.join(format!("tasks/{id}.md"));
+    let mut raw = std::fs::read_to_string(&path).unwrap();
+    raw.push_str(&format!("- 2026-12-01T12:00:00Z (fixture): {text}\n"));
+    std::fs::write(&path, raw).unwrap();
+}
+
+fn valid_blob_note(name: &str, store: &str) -> String {
+    format!(
+        r#"blob: {{"version":1,"name":"{name}","bytes":3145728,"sha256":"{}","store":"{store}","caption":"Captured evidence"}}"#,
+        "a".repeat(64)
+    )
+}
+
+#[test]
+fn blob_declaration_rejects_forged_user_notes_and_edit_bypass() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let id = id_of(env.json(&dir, &["add", "T"]));
+    let forged = valid_blob_note("capture.bin", "tasks-private");
+
+    // Direct `tasks note` must reject blob: notes (valid JSON or malformed).
+    for bad in [forged.as_str(), "blob:not-json", "blob: {}"] {
+        let out = env.cmd(&dir).args(["note", &id, bad]).output().unwrap();
+        assert!(!out.status.success(), "note should reject {bad}");
+    }
+
+    // `tasks note --stdin` must reject blob: notes.
+    let out = env
+        .cmd(&dir)
+        .args(["note", &id, "--stdin"])
+        .write_stdin(format!("ordinary line\n{forged}\n"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "note --stdin should reject blob:");
+
+    // `tasks attach --note` must reject blob: notes.
+    let small = write(&dir.join("scratch/small.txt"), b"ok");
+    let out = env
+        .cmd(&dir)
+        .args(["attach", &id, small.to_str().unwrap(), "--note", &forged])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "attach --note should reject blob:");
+
+    // `tasks done` completion message must reject blob: notes.
+    let out = env.cmd(&dir).args(["done", &id, &forged]).output().unwrap();
+    assert!(!out.status.success(), "done should reject blob:");
+
+    // Ordinary prose not starting with `blob:` succeeds.
+    env.json(&dir, &["note", &id, "Blob note: ordinary prose"]);
+    assert_eq!(notes(&env, &dir, &id), ["Blob note: ordinary prose"]);
+}
+
+fn check_json(env: &TestEnv, dir: &Path) -> (bool, serde_json::Value) {
+    let out = env.cmd(dir).args(["check"]).output().unwrap();
+    let val: serde_json::Value = if out.stdout.is_empty() {
+        serde_json::json!({"errors": [], "warnings": []})
+    } else {
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    (out.status.success(), val)
+}
+
+#[test]
+fn blob_declaration_strict_schema_and_conflicting_ownership() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+
+    // Strictness: malformed versions, duplicate/unknown keys, bad digest/name/store/size.
+    let sha = "a".repeat(64);
+    let bad_cases = [
+        format!(
+            r#"blob: {{"version":2,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private","extra":true}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{}","store":"tasks-private"}}"#,
+            "A".repeat(64)
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":".bad","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"Bad_Store"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":-1,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob:{{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+    ];
+    for (idx, bad) in bad_cases.iter().enumerate() {
+        let id = id_of(env.json(&dir, &["add", &format!("Bad {idx}")]));
+        append_raw_note(&dir, &id, bad);
+        let raw_before = std::fs::read(dir.join(format!("tasks/{id}.md"))).unwrap();
+        let _ = env.json(&dir, &["show", &id]);
+        let raw_after = std::fs::read(dir.join(format!("tasks/{id}.md"))).unwrap();
+        assert_eq!(raw_before, raw_after, "read must preserve original bytes");
+        let (ok, check) = check_json(&env, &dir);
+        assert!(!ok, "case {idx} should exit 1");
+        assert!(
+            check["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == id && e["kind"] == "blob_declaration_invalid"),
+            "case {idx} ({bad}) should fail check: {check}"
+        );
+    }
+
+    // Conflicting live ownership in either order.
+    let id1 = id_of(env.json(&dir, &["add", "OrdThenBlob"]));
+    let src = write(&dir.join("scratch/a.bin"), b"abc");
+    env.json(&dir, &["attach", &id1, src.to_str().unwrap()]);
+    append_raw_note(&dir, &id1, &valid_blob_note("a.bin", "tasks-private"));
+    let (ok1, check1) = check_json(&env, &dir);
+    assert!(!ok1);
+    assert!(
+        check1["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id1 && e["kind"] == "attachment_ownership_conflict"),
+        "ordinary -> blob conflict expected: {check1}"
+    );
+
+    let id2 = id_of(env.json(&dir, &["add", "BlobThenOrd"]));
+    append_raw_note(&dir, &id2, &valid_blob_note("b.bin", "tasks-private"));
+    // Attempting to attach an ordinary file over a live blob name must fail.
+    let src_b = write(&dir.join("scratch/b.bin"), b"xyz");
+    let out = env
+        .cmd(&dir)
+        .args(["attach", &id2, src_b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "attach over live blob must fail");
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "attachment_exists", "{err}");
+
+    // Forged attached note after live blob also reports conflict in check.
+    write(&stored(&dir, &id2, "b.bin"), b"xyz");
+    append_raw_note(&dir, &id2, "attached: b.bin (3 bytes)");
+    let (ok2, check2) = check_json(&env, &dir);
+    assert!(!ok2);
+    assert!(
+        check2["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id2 && e["kind"] == "attachment_ownership_conflict"),
+        "blob -> ordinary conflict expected: {check2}"
+    );
+
+    // Detach releases blob ownership so reuse as ordinary attachment is clean.
+    let id3 = id_of(env.json(&dir, &["add", "BlobDetachReuse"]));
+    append_raw_note(&dir, &id3, &valid_blob_note("c.bin", "tasks-private"));
+    append_raw_note(&dir, &id3, "detached: c.bin: replaced by small file");
+    let src_c = write(&dir.join("scratch/c.bin"), b"new");
+    env.json(&dir, &["attach", &id3, src_c.to_str().unwrap()]);
+    let (_, check3) = check_json(&env, &dir);
+    assert!(
+        !check3["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id3),
+        "detach + reuse should have no errors for {id3}: {check3}"
+    );
+}
+
+#[test]
+fn blob_declaration_config_and_missing_host_binding() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let id = id_of(env.json(&dir, &["add", "HistoricalStore"]));
+    append_raw_note(&dir, &id, &valid_blob_note("big.bin", "legacy-store"));
+
+    // No host binding configured and no [attachments].store configured: metadata reads and check still pass.
+    let shown = env.json(&dir, &["show", &id]);
+    assert_eq!(shown["task"]["id"], id);
+    let check = env.check(&dir);
+    assert!(
+        !check["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id),
+        "missing host binding must not fail metadata check: {check}"
+    );
+
+    // Valid project [attachments].store parses cleanly.
+    let config_path = dir.join("tasks/.config.toml");
+    let orig_config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!("{orig_config}\n[attachments]\nstore = \"tasks-private\"\n"),
+    )
+    .unwrap();
+    env.json(&dir, &["show", &id]);
+
+    // Invalid project [attachments].store fails config parse.
+    std::fs::write(
+        &config_path,
+        format!("{orig_config}\n[attachments]\nstore = \"Bad_Store\"\n"),
+    )
+    .unwrap();
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+    std::fs::write(&config_path, &orig_config).unwrap();
+
+    // Valid host [blob_stores.<id>] parses cleanly.
+    let host_cfg = env.home.path().join(".config/tasks/config.toml");
+    let cache = env.home.path().join("blob-cache");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 1073741824\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+    env.json(&dir, &["show", &id]);
+
+    // Relative cache_dir fails host config parse.
+    write(
+        &host_cfg,
+        b"[blob_stores.tasks-private]\ncache_dir = \"relative/cache\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 1024\n",
+    );
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+
+    // Zero reserve_bytes fails host config parse.
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 0\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+}

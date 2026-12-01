@@ -1533,3 +1533,52 @@ fn archive_segment_errors_name_record_and_project_across_read_paths() {
     assert!(detail.contains(&record_rel), "{detail}");
     assert!(detail.contains(&segment_rel), "{detail}");
 }
+
+#[test]
+fn blob_declaration_archived_detach_and_reuse() {
+    let mut env = TestEnv::new();
+    let root = env.init("dot");
+    let id = common::id_of(env.json(&root, &["add", "ArchivedBlob"]));
+    let sha = "b".repeat(64);
+    let decl = format!(
+        r#"blob: {{"version":1,"name":"evidence.bin","bytes":4194304,"sha256":"{sha}","store":"tasks-private","caption":"Archived blob"}}"#
+    );
+    let path = raw_path(&root, &id);
+    let mut raw = std::fs::read_to_string(&path).unwrap();
+    raw.push_str(&format!("- 2026-12-01T12:00:00Z (fixture): {decl}\n"));
+    std::fs::write(&path, raw).unwrap();
+
+    // Archive the inline notes including the blob declaration.
+    let (_archive, _) = archive_inline(&root, &id, false);
+    assert!(
+        !std::fs::read_to_string(&path).unwrap().contains("blob: "),
+        "blob note should live in archive now"
+    );
+
+    // Live archived blob ownership still blocks ordinary attach of the same name.
+    let src = root.join("scratch/evidence.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"small").unwrap();
+    let out = env
+        .cmd(&root)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "archived live blob must block attach"
+    );
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "attachment_exists", "{err}");
+
+    // Detaching releases the archived blob declaration so reuse succeeds cleanly.
+    let mut raw = std::fs::read_to_string(&path).unwrap();
+    raw.push_str("- 2026-12-01T12:01:00Z (fixture): detached: evidence.bin: superseded\n");
+    std::fs::write(&path, raw).unwrap();
+    env.json(&root, &["attach", &id, src.to_str().unwrap()]);
+    let check = env.check(&root);
+    assert!(
+        check["errors"].as_array().unwrap().is_empty(),
+        "archived blob detach + reuse should be clean: {check}"
+    );
+}

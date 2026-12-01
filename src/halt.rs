@@ -268,6 +268,7 @@ mod tests {
             feedback: None,
             needs: crate::needs::Vocabulary::new(),
             attachments_max_bytes: crate::attachments::DEFAULT_MAX_BYTES,
+            attachments_store: None,
             multipart: crate::multipart::MultipartConfig {
                 max_bytes: 16_777_216,
                 max_parts: 16,
@@ -313,6 +314,7 @@ mod tests {
             feedback: None,
             needs: crate::needs::Vocabulary::new(),
             attachments_max_bytes: crate::attachments::DEFAULT_MAX_BYTES,
+            attachments_store: None,
             multipart: crate::multipart::MultipartConfig {
                 max_bytes: 16_777_216,
                 max_parts: 16,

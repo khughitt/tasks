@@ -3,6 +3,46 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// Host-local binding for a named blob attachment store (`[blob_stores.<id>]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobStoreConfig {
+    pub cache_dir: PathBuf,
+    pub remote: String,
+    pub quota_remote: String,
+    pub reserve_bytes: Option<u64>,
+}
+
+impl BlobStoreConfig {
+    /// Upload admission requires a positive `reserve_bytes` configured for the shared account.
+    #[allow(dead_code)]
+    pub fn require_upload_reserve(&self, store_id: &str) -> Result<u64> {
+        match self.reserve_bytes {
+            Some(bytes) if bytes > 0 => Ok(bytes),
+            _ => Err(Error::Config(format!(
+                "blob store {store_id:?} requires a positive reserve_bytes in host config for uploads"
+            ))),
+        }
+    }
+
+    /// Ensures the cache directory does not sit inside the project's synced records or checkout.
+    #[allow(dead_code)]
+    pub fn validate_cache_outside(&self, project: &crate::repo::Project) -> Result<()> {
+        for (label, root) in [
+            ("project records", &project.records),
+            ("project checkout", &project.checkout),
+        ] {
+            if !root.as_os_str().is_empty() && self.cache_dir.starts_with(root) {
+                return Err(Error::Config(format!(
+                    "blob store cache_dir {} must lie outside {label} {}",
+                    self.cache_dir.display(),
+                    root.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The host-local configuration, `$XDG_CONFIG_HOME/tasks/config.toml` or
 /// `$HOME/.config/tasks/config.toml`. Relay identity and document commands belong to a
 /// machine, while the per-project `tasks/.config.toml` is committed and syncs
@@ -13,6 +53,17 @@ pub struct HostConfig {
     pub text_sizing: Option<crate::style::TextSizing>,
     pub relay_identity: bool,
     pub docs_schemes: BTreeMap<String, String>,
+    pub blob_stores: BTreeMap<String, BlobStoreConfig>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileBlobStore {
+    cache_dir: String,
+    remote: String,
+    quota_remote: String,
+    #[serde(default)]
+    reserve_bytes: Option<u64>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -47,6 +98,8 @@ struct FileShape {
     identity: FileIdentity,
     #[serde(default)]
     docs: FileDocs,
+    #[serde(default)]
+    blob_stores: BTreeMap<String, FileBlobStore>,
 }
 
 impl HostConfig {
@@ -154,11 +207,68 @@ impl HostConfig {
                 })
             })
             .transpose()?;
+        let mut blob_stores = BTreeMap::new();
+        for (id, raw) in file.blob_stores {
+            crate::attachments::blob::validate_store_id(&id)
+                .map_err(|e| Error::Config(format!("{path}: [blob_stores.{id}]: {e}")))?;
+            if raw.cache_dir.trim().is_empty() || raw.cache_dir.contains('\0') {
+                return Err(Error::Config(format!(
+                    "{path}: [blob_stores.{id}] cache_dir must be nonblank and NUL-free"
+                )));
+            }
+            let cache_dir = PathBuf::from(&raw.cache_dir);
+            if !cache_dir.is_absolute()
+                || cache_dir
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(Error::Config(format!(
+                    "{path}: [blob_stores.{id}] cache_dir must be an absolute path without '..' components"
+                )));
+            }
+            if raw.remote.trim().is_empty() || raw.remote.contains('\0') {
+                return Err(Error::Config(format!(
+                    "{path}: [blob_stores.{id}] remote must be nonblank and NUL-free"
+                )));
+            }
+            if raw.quota_remote.trim().is_empty() || raw.quota_remote.contains('\0') {
+                return Err(Error::Config(format!(
+                    "{path}: [blob_stores.{id}] quota_remote must be nonblank and NUL-free"
+                )));
+            }
+            if raw.reserve_bytes == Some(0) {
+                return Err(Error::Config(format!(
+                    "{path}: [blob_stores.{id}] reserve_bytes must be a positive integer"
+                )));
+            }
+            blob_stores.insert(
+                id,
+                BlobStoreConfig {
+                    cache_dir,
+                    remote: raw.remote,
+                    quota_remote: raw.quota_remote,
+                    reserve_bytes: raw.reserve_bytes,
+                },
+            );
+        }
         Ok(HostConfig {
             headers: file.output.headers,
             text_sizing,
             relay_identity: file.identity.relay,
             docs_schemes: file.docs.schemes,
+            blob_stores,
+        })
+    }
+
+    /// Resolve a configured blob store binding on demand.
+    #[allow(dead_code)]
+    pub fn blob_store(&self, id: &str) -> Result<&BlobStoreConfig> {
+        crate::attachments::blob::validate_store_id(id)
+            .map_err(|e| Error::Config(format!("invalid blob store id: {e}")))?;
+        self.blob_stores.get(id).ok_or_else(|| {
+            Error::Config(format!(
+                "blob store {id:?} is not configured in host config ([blob_stores.{id}])"
+            ))
         })
     }
 }
