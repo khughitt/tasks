@@ -1,4 +1,9 @@
 use super::{Ctx, Writer, append_note, load, load_at_revision, owner_name, save};
+use crate::attachments::blob::{
+    self, BlobDeclaration,
+    cache::{self, StagedBlobPending, UnlockedStagedInput, VerifiedCacheObject},
+    remote::RcloneClient,
+};
 use crate::attachments::{self, EntryState, Ledger};
 use crate::error::{Error, Result};
 use crate::multipart::{
@@ -7,10 +12,12 @@ use crate::multipart::{
     catalog::{Catalog, CatalogPart},
     content::sha256_hex,
     declaration::Declaration,
+    git_objects::Revision,
     publication::{self, Publication},
 };
-use crate::output::{AttachOut, DetachOut, FileInfo, MultipartOut, Output};
+use crate::output::{AttachOut, BlobInfo, DetachOut, FileInfo, MultipartOut, Output};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 enum Source {
     Paths(Vec<PathBuf>),
@@ -68,6 +75,14 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
         revisions,
     } = args;
     let source = Source::from_args(source, clipboard)?;
+    let blob_eligible = !multipart
+        && !matches!(&source, Source::Clipboard)
+        && ctx.project.attachments_store.is_some();
+    if blob_eligible {
+        return attach_with_blob_support(ctx, id, source, name, caption, notes, stamp, revisions);
+    }
+    let routing = ctx.routing.clone();
+    super::lock_and_revalidate(&mut ctx, &routing)?;
     let mut task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions)?;
     let owner = owner_name(&ctx.project)?;
     let max = if multipart {
@@ -368,9 +383,489 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
     Ok(Output::Attach(AttachOut {
         id: task.id.to_string(),
         files,
+        blobs: Vec::new(),
         multipart,
         publication,
         validation,
+        warnings: ctx.warnings,
+    }))
+}
+
+enum StagedBatchItem {
+    Ordinary { name: String, bytes: Vec<u8> },
+    Blob { name: String, sha256: String },
+}
+
+fn staged_recovery_summary(
+    id: &crate::model::TaskId,
+    items: &[StagedBatchItem],
+    verified_blobs: &std::collections::BTreeMap<String, VerifiedCacheObject>,
+) -> String {
+    let mut parts = Vec::new();
+    for item in items {
+        if let StagedBatchItem::Blob { name, sha256 } = item
+            && let Some(obj) = verified_blobs.get(sha256)
+        {
+            parts.push(format!(
+                "{name} ({} bytes, sha256 {}, cache {}); retry: tasks attach {id} {} --name {name}",
+                obj.bytes,
+                obj.sha256,
+                obj.path.display(),
+                obj.path.display()
+            ));
+        }
+    }
+    parts.join("; ")
+}
+
+fn verify_blob_commit(
+    project: &crate::repo::Project,
+    id: &crate::model::TaskId,
+    commit: &str,
+    expected_blobs: &[BlobDeclaration],
+    expected_files: &[FileInfo],
+    expected_notes: &[&str],
+) -> Result<()> {
+    let revision = Revision::resolve(&project.records, commit)?;
+    let published = revision
+        .task_at(project, id)?
+        .ok_or_else(|| Error::Validation(format!("task {id} missing at commit {commit}")))?;
+    let live_blobs = blob::live_declarations(&published);
+    for expected in expected_blobs {
+        match live_blobs.get(&expected.name) {
+            Some(actual) if actual == expected => {}
+            _ => {
+                return Err(Error::Validation(format!(
+                    "committed record at {commit} does not carry expected blob declaration for {}",
+                    expected.name
+                )));
+            }
+        }
+    }
+    let toplevel = crate::record_commit::working_tree(&project.records)
+        .map_err(Error::Validation)?
+        .ok_or_else(|| Error::Validation("records are outside a Git work tree".into()))?;
+    let dir = attachments::task_dir(project, id);
+    let relative = dir
+        .strip_prefix(toplevel)
+        .map_err(|error| Error::Validation(error.to_string()))?;
+    for file in expected_files {
+        if revision
+            .read(&relative.join(&file.name), project.attachments_max_bytes)?
+            .is_none()
+        {
+            return Err(Error::Validation(format!(
+                "committed tree at {commit} is missing ordinary attachment {}",
+                file.name
+            )));
+        }
+    }
+    for note in expected_notes {
+        if !published.notes.iter().any(|n| n.text == *note) {
+            return Err(Error::Validation(format!(
+                "committed record at {commit} is missing caller note {note:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_with_blob_support(
+    mut ctx: Ctx,
+    id: String,
+    source: Source,
+    name: Option<String>,
+    caption: Option<String>,
+    raw_notes: Vec<String>,
+    stamp: bool,
+    revisions: crate::cli::WriteRevisions,
+) -> Result<Output> {
+    // Phase 1 (unlocked): prevalidate, capture preimage, stage inputs, and run remote I/O
+    // without holding the records commit/mutation lock.
+    let preimage_task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions)?;
+    let preimage_rev = sha256_hex(ctx.project.read_raw(&preimage_task.id)?.as_bytes());
+    let preimage_store = ctx.project.attachments_store.clone();
+    let store_id = preimage_store
+        .clone()
+        .expect("attach_with_blob_support called only when attachments_store is configured");
+    let max = ctx.project.attachments_max_bytes;
+
+    attachments::check_storage(&ctx.project, &preimage_task.id)?;
+    if let Some(name) = &name {
+        attachments::validate_name(name)?;
+    }
+    if let Some(caption) = &caption {
+        validate_caption(caption)?;
+    }
+    let notes = raw_notes
+        .iter()
+        .enumerate()
+        .map(|(index, note)| {
+            super::status::validate_note_line(note, &format!("--note {}", index + 1))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    // Prevalidate names and preimage collisions before staging or remote I/O.
+    enum InputPlan {
+        Path { name: String, path: PathBuf },
+        Stdin { name: String },
+    }
+    let input_plans = match source {
+        Source::Paths(paths) => {
+            if paths.len() > 1 && name.is_some() {
+                return Err(Error::Validation("--name needs a single source".into()));
+            }
+            let mut plans = Vec::with_capacity(paths.len());
+            let mut seen = std::collections::HashSet::new();
+            for path in paths {
+                let logical = match &name {
+                    Some(n) => n.clone(),
+                    None => basename(&path)?,
+                };
+                attachments::validate_name(&logical)?;
+                if !seen.insert(logical.clone()) {
+                    return Err(Error::AttachmentExists(format!(
+                        "more than one source would be stored as {logical}"
+                    )));
+                }
+                plans.push(InputPlan::Path {
+                    name: logical,
+                    path,
+                });
+            }
+            plans
+        }
+        Source::Stdin => {
+            let logical = name.ok_or_else(|| {
+                Error::InvalidAttachmentName("an attachment from stdin needs --name".into())
+            })?;
+            attachments::validate_name(&logical)?;
+            vec![InputPlan::Stdin { name: logical }]
+        }
+        Source::Clipboard => unreachable!("clipboard uses ordinary attach path"),
+    };
+
+    let preimage_ledger = attachments::ledger(&preimage_task);
+    for plan in &input_plans {
+        let logical = match plan {
+            InputPlan::Path { name, .. } | InputPlan::Stdin { name } => name.as_str(),
+        };
+        attachments::refuse_reserved(&ctx.project, &preimage_task, logical)?;
+        if preimage_ledger.get(logical) == Some(&Ledger::Attached) {
+            return Err(Error::AttachmentExists(format!(
+                "{} already has {logical}",
+                preimage_task.id
+            )));
+        }
+    }
+
+    let host_store_res = ctx.host.blob_store(&store_id).cloned().and_then(|cfg| {
+        cfg.validate_cache_outside(&ctx.project)?;
+        Ok(cfg)
+    });
+    let cancel = AtomicBool::new(false);
+    let mut staged_items = Vec::with_capacity(input_plans.len());
+    // Stage 1a: stage every input without holding any per-digest lock so concurrent multi-blob
+    // batches can never hold a lock on one digest while waiting for another in opposite order.
+    let mut pending_blobs = std::collections::BTreeMap::<String, StagedBlobPending>::new();
+
+    for plan in input_plans {
+        match plan {
+            InputPlan::Path { name, path } => match &host_store_res {
+                Ok(store_cfg) => {
+                    let staged = cache::stage_path_unlocked(
+                        &store_cfg.cache_dir,
+                        &path,
+                        max,
+                        &cancel,
+                        cache::create_private_staging_file,
+                    )
+                    .map_err(Error::from)?;
+                    match staged {
+                        UnlockedStagedInput::Ordinary(bytes) => {
+                            staged_items.push(StagedBatchItem::Ordinary { name, bytes });
+                        }
+                        UnlockedStagedInput::Blob(pending) => {
+                            let sha256 = pending.sha256().to_owned();
+                            pending_blobs.entry(sha256.clone()).or_insert(pending);
+                            staged_items.push(StagedBatchItem::Blob { name, sha256 });
+                        }
+                    }
+                }
+                Err(_) => {
+                    let file = std::fs::File::open(&path)
+                        .map_err(|error| Error::Io(format!("{}: {error}", path.display())))?;
+                    match attachments::read_capped(file, max, &path.display().to_string()) {
+                        Ok(bytes) => staged_items.push(StagedBatchItem::Ordinary { name, bytes }),
+                        Err(Error::AttachmentTooLarge(_)) => {
+                            return Err(host_store_res.expect_err("entered Err branch"));
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+            },
+            InputPlan::Stdin { name } => match &host_store_res {
+                Ok(store_cfg) => {
+                    let staged = cache::stage_reader_unlocked(
+                        &store_cfg.cache_dir,
+                        std::io::stdin().lock(),
+                        max,
+                        &cancel,
+                        cache::create_private_staging_file,
+                    )
+                    .map_err(Error::from)?;
+                    match staged {
+                        UnlockedStagedInput::Ordinary(bytes) => {
+                            staged_items.push(StagedBatchItem::Ordinary { name, bytes });
+                        }
+                        UnlockedStagedInput::Blob(pending) => {
+                            let sha256 = pending.sha256().to_owned();
+                            pending_blobs.entry(sha256.clone()).or_insert(pending);
+                            staged_items.push(StagedBatchItem::Blob { name, sha256 });
+                        }
+                    }
+                }
+                Err(_) => match attachments::read_capped(std::io::stdin().lock(), max, "stdin") {
+                    Ok(bytes) => staged_items.push(StagedBatchItem::Ordinary { name, bytes }),
+                    Err(Error::AttachmentTooLarge(_)) => {
+                        return Err(host_store_res.expect_err("entered Err branch"));
+                    }
+                    Err(other) => return Err(other),
+                },
+            },
+        }
+    }
+
+    let has_blobs = !pending_blobs.is_empty();
+    // Stage 1b: acquire per-digest locks and install/open every unique blob in canonical ascending
+    // digest order (BTreeMap iteration order matches `cache::batch_lock_order`).
+    let mut verified_blobs = std::collections::BTreeMap::<String, VerifiedCacheObject>::new();
+    if has_blobs {
+        let store_cfg = host_store_res?;
+        for (sha256, pending) in pending_blobs {
+            let verified =
+                cache::install_pending_blob(&store_cfg.cache_dir, pending).map_err(Error::from)?;
+            verified_blobs.insert(sha256, verified);
+        }
+        let client = RcloneClient::default();
+        for obj in verified_blobs.values_mut() {
+            if let Err(err) = client.ensure_remote_verified(&store_id, &store_cfg, obj, &cancel) {
+                let summary =
+                    staged_recovery_summary(&preimage_task.id, &staged_items, &verified_blobs);
+                return Err(Error::Io(format!(
+                    "stage=remote_verify_failed; working_record=unchanged; {err}; staged: {summary}"
+                )));
+            }
+        }
+    }
+
+    // Phase 2 (locked): acquire project mutation lock, reload and recheck preimage,
+    // then publish atomically through the single existing transaction path.
+    let phase2_suffix = |id: &crate::model::TaskId| -> String {
+        if !has_blobs {
+            return String::new();
+        }
+        format!(
+            "; stage=publish; working_record=unchanged; staged: {}",
+            staged_recovery_summary(id, &staged_items, &verified_blobs)
+        )
+    };
+    let routing = ctx.routing.clone();
+    super::lock_and_revalidate(&mut ctx, &routing)?;
+    let mut task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions).map_err(|err| {
+        if has_blobs {
+            match err {
+                Error::TaskRevisionMismatch(tid) => Error::TaskRevisionMismatch(format!(
+                    "{tid}{}",
+                    phase2_suffix(&preimage_task.id)
+                )),
+                other => Error::Io(format!("{other}{}", phase2_suffix(&preimage_task.id))),
+            }
+        } else {
+            err
+        }
+    })?;
+    let owner = owner_name(&ctx.project)?;
+
+    if ctx.project.attachments_store != preimage_store {
+        let summary = staged_recovery_summary(&task.id, &staged_items, &verified_blobs);
+        return Err(Error::Config(format!(
+            "project [attachments].store changed while uploading; working_record=unchanged; staged: {summary}"
+        )));
+    }
+    if sha256_hex(ctx.project.read_raw(&task.id)?.as_bytes()) != preimage_rev {
+        return Err(Error::TaskRevisionMismatch(format!(
+            "{}{}",
+            task.id,
+            phase2_suffix(&task.id)
+        )));
+    }
+
+    let ledger = attachments::ledger(&task);
+    let mut pending = Vec::new();
+    let mut files = Vec::new();
+    let mut blobs = Vec::new();
+    let mut declarations = Vec::new();
+
+    for item in &staged_items {
+        match item {
+            StagedBatchItem::Ordinary { name, bytes } => {
+                attachments::refuse_reserved(&ctx.project, &task, name)?;
+                let note = attachments::attached_note(name, bytes.len() as u64, caption.as_deref());
+                crate::format::validate_note_text(&note)?;
+                let target = attachments::task_dir(&ctx.project, &task.id).join(name);
+                if ledger.get(name) == Some(&Ledger::Attached) {
+                    return Err(Error::AttachmentExists(format!(
+                        "{} already has {name}{}",
+                        task.id,
+                        phase2_suffix(&task.id)
+                    )));
+                }
+                let write = match attachments::entry_state(&target)? {
+                    EntryState::Absent => true,
+                    EntryState::Unsafe(detail) => return Err(Error::AttachmentUnsafe(detail)),
+                    EntryState::File(size) => {
+                        if size != bytes.len() as u64 || std::fs::read(&target)? != *bytes {
+                            return Err(Error::AttachmentExists(format!(
+                                "{} holds an unrecorded {name} with different bytes; detach it or choose another --name{}",
+                                task.id,
+                                phase2_suffix(&task.id)
+                            )));
+                        }
+                        false
+                    }
+                };
+                if write {
+                    pending.push((name.clone(), bytes.clone()));
+                }
+                files.push(FileInfo {
+                    name: name.clone(),
+                    path: target.display().to_string(),
+                    bytes: bytes.len() as u64,
+                    member_of: None,
+                });
+                append_note(&mut task, &owner, &note)?;
+            }
+            StagedBatchItem::Blob { name, sha256 } => {
+                let obj = verified_blobs
+                    .get(sha256)
+                    .expect("verified blob present for staged digest");
+                attachments::refuse_reserved(&ctx.project, &task, name)?;
+                if ledger.get(name) == Some(&Ledger::Attached) {
+                    return Err(Error::AttachmentExists(format!(
+                        "{} already has {name}{}",
+                        task.id,
+                        phase2_suffix(&task.id)
+                    )));
+                }
+                let target = attachments::task_dir(&ctx.project, &task.id).join(name);
+                match attachments::entry_state(&target)? {
+                    EntryState::Absent => {}
+                    EntryState::File(_) => {
+                        return Err(Error::AttachmentExists(format!(
+                            "{} already holds physical file {name}; detach it or choose another --name{}",
+                            task.id,
+                            phase2_suffix(&task.id)
+                        )));
+                    }
+                    EntryState::Unsafe(detail) => return Err(Error::AttachmentUnsafe(detail)),
+                }
+                let decl = BlobDeclaration {
+                    name: name.clone(),
+                    bytes: obj.bytes,
+                    sha256: obj.sha256.clone(),
+                    store: store_id.clone(),
+                    caption: caption.clone(),
+                };
+                let note = decl.note();
+                crate::format::validate_note_text(&note)?;
+                append_note(&mut task, &owner, &note)?;
+                blobs.push(BlobInfo {
+                    name: decl.name.clone(),
+                    bytes: decl.bytes,
+                    sha256: decl.sha256.clone(),
+                    store: decl.store.clone(),
+                    caption: decl.caption.clone(),
+                    cached: None,
+                });
+                declarations.push(decl);
+            }
+        }
+    }
+
+    if !notes.is_empty() {
+        super::status::append_caller_notes(&mut ctx, &mut task, &owner, &notes, stamp)?;
+    }
+
+    let me = ctx.resolve_for_guard()?;
+    ctx.claims_mut()?;
+    let permission = if has_blobs {
+        crate::retained::publish::WritePermission::BlobAttachment
+    } else {
+        crate::retained::publish::WritePermission::Ordinary
+    };
+    super::save_with(&mut ctx, &mut task, |ctx, task| {
+        ctx.project
+            .publish_validated_task(&ctx.registry, task, permission, |path, raw| {
+                attachments::transaction::publish(&ctx.project, &task.id, path, raw, &pending)
+            })
+    })
+    .map_err(|err| {
+        if has_blobs {
+            Error::Io(format!("{err}{}", phase2_suffix(&task.id)))
+        } else {
+            err
+        }
+    })?;
+    for file in &files {
+        crate::written::record(&ctx.project.records, Path::new(&file.path));
+    }
+    super::follow_holder(&mut ctx, &task.id, Some(&me), "the attachments landed");
+
+    let publication = if has_blobs {
+        let first_name = blobs[0].name.clone();
+        let commits = super::finish_report(&mut ctx);
+        if let Some(cause) =
+            multipart::git_objects::commit_cause(ctx.project.commit_records, &ctx.warnings)
+        {
+            Some(Publication::local(&task.id, &first_name, cause))
+        } else if let Some(committed) = commits.into_iter().find(|commit| {
+            commit
+                .paths
+                .contains(&ctx.project.records.join(format!("tasks/{}.md", task.id)))
+                && ctx.project.records.starts_with(&commit.toplevel)
+        }) {
+            match verify_blob_commit(
+                &ctx.project,
+                &task.id,
+                &committed.commit,
+                &declarations,
+                &files,
+                &notes,
+            ) {
+                Ok(()) => Some(Publication::published(committed.commit)),
+                Err(error) => {
+                    ctx.warnings
+                        .push(format!("blob publication verification failed: {error}"));
+                    Some(Publication::local(&task.id, &first_name, "verify_failed"))
+                }
+            }
+        } else {
+            Some(Publication::local(&task.id, &first_name, "verify_failed"))
+        }
+    } else {
+        super::finish(&mut ctx);
+        None
+    };
+
+    Ok(Output::Attach(AttachOut {
+        id: task.id.to_string(),
+        files,
+        blobs,
+        multipart: None,
+        publication,
+        validation: None,
         warnings: ctx.warnings,
     }))
 }
@@ -460,6 +955,22 @@ pub fn detach(mut ctx: Ctx, id: String, name: String, why: String) -> Result<Out
                 "{name} is a member of multipart attachment {logical}; use its logical name"
             )));
         }
+    }
+    if blob::live_declarations(&task).contains_key(&name) {
+        let me = ctx.resolve_for_guard()?;
+        ctx.claims_mut()?;
+        append_note(&mut task, &owner, &note)?;
+        save(&mut ctx, &mut task)?;
+        super::follow_holder(&mut ctx, &task.id, Some(&me), "the detach landed");
+        super::finish(&mut ctx);
+        return Ok(Output::Detach(DetachOut {
+            id: task.id.to_string(),
+            name,
+            path: String::new(),
+            removed: false,
+            publication: None,
+            warnings: ctx.warnings,
+        }));
     }
     let dir_exists = attachments::check_storage(&ctx.project, &task.id)?;
     let target = attachments::task_dir(&ctx.project, &task.id).join(&name);

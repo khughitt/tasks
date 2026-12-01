@@ -20,6 +20,8 @@ struct Journal {
     before: String,
     after: String,
     files: Vec<(String, String)>,
+    #[serde(default)]
+    removals: Vec<(String, String)>,
     created_task_dir: bool,
 }
 
@@ -74,7 +76,7 @@ impl Journal {
         if let DirState::Unsafe(detail) = dir_state(&stage)? {
             return Err(Error::AttachmentUnsafe(detail));
         }
-        if committed {
+        if committed && !self.files.is_empty() {
             super::ensure_task_dir(project, id)?;
         }
         for (index, (name, expected)) in self.files.iter().enumerate() {
@@ -106,6 +108,34 @@ impl Journal {
             match fs::remove_file(&src) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if committed && !self.removals.is_empty() {
+            for (name, expected) in &self.removals {
+                super::validate_name(name)?;
+                let target = super::task_dir(project, id).join(name);
+                match entry_state(&target)? {
+                    EntryState::Absent => {}
+                    EntryState::File(_)
+                        if digest(&super::eligibility::read_regular(&target)?) == *expected =>
+                    {
+                        fs::remove_file(&target)?;
+                    }
+                    _ => {
+                        return Err(Error::AttachmentUnsafe(format!(
+                            "cannot recover removal of {id}/{name}: destination changed"
+                        )));
+                    }
+                }
+            }
+            match fs::remove_dir(super::task_dir(project, id)) {
+                Ok(()) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -189,8 +219,19 @@ pub(crate) fn publish(
     raw: &[u8],
     files: &[(String, Vec<u8>)],
 ) -> Result<()> {
+    publish_with_removals(project, id, record, raw, files, &[])
+}
+
+pub(crate) fn publish_with_removals(
+    project: &Project,
+    id: &TaskId,
+    record: &Path,
+    raw: &[u8],
+    files: &[(String, Vec<u8>)],
+    removals: &[(String, String)],
+) -> Result<()> {
     let _guard = lock(project)?;
-    if files.is_empty() {
+    if files.is_empty() && removals.is_empty() {
         return atomic_write(record, raw);
     }
     let path = journal_path(project)
@@ -203,14 +244,15 @@ pub(crate) fn publish(
         nonce: fastrand::u64(..),
         before: digest(&super::eligibility::read_regular(record)?),
         after: digest(raw),
-        created_task_dir: !super::check_storage(project, id)?,
+        created_task_dir: !files.is_empty() && !super::check_storage(project, id)?,
         files: files
             .iter()
             .map(|(name, bytes)| (name.clone(), digest(bytes)))
             .collect(),
+        removals: removals.to_vec(),
     };
     let stage = journal.stage(project, id);
-    if dir_state(&stage)? != DirState::Absent {
+    if !files.is_empty() && dir_state(&stage)? != DirState::Absent {
         return Err(Error::AttachmentExists(format!(
             "staging directory already exists at {}",
             stage.display()
@@ -222,22 +264,24 @@ pub(crate) fn publish(
         &serde_json::to_vec(&journal).expect("journal serializes"),
     )?;
     let result = (|| -> Result<()> {
-        super::ensure_task_dir(project, id)?;
-        fs::DirBuilder::new().mode(0o700).create(&stage)?;
-        for (index, (name, bytes)) in files.iter().enumerate() {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(stage.join(name))?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            stop(&format!("staged:{}", index + 1));
+        if !files.is_empty() {
+            super::ensure_task_dir(project, id)?;
+            fs::DirBuilder::new().mode(0o700).create(&stage)?;
+            for (index, (name, bytes)) in files.iter().enumerate() {
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(stage.join(name))?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                stop(&format!("staged:{}", index + 1));
+            }
+            // Recovery must be able to hard-link staged files before the record can claim them.
+            let probe = stage.join(LINK_PROBE);
+            fs::hard_link(stage.join(&files[0].0), &probe)?;
+            stop("probed");
+            fs::remove_file(probe)?;
         }
-        // Recovery must be able to hard-link staged files before the record can claim them.
-        let probe = stage.join(LINK_PROBE);
-        fs::hard_link(stage.join(&files[0].0), &probe)?;
-        stop("probed");
-        fs::remove_file(probe)?;
         atomic_write(record, raw)?;
         stop("saved");
         Ok(())

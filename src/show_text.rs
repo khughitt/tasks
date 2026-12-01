@@ -149,6 +149,9 @@ pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
     if !o.files.is_empty() {
         sections.push(files(o, painter, width));
     }
+    if !o.blobs.is_empty() {
+        sections.push(blobs(o, painter, width));
+    }
     if !o.task.notes.is_empty() {
         sections.push(notes(&o.task.notes, project, painter, width));
     }
@@ -802,6 +805,25 @@ fn files(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
     rendered
 }
 
+fn blobs(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
+    let mut rendered = present::rule("blobs", painter, width.unwrap_or(MEASURE));
+    for blob in &o.blobs {
+        let locality = match blob.cached {
+            Some(true) => "cached",
+            Some(false) => "not_local",
+            None => "unknown",
+        };
+        rendered.push_str(&format!(
+            "- {} ({}, store {}, {})\n",
+            blob.name,
+            crate::attachments::human_size(blob.bytes),
+            blob.store,
+            locality
+        ));
+    }
+    rendered
+}
+
 /// Note structure (docs/task-model.md): a header (date, time, owner, marker, session), then the text indented 4.
 fn notes(notes: &[Note], project: Option<Rgb>, painter: &Painter, width: Option<usize>) -> String {
     let mut rendered = present::rule(
@@ -1018,6 +1040,7 @@ mod tests {
             periodic: None,
             deferred: None,
             files: vec![],
+            blobs: vec![],
             multipart: vec![],
             inventory: vec![],
             decisions: vec![],

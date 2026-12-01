@@ -170,6 +170,10 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    pub fn host(&self) -> &'a crate::config::HostConfig {
+        self.host
+    }
+
     /// `Ok(None)` when the id is unreachable (unregistered prefix, missing root, or
     /// missing file); `Err` when a file exists but cannot be parsed.
     pub fn resolve_task(&self, id: &TaskId) -> Result<Option<Task>> {
@@ -851,6 +855,7 @@ mod tests {
             text_sizing: None,
             relay_identity: false,
             docs_schemes: [("stub".into(), command)].into(),
+            blob_stores: std::collections::BTreeMap::new(),
         };
         let mut resolver = Resolver::new(&project, &registry, &host);
         resolver.set_fetch_budget(Duration::from_millis(150));
@@ -898,6 +903,7 @@ mod tests {
                     text_sizing: None,
                     relay_identity: false,
                     docs_schemes: [("stub".into(), command)].into(),
+                    blob_stores: std::collections::BTreeMap::new(),
                 };
                 let mut resolver = Resolver::new(&project, &registry, &host);
                 resolver.set_fetch_budget(Duration::from_secs(3));
@@ -961,6 +967,7 @@ mod tests {
                         text_sizing: None,
                         relay_identity: false,
                         docs_schemes: [("stub".into(), command)].into(),
+                        blob_stores: std::collections::BTreeMap::new(),
                     };
                     let mut resolver = Resolver::new(&project, &registry, &host);
                     resolver.set_fetch_budget(Duration::from_secs(3));

@@ -392,6 +392,26 @@ pub fn describe(
             crate::multipart::audit::DeclState::Closed(_) => None,
         })
         .collect();
+    let blobs = crate::attachments::blob::live_declarations(&task)
+        .into_values()
+        .map(|decl| {
+            let cached = host.blob_store(&decl.store).ok().is_some_and(|store_cfg| {
+                let p = crate::attachments::blob::cache::object_path(
+                    &store_cfg.cache_dir,
+                    &decl.sha256,
+                );
+                std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+            });
+            crate::output::BlobInfo {
+                name: decl.name,
+                bytes: decl.bytes,
+                sha256: decl.sha256,
+                store: decl.store,
+                caption: decl.caption,
+                cached: Some(cached),
+            }
+        })
+        .collect();
     let files = attached
         .into_iter()
         .map(|file| crate::output::FileInfo {
@@ -477,6 +497,7 @@ pub fn describe(
         periodic: crate::output::PeriodicInfo::of(&task, now),
         deferred: crate::output::DeferredInfo::of(&task, now),
         files,
+        blobs,
         multipart,
         inventory,
         task,

@@ -156,6 +156,12 @@ pub struct RawOut {
     pub warnings: Vec<String>,
 }
 
+/// Verified open blob handle streamed directly to stdout in bounded chunks.
+pub struct RawStreamOut {
+    pub obj: crate::attachments::blob::cache::VerifiedCacheObject,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct DocOut {
     pub body: String,
@@ -526,9 +532,10 @@ pub enum RowLocation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum RowStatus {
     Present,
+    NotLocal,
     Missing,
     Pending,
     Special,
@@ -541,6 +548,7 @@ impl RowStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Present => "present",
+            Self::NotLocal => "not_local",
             Self::Missing => "missing",
             Self::Pending => "pending",
             Self::Special => "special",
@@ -838,6 +846,8 @@ pub struct ShowFields {
     pub deferred: Option<DeferredInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<BlobInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub multipart: Vec<MultipartOut>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1083,10 +1093,24 @@ pub struct MultipartOut {
     pub caption: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BlobInfo {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub store: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached: Option<bool>,
+}
+
 #[derive(Serialize)]
 pub struct AttachOut {
     pub id: String,
     pub files: Vec<FileInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<BlobInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multipart: Option<MultipartOut>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1137,6 +1161,75 @@ pub struct DetachOut {
     pub removed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication: Option<crate::multipart::publication::Publication>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobCheckOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub state: &'static str,
+    pub local_state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_detail: Option<String>,
+    pub remote_state: &'static str,
+    pub remote_candidates: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_detail: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobRepairOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub repaired_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserved_path: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobPruneOut {
+    pub store: String,
+    pub sha256: String,
+    pub mode: &'static str,
+    pub removed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_remote_candidate: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobGcOut {
+    pub store: String,
+    pub complete: bool,
+    pub bases: Vec<crate::attachments::blob::reachability::ScanBasis>,
+    pub gaps: Vec<String>,
+    pub referenced_digests: Vec<String>,
+    pub candidate_orphans: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BlobMigrateOut {
+    pub id: String,
+    pub name: String,
+    pub store: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub from_commit: String,
+    pub publication: crate::multipart::publication::Publication,
     pub warnings: Vec<String>,
 }
 
@@ -1763,6 +1856,8 @@ pub enum Output {
     Show(Box<ShowOut>),
     Doc(DocOut),
     Raw(RawOut),
+    #[serde(skip)]
+    RawStream(RawStreamOut),
     Export(ExportOut),
     Next(Box<NextOut>),
     List(ListOut),
@@ -1787,5 +1882,10 @@ pub enum Output {
     ArchivePreview(ArchivePreview),
     ArchiveApply(ArchiveApplyOut),
     Detach(DetachOut),
+    BlobCheck(BlobCheckOut),
+    BlobRepair(BlobRepairOut),
+    BlobPrune(BlobPruneOut),
+    BlobGc(BlobGcOut),
+    BlobMigrate(BlobMigrateOut),
     Retire(RetireOut),
 }

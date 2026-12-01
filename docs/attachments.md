@@ -242,3 +242,28 @@ direct children from the same project. Each revision comes from that child's
 `tasks show --json` view. Hash zero bytes for a task with no children.
 The command checks membership and revisions under the same mutation lock.
 It returns `task_children_revision_mismatch` before writing if either changed.
+
+## Blob attachment tier
+
+Projects with `[attachments] store = "<store-id>"` in `tasks/.config.toml` route regular files and named stdin above `[attachments] max_bytes` into a content-addressed blob store while keeping files at or below `max_bytes` in Git. Clipboard images, explicit `--multipart` text attachments, and machine-generated retained manifests remain on their existing Git paths.
+
+Each blob is recorded as a single strict versioned ledger note (`blob: {"version":1,"name":"...","bytes":...,"sha256":"...","store":"..."[, "caption":"..."]}`). The `blob:` prefix is reserved for validated command writes; forged or malformed `blob:` notes and conflicting live ownership fail `tasks check` and write guards. Live blob names occupy the shared logical name space until released by `tasks detach <id> <name> "<why>"`.
+
+### Staging, upload admission, and cache retries
+
+New over-cap inputs stream in 64 KiB chunks into private staging under `<cache_dir>/staging/`, hash with SHA-256, and install atomically without overwrite at `<cache_dir>/sha256/<shard>/<sha256>`. Staging a new regular file requires free cache disk space for a full copy beyond the source.
+
+Before every physical upload (`rclone rcat <remote>/<sha256>.<uuid> --size <bytes> --retries 1`), `tasks` verifies that the crypt remote's underlying target matches `quota_remote`, queries `rclone about <quota_remote>: --json` for fresh integer `free` bytes, and admits the transfer only when `free >= encrypted_size(N) + reserve_bytes` where `encrypted_size(N) = N + 32 + 16 * ceil(N / 65536)`. Quota readings are snapshots; size `reserve_bytes` for concurrent account usage. Verified remote candidates are reused without quota or upload calls, though both upload verification and candidate reuse read back the full decrypted stream. Remote I/O runs outside the records commit lock; after remote verification, `tasks` re-acquires the mutation lock, rechecks the task revision, store, and names, and publishes atomically through the existing attach transaction.
+
+If publication fails after local staging completes (for example, quota refusal or offline remote), `tasks attach` reports the stage reached, working-record state, and each staged blob's absolute cache path. Retrying with `tasks attach <id> <cache-path> --name <original-name>` verifies the open cache handle in place with zero additional staging files and pipes the rewound descriptor directly into `rclone rcat` with `--size` (zero rclone temp-dir spooling).
+
+### Reading, maintenance, promotion, and migration
+
+- `show`, `next`, `list`, reference inventory, and ordinary `check` stay local and metadata-only, reporting cheap cache presence (`blobs[].cached`) with zero network calls.
+- `export` and `doc` (for `files:<name>`) verify local cache hits or fetch on demand, streaming verified bytes without whole-object memory buffering and emitting zero stdout on integrity or UTF-8 failure. `doc --no-fetch` fails explicitly on a cold cache.
+- `tasks blob check <id> <name>` performs an explicit remote probe and reports `present_local`, `remote_present`, `missing`, `unknown`, or `corrupt` (exiting 1 on `missing`, `unknown`, or `corrupt`).
+- `tasks blob repair <id> <name>` preserves suspect local bytes under `<cache_dir>/quarantine/` before installing a verified replacement from the remote.
+- `tasks blob prune <store> <sha256>` removes a local cache object only after proving an independent verified remote copy; `--abandon` discards an unreferenced last local copy only after a complete reachability scan with zero active locks or pending attach journals.
+- `tasks blob gc <store>` is a read-only report of referenced digests and candidate remote orphans with scan bases and gaps disclosed. The remote is append-only through `tasks`; deleting a mistaken upload requires separate authorization and out-of-band `rclone` deletion of every physical candidate for that digest.
+- `tasks blob migrate <id> <name> --at <commit>` converts one eligible ordinary Git attachment at a pinned commit into a verified blob declaration and removes the working Git file in one commit while preserving pinned historical exports. Protected retained manifests, note archives, and multipart members are refused.
+- Promoting retained evidence into the blob tier is opt-in per item: verify the retained source against its recorded digest, attach the regular file, verify the committed pointer and an independent cold/warm export, and record that evidence before any separately authorized custody release.

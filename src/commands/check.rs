@@ -1217,7 +1217,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                 }
                 let handle = &entry.handle;
                 match presence {
-                    Presence::Here(_path) => {}
+                    Presence::Here(_) | Presence::Blob { .. } => {}
                     Presence::Main { root, path } => warnings.push(finding(
                         Some(task), file.clone(), "ref_in_main_checkout",
                         format!("reference {handle} {} is not in this checkout; read from {} in the main checkout at {}", entry.reference, path.display(), root.display()),

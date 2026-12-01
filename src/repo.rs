@@ -178,6 +178,9 @@ pub struct Project {
     pub needs: crate::needs::Vocabulary,
     /// The per-file cap from `[attachments] max_bytes`; `attachments::DEFAULT_MAX_BYTES` when unset.
     pub attachments_max_bytes: u64,
+    /// Optional blob store ID from `[attachments] store`; validated against `[a-z][a-z0-9-]*`.
+    #[allow(dead_code)]
+    pub attachments_store: Option<String>,
     pub multipart: crate::multipart::MultipartConfig,
     pub growth_warn_bytes: Option<u64>,
     /// The `[retired]` table: `Some` means the project is over and takes no writes.
@@ -470,11 +473,24 @@ struct AttachmentsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     multipart_max_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     multipart_max_parts: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     multipart_validators: Option<Vec<crate::multipart::ValidatorSpec>>,
+}
+
+fn attachments_store(raw: Option<&AttachmentsConfig>) -> Result<Option<String>> {
+    match raw.and_then(|table| table.store.as_deref()) {
+        None => Ok(None),
+        Some(store) => {
+            crate::attachments::blob::validate_store_id(store)
+                .map_err(|e| Error::Config(format!("{CONFIG_REL}: [attachments] store: {e}")))?;
+            Ok(Some(store.to_owned()))
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1021,6 +1037,7 @@ impl Project {
             feedback: feedback_scope(config.feedback)?,
             needs: need_vocabulary(config.needs)?,
             multipart: multipart_config(config.attachments.as_ref())?,
+            attachments_store: attachments_store(config.attachments.as_ref())?,
             attachments_max_bytes: attachments_max_bytes(config.attachments)?,
             growth_warn_bytes: match config.growth.and_then(|growth| growth.warn_bytes) {
                 Some(0) => {

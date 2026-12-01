@@ -65,6 +65,7 @@ pub fn reserved(text: &str) -> bool {
         "attached:",
         "detached:",
         "multipart:",
+        "blob:",
     ]
     .iter()
     .any(|p| text.starts_with(p))
@@ -209,6 +210,11 @@ pub fn validate_appended_note_syntax(text: &str) -> Result<()> {
             ));
         }
     }
+    if text.starts_with("blob:") {
+        return Err(Error::Validation(
+            "Note prefix 'blob:' is reserved for validated blob attachment declarations; use `tasks attach`".into(),
+        ));
+    }
     if text.starts_with("retention resolution:") {
         let raw = text
             .strip_prefix("retention resolution: ")
@@ -307,7 +313,13 @@ pub fn check_write(
     }
     if new.notes.len() >= old.notes.len() {
         for n in &new.notes[old.notes.len()..] {
-            validate_appended_note_syntax(&n.text)?;
+            if matches!(permission, WritePermission::BlobAttachment)
+                && crate::attachments::blob::is_blob_note(&n.text)
+            {
+                crate::attachments::blob::parse_declaration_note(&n.text)?;
+            } else {
+                validate_appended_note_syntax(&n.text)?;
+            }
         }
     }
     if pending_here(project, old)?.is_none() {
@@ -359,6 +371,8 @@ pub enum WritePermission {
     Ordinary,
     Claim,
     Park,
+    #[allow(dead_code)]
+    BlobAttachment,
     Retained(Authority),
 }
 impl Authority {

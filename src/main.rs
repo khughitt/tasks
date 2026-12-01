@@ -374,6 +374,37 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
     }
     match commands::run(cli, host, format) {
         Ok(out) => {
+            if let output::Output::RawStream(mut stream) = out {
+                let warnings = output::pretty_warnings(&stream.warnings, &stderr_painter, None);
+                let mut stdout = std::io::stdout().lock();
+                let mut buf = vec![0u8; attachments::blob::cache::CHUNK_BYTES];
+                let copy_res = (|| -> std::io::Result<()> {
+                    use std::io::{Read, Seek, SeekFrom, Write};
+                    stream.obj.file.seek(SeekFrom::Start(0))?;
+                    loop {
+                        let n = stream.obj.file.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        stdout.write_all(&buf[..n])?;
+                    }
+                    stdout.flush()
+                })();
+                if let Err(error) = copy_res
+                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    to_stderr(&warnings);
+                    to_stderr(&format!(
+                        "{}\n",
+                        output::render_error(&error::Error::Io(format!(
+                            "failed writing to stdout: {error}"
+                        )))
+                    ));
+                    std::process::exit(1);
+                }
+                to_stderr(&warnings);
+                return;
+            }
             let raw = match &out {
                 output::Output::Doc(doc) => Some((doc.body.as_bytes(), &doc.warnings)),
                 output::Output::Raw(raw) => Some((raw.bytes.as_slice(), &raw.warnings)),
@@ -491,6 +522,11 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             to_stderr(&warnings);
             if let output::Output::Check(check) = &out
                 && !check.errors.is_empty()
+            {
+                std::process::exit(1);
+            }
+            if let output::Output::BlobCheck(check) = &out
+                && matches!(check.state, "missing" | "unknown" | "corrupt")
             {
                 std::process::exit(1);
             }

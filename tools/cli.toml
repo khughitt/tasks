@@ -786,6 +786,43 @@ summary = "Remove one attachment and record why. Git history keeps committed byt
 args = [{ name = "id", value = "ref", required = true }, { name = "name", value = "string", required = true }, { name = "why", value = "string", required = true }]
 
 [[cli.tasks.commands]]
+path = ["blob"]
+summary = "Inspect, repair, prune, report reachability for, or migrate blob attachments"
+
+[[cli.tasks.commands]]
+path = ["blob", "check"]
+verb = "check"
+summary = "Probe local cache and encrypted remote state for one logical blob attachment"
+exception = "Explicit remote probe always emits structured audit JSON or pretty report instead of staying silent when clean"
+args = [{ name = "id", value = "ref", required = true }, { name = "name", value = "string", required = true }]
+
+[[cli.tasks.commands]]
+path = ["blob", "repair"]
+summary = "Preserve suspect local bytes and install a verified replacement from the remote"
+args = [{ name = "id", value = "ref", required = true }, { name = "name", value = "string", required = true }]
+
+[[cli.tasks.commands]]
+path = ["blob", "prune"]
+summary = "Remove one verified local cache object after proving an independent copy, or explicitly abandon an unreferenced last local copy"
+args = [{ name = "store", value = "string", required = true }, { name = "sha256", value = "string", required = true }]
+options = [
+  { names = ["--abandon"], value = "none" },
+]
+
+[[cli.tasks.commands]]
+path = ["blob", "gc"]
+summary = "Report candidate unreferenced remote blob objects across reachable records without deleting anything"
+args = [{ name = "store", value = "string", required = true }]
+
+[[cli.tasks.commands]]
+path = ["blob", "migrate"]
+summary = "Convert one eligible ordinary Git attachment at a pinned revision into a verified blob declaration"
+args = [{ name = "id", value = "ref", required = true }, { name = "name", value = "string", required = true }]
+options = [
+  { names = ["--at"], value = "string", required = true },
+]
+
+[[cli.tasks.commands]]
 path = ["start"]
 summary = "Claim a task: status=doing, owner=you"
 args = [{ name = "id", value = "ref", required = true }]
@@ -2154,6 +2191,16 @@ options = [
   { names = ["--continue"], value = "string" },
   { names = ["--output"], value = "string", required = true },
   { names = ["--run"], value = "string", required = true },
+]
+
+[[cli.science.commands]]
+path = ["export-run"]
+summary = "Export all held targets of a production run to a new local directory"
+options = [
+  { shared = "config", value = "path" },
+  { names = ["--run"], value = "string" },
+  { names = ["--dataset"], value = "string" },
+  { names = ["--to"], value = "path", required = true },
 ]
 
 [[cli.science.commands]]

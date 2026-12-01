@@ -737,7 +737,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
         Output::Doc(o) => o.body.clone(),
-        Output::Raw(_) => unreachable!("raw bytes are written directly"),
+        Output::Raw(_) | Output::RawStream(_) => unreachable!("raw bytes are written directly"),
         Output::Export(o) => {
             let mut text = format!(
                 "{} {}: {} bytes, sha256 {}\nintegrity: {}",
@@ -1301,7 +1301,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::ArchiveApply(o) => format!("{}: {} ({})", o.id, o.action, o.archive_name),
         Output::Attach(o) if o.publication.is_some() => {
             let publication = o.publication.as_ref().expect("present");
-            match publication.cause {
+            let mut lines = vec![match publication.cause {
                 Some(cause) => format!(
                     "local ({cause}); {}",
                     publication.next.as_deref().unwrap_or("")
@@ -1310,14 +1310,31 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     "published at {}",
                     publication.commit.as_deref().unwrap_or("")
                 ),
+            }];
+            for blob in &o.blobs {
+                lines.push(format!(
+                    "blob {} ({}, store {}, {})",
+                    blob.name,
+                    crate::attachments::human_size(blob.bytes),
+                    blob.store,
+                    blob.sha256
+                ));
             }
+            lines.join("\n")
         }
-        Output::Attach(o) => o
-            .files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Output::Attach(o) => {
+            let mut lines: Vec<String> = o.files.iter().map(|file| file.path.clone()).collect();
+            for blob in &o.blobs {
+                lines.push(format!(
+                    "blob {} ({}, store {}, {})",
+                    blob.name,
+                    crate::attachments::human_size(blob.bytes),
+                    blob.store,
+                    blob.sha256
+                ));
+            }
+            lines.join("\n")
+        }
         Output::Detach(o) if o.publication.is_some() => {
             let publication = o.publication.as_ref().expect("present");
             let mut text = match publication.cause {
@@ -1340,6 +1357,30 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             o.path
         ),
         Output::Detach(o) => format!("recorded {} as detached; no file was present", o.name),
+        Output::BlobCheck(o) => format!(
+            "{} {} [{}]: store={} local={} remote={} (candidates={})",
+            o.id, o.name, o.state, o.store, o.local_state, o.remote_state, o.remote_candidates
+        ),
+        Output::BlobRepair(o) => format!(
+            "{} {}: repaired {} ({} bytes)",
+            o.id, o.name, o.repaired_path, o.bytes
+        ),
+        Output::BlobPrune(o) => format!(
+            "{} {}: {} (removed={})",
+            o.store, o.sha256, o.mode, o.removed
+        ),
+        Output::BlobGc(o) => format!(
+            "{}: complete={} referenced={} candidate_orphans={} gaps={}",
+            o.store,
+            o.complete,
+            o.referenced_digests.len(),
+            o.candidate_orphans.len(),
+            o.gaps.len()
+        ),
+        Output::BlobMigrate(o) => format!(
+            "{} {}: migrated to {} ({}) [{}]",
+            o.id, o.name, o.store, o.sha256, o.publication.state
+        ),
     }
 }
 

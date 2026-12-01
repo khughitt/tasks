@@ -1901,3 +1901,2052 @@ fn task_revision_guards_empty_and_changed_child_inputs() {
     );
     assert_eq!(notes(&env, &dir, &parent), ["empty set verified"]);
 }
+
+fn append_raw_note(dir: &Path, id: &str, text: &str) {
+    let path = dir.join(format!("tasks/{id}.md"));
+    let mut raw = std::fs::read_to_string(&path).unwrap();
+    raw.push_str(&format!("- 2026-12-01T12:00:00Z (fixture): {text}\n"));
+    std::fs::write(&path, raw).unwrap();
+}
+
+fn valid_blob_note(name: &str, store: &str) -> String {
+    format!(
+        r#"blob: {{"version":1,"name":"{name}","bytes":3145728,"sha256":"{}","store":"{store}","caption":"Captured evidence"}}"#,
+        "a".repeat(64)
+    )
+}
+
+#[test]
+fn blob_declaration_rejects_forged_user_notes_and_edit_bypass() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let id = id_of(env.json(&dir, &["add", "T"]));
+    let forged = valid_blob_note("capture.bin", "tasks-private");
+
+    // Direct `tasks note` must reject blob: notes (valid JSON or malformed).
+    for bad in [forged.as_str(), "blob:not-json", "blob: {}"] {
+        let out = env.cmd(&dir).args(["note", &id, bad]).output().unwrap();
+        assert!(!out.status.success(), "note should reject {bad}");
+    }
+
+    // `tasks note --stdin` must reject blob: notes.
+    let out = env
+        .cmd(&dir)
+        .args(["note", &id, "--stdin"])
+        .write_stdin(format!("ordinary line\n{forged}\n"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "note --stdin should reject blob:");
+
+    // `tasks attach --note` must reject blob: notes.
+    let small = write(&dir.join("scratch/small.txt"), b"ok");
+    let out = env
+        .cmd(&dir)
+        .args(["attach", &id, small.to_str().unwrap(), "--note", &forged])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "attach --note should reject blob:");
+
+    // `tasks done` completion message must reject blob: notes.
+    let out = env.cmd(&dir).args(["done", &id, &forged]).output().unwrap();
+    assert!(!out.status.success(), "done should reject blob:");
+
+    // Ordinary prose not starting with `blob:` succeeds.
+    env.json(&dir, &["note", &id, "Blob note: ordinary prose"]);
+    assert_eq!(notes(&env, &dir, &id), ["Blob note: ordinary prose"]);
+}
+
+fn check_json(env: &TestEnv, dir: &Path) -> (bool, serde_json::Value) {
+    let out = env.cmd(dir).args(["check"]).output().unwrap();
+    let val: serde_json::Value = if out.stdout.is_empty() {
+        serde_json::json!({"errors": [], "warnings": []})
+    } else {
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    (out.status.success(), val)
+}
+
+#[test]
+fn blob_declaration_strict_schema_and_conflicting_ownership() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+
+    // Strictness: malformed versions, duplicate/unknown keys, bad digest/name/store/size.
+    let sha = "a".repeat(64);
+    let bad_cases = [
+        format!(
+            r#"blob: {{"version":2,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private","extra":true}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{}","store":"tasks-private"}}"#,
+            "A".repeat(64)
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":".bad","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"Bad_Store"}}"#
+        ),
+        format!(
+            r#"blob: {{"version":1,"name":"a.bin","bytes":-1,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+        format!(
+            r#"blob:{{"version":1,"name":"a.bin","bytes":10,"sha256":"{sha}","store":"tasks-private"}}"#
+        ),
+    ];
+    for (idx, bad) in bad_cases.iter().enumerate() {
+        let id = id_of(env.json(&dir, &["add", &format!("Bad {idx}")]));
+        append_raw_note(&dir, &id, bad);
+        let raw_before = std::fs::read(dir.join(format!("tasks/{id}.md"))).unwrap();
+        let _ = env.json(&dir, &["show", &id]);
+        let raw_after = std::fs::read(dir.join(format!("tasks/{id}.md"))).unwrap();
+        assert_eq!(raw_before, raw_after, "read must preserve original bytes");
+        let (ok, check) = check_json(&env, &dir);
+        assert!(!ok, "case {idx} should exit 1");
+        assert!(
+            check["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == id && e["kind"] == "blob_declaration_invalid"),
+            "case {idx} ({bad}) should fail check: {check}"
+        );
+    }
+
+    // Conflicting live ownership in either order.
+    let id1 = id_of(env.json(&dir, &["add", "OrdThenBlob"]));
+    let src = write(&dir.join("scratch/a.bin"), b"abc");
+    env.json(&dir, &["attach", &id1, src.to_str().unwrap()]);
+    append_raw_note(&dir, &id1, &valid_blob_note("a.bin", "tasks-private"));
+    let (ok1, check1) = check_json(&env, &dir);
+    assert!(!ok1);
+    assert!(
+        check1["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id1 && e["kind"] == "attachment_ownership_conflict"),
+        "ordinary -> blob conflict expected: {check1}"
+    );
+
+    let id2 = id_of(env.json(&dir, &["add", "BlobThenOrd"]));
+    append_raw_note(&dir, &id2, &valid_blob_note("b.bin", "tasks-private"));
+    // Attempting to attach an ordinary file over a live blob name must fail.
+    let src_b = write(&dir.join("scratch/b.bin"), b"xyz");
+    let out = env
+        .cmd(&dir)
+        .args(["attach", &id2, src_b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "attach over live blob must fail");
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "attachment_exists", "{err}");
+
+    // Forged attached note after live blob also reports conflict in check.
+    write(&stored(&dir, &id2, "b.bin"), b"xyz");
+    append_raw_note(&dir, &id2, "attached: b.bin (3 bytes)");
+    let (ok2, check2) = check_json(&env, &dir);
+    assert!(!ok2);
+    assert!(
+        check2["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id2 && e["kind"] == "attachment_ownership_conflict"),
+        "blob -> ordinary conflict expected: {check2}"
+    );
+
+    // Detach releases blob ownership so reuse as ordinary attachment is clean.
+    let id3 = id_of(env.json(&dir, &["add", "BlobDetachReuse"]));
+    append_raw_note(&dir, &id3, &valid_blob_note("c.bin", "tasks-private"));
+    append_raw_note(&dir, &id3, "detached: c.bin: replaced by small file");
+    let src_c = write(&dir.join("scratch/c.bin"), b"new");
+    env.json(&dir, &["attach", &id3, src_c.to_str().unwrap()]);
+    let (_, check3) = check_json(&env, &dir);
+    assert!(
+        !check3["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id3),
+        "detach + reuse should have no errors for {id3}: {check3}"
+    );
+}
+
+#[test]
+fn blob_declaration_config_and_missing_host_binding() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let id = id_of(env.json(&dir, &["add", "HistoricalStore"]));
+    append_raw_note(&dir, &id, &valid_blob_note("big.bin", "legacy-store"));
+
+    // No host binding configured and no [attachments].store configured: metadata reads and check still pass.
+    let shown = env.json(&dir, &["show", &id]);
+    assert_eq!(shown["task"]["id"], id);
+    let check = env.check(&dir);
+    assert!(
+        !check["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id),
+        "missing host binding must not fail metadata check: {check}"
+    );
+
+    // Valid project [attachments].store parses cleanly.
+    let config_path = dir.join("tasks/.config.toml");
+    let orig_config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!("{orig_config}\n[attachments]\nstore = \"tasks-private\"\n"),
+    )
+    .unwrap();
+    env.json(&dir, &["show", &id]);
+
+    // Invalid project [attachments].store fails config parse.
+    std::fs::write(
+        &config_path,
+        format!("{orig_config}\n[attachments]\nstore = \"Bad_Store\"\n"),
+    )
+    .unwrap();
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+    std::fs::write(&config_path, &orig_config).unwrap();
+
+    // Valid host [blob_stores.<id>] parses cleanly.
+    let host_cfg = env.home.path().join(".config/tasks/config.toml");
+    let cache = env.home.path().join("blob-cache");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 1073741824\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+    env.json(&dir, &["show", &id]);
+
+    // Relative cache_dir fails host config parse.
+    write(
+        &host_cfg,
+        b"[blob_stores.tasks-private]\ncache_dir = \"relative/cache\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 1024\n",
+    );
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+
+    // Zero reserve_bytes fails host config parse.
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = 0\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+    let out = env.cmd(&dir).args(["show", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "config", "{err}");
+}
+
+fn setup_blob_env(
+    max_bytes: u64,
+    reserve_bytes: u64,
+    about_queue: serde_json::Value,
+) -> (TestEnv, PathBuf, PathBuf, PathBuf) {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    // Enable git commit so publication verification runs end-to-end.
+    git(&dir, &["init", "-b", "main"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "init"]);
+
+    let cfg = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "\n[git]\ncommit = true\n\n[attachments]\nmax_bytes = {max_bytes}\nstore = \"tasks-private\"\n"
+    ));
+    std::fs::write(&cfg, text).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "enable blob store"]);
+
+    let cache_dir = env.home.path().join("blob-cache");
+    let fake_dir = env.home.path().join("fake-rclone");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "config": {
+                "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+            },
+            "about_queue": about_queue
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let host_cfg = env.home.path().join(".config/tasks/config.toml");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = {reserve_bytes}\n",
+            cache_dir.display()
+        )
+        .as_bytes(),
+    );
+    (env, dir, cache_dir, fake_dir)
+}
+
+fn blob_cmd(env: &TestEnv, dir: &Path, fake_dir: &Path) -> assert_cmd::Command {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+    let mut cmd = env.cmd(dir);
+    cmd.env("TASKS_RCLONE_BIN", script);
+    cmd.env("FAKE_RCLONE_DIR", fake_dir);
+    cmd
+}
+
+#[test]
+fn blob_attach_mixed_order_collisions_and_unchanged_small_json() {
+    let (env, dir, _cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Mixed"]));
+
+    // Small-file-only batch keeps exact existing JSON shape (no `blobs`, no `publication`).
+    let s0 = write(&dir.join("scratch/tiny.txt"), b"tiny");
+    let out_small: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["attach", &id, s0.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert!(out_small.get("blobs").is_none(), "{out_small}");
+    assert!(out_small.get("publication").is_none(), "{out_small}");
+    assert_eq!(out_small["files"].as_array().unwrap().len(), 1);
+
+    // Mixed batch preserves argument order in both `files` and `blobs` and commits atomically.
+    let s1 = write(&dir.join("scratch/s1.txt"), b"one");
+    let b1_bytes = vec![0x41u8; 64];
+    let b1 = write(&dir.join("scratch/b1.bin"), &b1_bytes);
+    let s2 = write(&dir.join("scratch/s2.txt"), b"two");
+    let b2_bytes = vec![0x42u8; 80];
+    let b2 = write(&dir.join("scratch/b2.bin"), &b2_bytes);
+
+    let out_mixed: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args([
+                "attach",
+                &id,
+                s1.to_str().unwrap(),
+                b1.to_str().unwrap(),
+                s2.to_str().unwrap(),
+                b2.to_str().unwrap(),
+                "--caption",
+                "mixed batch",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let file_names: Vec<&str> = out_mixed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    let blob_names: Vec<&str> = out_mixed["blobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(file_names, vec!["s1.txt", "s2.txt"]);
+    assert_eq!(blob_names, vec!["b1.bin", "b2.bin"]);
+    assert_eq!(out_mixed["blobs"][0]["bytes"], 64);
+    assert_eq!(out_mixed["blobs"][0]["store"], "tasks-private");
+    assert_eq!(out_mixed["blobs"][0]["caption"], "mixed batch");
+    assert_eq!(
+        out_mixed["publication"]["state"], "published",
+        "{out_mixed}"
+    );
+    assert!(out_mixed["publication"]["commit"].as_str().is_some());
+
+    // Duplicate name against live blob fails before mutating records.
+    let dup = write(&dir.join("scratch/dup/b1.bin"), b"small");
+    let out_dup = blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, dup.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out_dup.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out_dup.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "attachment_exists", "{err}");
+}
+
+#[test]
+fn blob_attach_quota_refusal_item_two_lands_no_subset() {
+    let b1_bytes = vec![0x51u8; 64];
+    let b2_bytes = vec![0x52u8; 64];
+    // Encrypted size for 64 bytes = 64 + 32 + 16 = 112; reserve = 1000 -> needs 1112.
+    let (env, dir, _cache_dir, fake_dir) = setup_blob_env(
+        32,
+        1000,
+        serde_json::json!([{ "free": 1112 }, { "free": 1111 }]),
+    );
+    let id = id_of(env.json(&dir, &["add", "QuotaItemTwo"]));
+    let s1 = write(&dir.join("scratch/small.txt"), b"ok");
+    let b1 = write(&dir.join("scratch/b1.bin"), &b1_bytes);
+    let b2 = write(&dir.join("scratch/b2.bin"), &b2_bytes);
+
+    let out = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            s1.to_str().unwrap(),
+            b1.to_str().unwrap(),
+            b2.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "item 2 quota refusal must fail batch"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("b1.bin") && stderr.contains("b2.bin") && stderr.contains("sha256"),
+        "error must report staged cache paths for recovery: {stderr}"
+    );
+    // No subset of names landed (neither small.txt nor b1.bin).
+    assert!(notes(&env, &dir, &id).is_empty());
+    assert!(!stored(&dir, &id, "small.txt").exists());
+}
+
+#[test]
+fn blob_attach_stdin_failed_retry_from_cache_path_without_second_staging() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let payload = vec![0x66u8; 96];
+    let want_sha = format!("{:x}", sha2::Sha256::digest(&payload));
+    // First attempt: quota 0 -> stages into cache, then fails remote upload and reports cache path.
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 0 }]));
+    let id = id_of(env.json(&dir, &["add", "StdinRetry"]));
+
+    let first = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            "-",
+            "--name",
+            "stream.bin",
+            "--caption",
+            "from stdin",
+            "--note",
+            "caller note",
+        ])
+        .write_stdin(payload.clone())
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let cache_path = cache_dir
+        .join("sha256")
+        .join(&want_sha[..2])
+        .join(&want_sha);
+    assert!(cache_path.is_file(), "staged blob must remain in cache");
+    let first_err = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        first_err.contains(&cache_path.display().to_string()),
+        "failure must report cache path: {first_err}"
+    );
+    assert!(notes(&env, &dir, &id).is_empty());
+
+    // Now restore quota and make staging directory read-only so a second staging file is impossible!
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "config": {
+                "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+            },
+            "about_queue": [{ "free": 999_999_999 }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let staging_dir = cache_dir.join("staging");
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let retry = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            cache_path.to_str().unwrap(),
+            "--name",
+            "stream.bin",
+            "--caption",
+            "from stdin",
+            "--note",
+            "caller note",
+        ])
+        .output()
+        .unwrap();
+    // Restore staging dir perms before asserting so TempDir cleanup succeeds.
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(
+        retry.status.success(),
+        "cache-path retry must succeed without staging: {}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(out["blobs"][0]["name"], "stream.bin");
+    assert_eq!(out["blobs"][0]["sha256"], want_sha);
+    assert_eq!(out["blobs"][0]["caption"], "from stdin");
+    assert_eq!(out["publication"]["state"], "published");
+    let task_notes = notes(&env, &dir, &id);
+    assert!(
+        task_notes
+            .iter()
+            .any(|n| n.starts_with("blob: ") && n.contains("stream.bin"))
+    );
+    assert!(task_notes.iter().any(|n| n == "caller note"));
+}
+
+#[test]
+fn blob_read_two_hosts_cold_list_offline_export_doc_nofetch_and_utf8() {
+    let (env1, dir, _cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "ReadTest"]));
+
+    let text_payload = "hello verified blob document across chunks\n".repeat(4);
+    let mut bin_payload = vec![b'a'; 64];
+    bin_payload.push(0xFF); // Invalid final UTF-8 byte!
+
+    let text_src = write(&dir.join("scratch/doc.txt"), text_payload.as_bytes());
+    let bin_src = write(&dir.join("scratch/bin.dat"), &bin_payload);
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            text_src.to_str().unwrap(),
+            bin_src.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    env1.json(
+        &dir,
+        &[
+            "edit",
+            &id,
+            "--ref",
+            "doc-ref (context): files:doc.txt",
+            "--ref",
+            "bin-ref (context): files:bin.dat",
+        ],
+    );
+
+    // Host 2: separate HOME/config/cache pointing at the same records checkout and fake remote.
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    // Cold offline `show` on Host 2 lists blobs with cached=false and makes ZERO network calls.
+    let _ = std::fs::remove_file(fake_dir.join("calls.jsonl"));
+    let shown: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let blobs = shown["blobs"].as_array().expect("show must expose blobs");
+    assert_eq!(blobs.len(), 2, "{shown}");
+    assert!(blobs.iter().all(|b| b["cached"] == false), "{blobs:?}");
+    assert!(
+        !fake_dir.join("calls.jsonl").exists(),
+        "metadata show must make zero remote calls"
+    );
+
+    // Cold `doc --no-fetch` fails explicitly with zero network calls.
+    let no_fetch = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref", "--no-fetch"])
+        .output()
+        .unwrap();
+    assert!(!no_fetch.status.success());
+    assert!(no_fetch.stdout.is_empty());
+    assert!(!fake_dir.join("calls.jsonl").exists());
+
+    // First `doc` fetches on demand, verifies, and streams exact UTF-8 bytes.
+    let doc_out = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(doc_out, text_payload.as_bytes());
+
+    // Subsequent `doc --no-fetch` succeeds offline from warm cache with zero network calls!
+    let _ = std::fs::remove_file(fake_dir.join("calls.jsonl"));
+    let warm_doc = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "doc-ref", "--no-fetch"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(warm_doc, text_payload.as_bytes());
+    assert!(!fake_dir.join("calls.jsonl").exists());
+
+    // Binary document with invalid final UTF-8 byte fails `doc` with zero stdout.
+    let bad_doc = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["doc", &id, "bin-ref"])
+        .output()
+        .unwrap();
+    assert!(!bad_doc.status.success());
+    assert!(bad_doc.stdout.is_empty(), "zero stdout on invalid UTF-8");
+    let err: serde_json::Value = serde_json::from_slice(&bad_doc.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "ref_not_text", "{err}");
+
+    // Export to file, stdout pipe, and --verify on Host 2.
+    let dest = env2.home.path().join("exported.dat");
+    let exp_file: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["export", &id, "bin.dat", "-o", dest.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(exp_file["integrity"]["passed"], true);
+    assert_eq!(std::fs::read(&dest).unwrap(), bin_payload);
+
+    let exp_pipe = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(exp_pipe, bin_payload);
+
+    let exp_verify: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["export", &id, "bin.dat", "--verify"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(exp_verify["integrity"]["passed"], true);
+
+    // Corrupt Host 2's cache: export fails integrity, writes zero stdout, and preserves existing dest!
+    let bin_sha = format!("{:x}", sha2::Sha256::digest(&bin_payload));
+    let cached_bin = cache2.join("sha256").join(&bin_sha[..2]).join(&bin_sha);
+    std::fs::write(&cached_bin, vec![0x00u8; bin_payload.len()]).unwrap();
+    std::fs::write(&dest, b"previous-destination-content").unwrap();
+
+    let corrupt_file = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", dest.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!corrupt_file.status.success());
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        b"previous-destination-content",
+        "destination must be preserved on integrity failure"
+    );
+    let corrupt_pipe = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "bin.dat", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(!corrupt_pipe.status.success());
+    assert!(
+        corrupt_pipe.stdout.is_empty(),
+        "zero stdout on corrupt cache"
+    );
+}
+
+#[test]
+fn blob_read_pinned_historical_after_detach_reuse_and_host_loss() {
+    let (env1, dir, cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "HistoricalBlob"]));
+
+    let v1 = vec![0x11u8; 64];
+    let v2 = vec![0x22u8; 80];
+    let src1 = write(&dir.join("scratch/artifact.bin"), &v1);
+    let out1: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env1, &dir, &fake_dir)
+            .args(["attach", &id, src1.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let c1 = out1["publication"]["commit"].as_str().unwrap().to_string();
+
+    // Detach and reuse the same logical name with v2.
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args(["detach", &id, "artifact.bin", "superseded by v2"])
+        .assert()
+        .success();
+    let src2 = write(&dir.join("scratch/v2/artifact.bin"), &v2);
+    let out2: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env1, &dir, &fake_dir)
+            .args(["attach", &id, src2.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let c2 = out2["publication"]["commit"].as_str().unwrap().to_string();
+
+    // Lose original source files and Host 1's entire cache.
+    std::fs::remove_file(&src1).unwrap();
+    std::fs::remove_file(&src2).unwrap();
+    std::fs::remove_dir_all(&cache1).unwrap();
+
+    // Cold Host 2 recovers both historical C1 and C2 cleanly!
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    let out_v1 = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "artifact.bin", "--at", &c1, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_v1, v1);
+
+    let out_v2 = blob_cmd(&env2, &dir, &fake_dir)
+        .args(["export", &id, "artifact.bin", "--at", &c2, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_v2, v2);
+}
+
+#[test]
+fn blob_maintenance_check_repair_prune_abandon_and_gc() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MaintTest"]));
+    let payload = vec![0x77u8; 96];
+    let sha = format!("{:x}", sha2::Sha256::digest(&payload));
+    let src = write(&dir.join("scratch/maint.bin"), &payload);
+
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+
+    // 1. Healthy local + remote -> present_local (exit 0).
+    let chk: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "check", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(chk["state"], "present_local", "{chk}");
+    assert_eq!(chk["local_state"], "verified");
+    assert_eq!(chk["remote_candidates"], 1);
+
+    // 2. Corrupt local cache -> check exits 1 with state="corrupt".
+    let obj_path = cache_dir.join("sha256").join(&sha[..2]).join(&sha);
+    std::fs::write(&obj_path, vec![0x00u8; 96]).unwrap();
+    let corrupt_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!corrupt_out.status.success());
+    let corrupt_json: serde_json::Value = serde_json::from_slice(&corrupt_out.stdout).unwrap();
+    assert_eq!(corrupt_json["state"], "corrupt", "{corrupt_json}");
+
+    // 3. Repair preserves suspect bytes and installs verified replacement.
+    let rep: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "repair", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let preserved = PathBuf::from(rep["preserved_path"].as_str().unwrap());
+    assert!(preserved.is_file(), "suspect bytes must be preserved");
+    assert_eq!(std::fs::read(&preserved).unwrap(), vec![0x00u8; 96]);
+    assert_eq!(std::fs::read(&obj_path).unwrap(), payload);
+
+    // 4. Normal prune proves remote copy and removes local cache; check now says remote_present (exit 0).
+    let pruned: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "prune", "tasks-private", &sha])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(pruned["removed"], true);
+    assert!(pruned["verified_remote_candidate"].as_str().is_some());
+    assert!(!obj_path.exists());
+
+    let remote_only: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "check", &id, "maint.bin"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(remote_only["state"], "remote_present", "{remote_only}");
+
+    // 5. GC report classifies referenced vs candidate_orphan without deleting anything.
+    let orphan_sha = "f".repeat(64);
+    let orphan_name = format!("{orphan_sha}.orphan-uuid");
+    std::fs::write(fake_dir.join("objects").join(&orphan_name), b"orphan").unwrap();
+    let gc: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "gc", "tasks-private"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(gc["complete"], true, "{gc}");
+    assert!(
+        gc["referenced_digests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == &sha)
+    );
+    assert_eq!(gc["candidate_orphans"], serde_json::json!([orphan_name]));
+    assert!(
+        fake_dir.join("objects").join(&orphan_name).is_file(),
+        "gc must never delete remote bytes"
+    );
+
+    // 6. --abandon refuses referenced digest, succeeds on unreferenced stranded cache entry.
+    let bad_abandon = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "prune", "tasks-private", &sha, "--abandon"])
+        .output()
+        .unwrap();
+    assert!(!bad_abandon.status.success());
+
+    let stranded_path = cache_dir
+        .join("sha256")
+        .join(&orphan_sha[..2])
+        .join(&orphan_sha);
+    write(&stranded_path, b"stranded-stdin");
+    let ok_abandon: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "prune", "tasks-private", &orphan_sha, "--abandon"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(ok_abandon["mode"], "abandon");
+    assert_eq!(ok_abandon["removed"], true);
+    assert!(!stranded_path.exists());
+
+    // 7. Missing remote + absent local -> check exits 1 with state="missing".
+    for entry in std::fs::read_dir(fake_dir.join("objects")).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let missing_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!missing_out.status.success());
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing_out.stdout).unwrap();
+    assert_eq!(missing_json["state"], "missing", "{missing_json}");
+
+    // 8. Auth failure -> check exits 1 with state="unknown" and remote_state="auth_error".
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "list_override": { "code": 1, "stderr": "401 Unauthorized" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let auth_out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert!(!auth_out.status.success());
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_out.stdout).unwrap();
+    assert_eq!(auth_json["state"], "unknown", "{auth_json}");
+    assert_eq!(auth_json["remote_state"], "auth_error", "{auth_json}");
+}
+
+fn isolated_cmd(home: &std::path::Path, bin: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.env_clear();
+    for (k, v) in common::isolated_env(home) {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
+fn git_head(env: &TestEnv, dir: &std::path::Path) -> String {
+    let out = isolated_cmd(env.home.path(), "git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git rev-parse HEAD failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn find_real_rclone(env: &TestEnv) -> String {
+    let out = isolated_cmd(env.home.path(), "which")
+        .arg("rclone")
+        .output()
+        .expect("check rclone");
+    assert!(
+        out.status.success(),
+        "rclone must be installed for real crypt-over-local tests"
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn blob_maintenance_migrate_protects_and_verifies_exports() {
+    let (env, dir, _cache_dir, fake_dir) =
+        setup_blob_env(64, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MigrateTest"]));
+    let bytes = b"ordinary-attachment-to-migrate";
+    let src = write(&dir.join("scratch/legacy.bin"), bytes);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+    let old_commit = git_head(&env, &dir);
+
+    // Protected retained manifest name is refused.
+    let bad = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "blob",
+            "migrate",
+            &id,
+            "retained-manifest-abc.json",
+            "--at",
+            &old_commit,
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+
+    // Eligible ordinary attachment migrates cleanly and removes working Git file.
+    let mig: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "migrate", &id, "legacy.bin", "--at", &old_commit])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(mig["publication"]["state"], "published", "{mig}");
+    assert!(!stored(&dir, &id, "legacy.bin").exists());
+
+    // Old pinned commit and new commit both export identical bytes!
+    let old_exp = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "legacy.bin", "--at", &old_commit, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(old_exp, bytes);
+
+    let new_commit = mig["publication"]["commit"].as_str().unwrap();
+    let new_exp = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "legacy.bin", "--at", new_commit, "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(new_exp, bytes);
+}
+
+#[test]
+fn blob_round_trip_real_crypt_over_local_no_spooling_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (env1, dir, cache1, _unused_fake) =
+        setup_blob_env(65_536, 10_000, serde_json::json!([{ "free": 0 }]));
+    let real_rclone = find_real_rclone(&env1);
+    let id = id_of(env1.json(&dir, &["add", "RealCryptRoundTrip"]));
+
+    // Build an isolated real rclone crypt-over-local configuration.
+    let rclone_root = env1.home.path().join("rclone-real");
+    let remote_dir = rclone_root.join("backing-blobs");
+    let watched_tmp = rclone_root.join("watched-tmp");
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::create_dir_all(&watched_tmp).unwrap();
+
+    let obscure = |secret: &str| -> String {
+        let out = isolated_cmd(env1.home.path(), &real_rclone)
+            .args(["obscure", secret])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let pw = obscure("test-passphrase-for-blob-tier");
+    let salt = obscure("test-salt-for-blob-tier");
+    let rclone_conf = rclone_root.join("rclone.conf");
+    std::fs::write(
+        &rclone_conf,
+        format!(
+            "[gdrive]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = gdrive:{}\npassword = {pw}\npassword2 = {salt}\n",
+            remote_dir.display()
+        ),
+    )
+    .unwrap();
+
+    // Wrapper delegates everything except `about` (which local backend lacks) to real rclone.
+    // For `rcat`, pin both --temp-dir and TMPDIR to `watched_tmp` so inotify verifies zero spooling.
+    let other_tmp = rclone_root.join("other-tmp");
+    std::fs::create_dir_all(&other_tmp).unwrap();
+    let quota_file = rclone_root.join("quota.json");
+    std::fs::write(&quota_file, r#"{"free": 0}"#).unwrap();
+    let wrapper = rclone_root.join("rclone-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"rcat\" ]; then\n  export TMPDIR='{}'\n  exec '{}' --config '{}' --temp-dir '{}' \"$@\"\nfi\nexport TMPDIR='{}'\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
+            quota_file.display(),
+            watched_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            watched_tmp.display(),
+            other_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            other_tmp.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Point host config at the real crypt remote root (the provisioned flat directory).
+    let host_cfg = env1.home.path().join(".config/tasks/config.toml");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache1.display()
+        )
+        .as_bytes(),
+    );
+
+    // Step 1: Above-threshold payload (200 KiB) via stdin fails quota=0 after staging into cache.
+    let payload: Vec<u8> = (0..(200 * 1024))
+        .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let want_sha = format!("{:x}", sha2::Sha256::digest(&payload));
+
+    let first = env1
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["attach", &id, "-", "--name", "real-stream.bin"])
+        .write_stdin(payload.clone())
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let cache_path = cache1.join("sha256").join(&want_sha[..2]).join(&want_sha);
+    assert!(cache_path.is_file());
+
+    // Step 2: Restore quota, lock cache staging dir read-only, start Linux inotify watch on
+    // `watched_tmp`, and run cache-path retry uploading to real crypt-over-local rclone!
+    std::fs::write(&quota_file, r#"{"free": 1000000000}"#).unwrap();
+    let staging_dir = cache1.join("staging");
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(inotify_fd >= 0, "inotify_init1 failed");
+    let c_watch = std::ffi::CString::new(watched_tmp.to_str().unwrap()).unwrap();
+    let wd = unsafe {
+        libc::inotify_add_watch(
+            inotify_fd,
+            c_watch.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY | libc::IN_Q_OVERFLOW,
+        )
+    };
+    assert!(wd >= 0, "inotify_add_watch failed");
+
+    let retry = env1
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args([
+            "attach",
+            &id,
+            cache_path.to_str().unwrap(),
+            "--name",
+            "real-stream.bin",
+        ])
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Drain inotify events: require zero file creation, move-in, modify, or overflow events!
+    let mut ev_buf = [0u8; 4096];
+    let n = unsafe { libc::read(inotify_fd, ev_buf.as_mut_ptr().cast(), ev_buf.len()) };
+    unsafe {
+        libc::close(inotify_fd);
+    }
+    if n > 0 {
+        let mut names = Vec::new();
+        let mut off = 0usize;
+        while off + std::mem::size_of::<libc::inotify_event>() <= n as usize {
+            let ev: libc::inotify_event =
+                unsafe { std::ptr::read_unaligned(ev_buf.as_ptr().add(off).cast()) };
+            let name_start = off + std::mem::size_of::<libc::inotify_event>();
+            let name_end = (name_start + ev.len as usize).min(n as usize);
+            let raw = &ev_buf[name_start..name_end];
+            let name = String::from_utf8_lossy(raw)
+                .trim_end_matches('\0')
+                .to_string();
+            names.push(format!("mask=0x{:x} name={name:?}", ev.mask));
+            off = name_end;
+        }
+        panic!(
+            "rclone or tasks created/wrote transient file in watched temp dir: {names:?}; retry status={:?} stderr={}",
+            retry.status,
+            String::from_utf8_lossy(&retry.stderr)
+        );
+    }
+    assert!(
+        retry.status.success(),
+        "real crypt retry failed: {}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+
+    // Step 3: Discard Host 1's cache completely and recover exact bytes on cold Host 2!
+    std::fs::remove_dir_all(&cache1).unwrap();
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+
+    let recovered = env2
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["export", &id, "real-stream.bin", "-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(recovered.len(), payload.len());
+    assert_eq!(format!("{:x}", sha2::Sha256::digest(&recovered)), want_sha);
+}
+
+#[test]
+fn blob_review_fix_same_digest_batch_no_deadlock() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "SameDigestBatch"]));
+    let payload = vec![0x91u8; 64];
+    let f1 = write(&dir.join("scratch/copy1.bin"), &payload);
+    let f2 = write(&dir.join("scratch/copy2.bin"), &payload);
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+    let mut child = env
+        .raw(&dir)
+        .env("TASKS_RCLONE_BIN", script)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id, f1.to_str().unwrap(), f2.to_str().unwrap()])
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("same-digest multi-blob attach deadlocked!");
+    };
+    assert!(status.success(), "same-digest batch must succeed: {status}");
+    let out = child.wait_with_output().unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(val["blobs"].as_array().unwrap().len(), 2);
+    assert_eq!(val["blobs"][0]["sha256"], val["blobs"][1]["sha256"]);
+}
+
+#[test]
+fn blob_review_fix_multipart_detach_then_blob_reuse_and_detach() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(512, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let cfg = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str("multipart_validators = []\n");
+    std::fs::write(&cfg, text).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "enable multipart validators"]);
+
+    let id = id_of(env.json(&dir, &["add", "MpThenBlob"]));
+    let mp_src = write(
+        &dir.join("scratch/report.txt"),
+        "line\n".repeat(150).as_bytes(),
+    );
+    env.json(
+        &dir,
+        &["attach", &id, mp_src.to_str().unwrap(), "--multipart"],
+    );
+    env.json(&dir, &["detach", &id, "report.txt", "replace with blob"]);
+
+    let blob_src = write(&dir.join("scratch/report.txt"), &[0xABu8; 600]);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, blob_src.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let det: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["detach", &id, "report.txt", "remove blob"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(det["name"], "report.txt");
+    let shown = env.json(&dir, &["show", &id]);
+    assert!(
+        shown.get("blobs").is_none() || shown["blobs"].as_array().unwrap().is_empty(),
+        "blob must be detached, not left live: {shown}"
+    );
+}
+
+#[test]
+fn blob_review_fix_inventory_no_synthetic_path_and_pretty_blobs() {
+    let (env1, dir, _cache1, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env1.json(&dir, &["add", "InventoryBlobs"]));
+    let s1 = write(&dir.join("scratch/refd.bin"), &[0x31u8; 64]);
+    let s2 = write(&dir.join("scratch/unrefd.bin"), &[0x32u8; 64]);
+    blob_cmd(&env1, &dir, &fake_dir)
+        .args(["attach", &id, s1.to_str().unwrap(), s2.to_str().unwrap()])
+        .assert()
+        .success();
+    env1.json(
+        &dir,
+        &["edit", &id, "--ref", "r1 (context): files:refd.bin"],
+    );
+
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+    let shown: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let inv = shown["inventory"].as_array().unwrap();
+    let r1 = inv
+        .iter()
+        .find(|r| r["reference"] == "files:refd.bin")
+        .expect("referenced blob in inventory");
+    assert_eq!(r1["status"], "not_local", "{r1}");
+    assert!(
+        r1.get("path").is_none(),
+        "must not synthesize ordinary path: {r1}"
+    );
+
+    let r2 = inv
+        .iter()
+        .find(|r| r["reference"] == "files:unrefd.bin")
+        .expect("unreferenced blob must appear in inventory");
+    assert_eq!(r2["status"], "not_local", "{r2}");
+    assert!(
+        r2.get("path").is_none(),
+        "must not synthesize ordinary path: {r2}"
+    );
+
+    let pretty = String::from_utf8(
+        blob_cmd(&env2, &dir, &fake_dir)
+            .args(["show", &id, "--pretty"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        pretty.contains("refd.bin") && pretty.contains("unrefd.bin"),
+        "{pretty}"
+    );
+}
+
+#[test]
+fn blob_review_fix_migrate_journal_recovery_and_over_cap_legacy() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(128, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "MigrateRecover"]));
+    let bytes = vec![0x44u8; 96];
+    let src = write(&dir.join("scratch/old-large.bin"), &bytes);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+    let old_commit = git_head(&env, &dir);
+
+    let cfg = dir.join("tasks/.config.toml");
+    let updated = std::fs::read_to_string(&cfg)
+        .unwrap()
+        .replace("max_bytes = 128", "max_bytes = 32");
+    std::fs::write(&cfg, updated).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "lower cap"]);
+
+    let interrupted = blob_cmd(&env, &dir, &fake_dir)
+        .env("TASKS_ATTACH_STOP_AFTER", "saved")
+        .args(["blob", "migrate", &id, "old-large.bin", "--at", &old_commit])
+        .output()
+        .unwrap();
+    assert_eq!(interrupted.status.code(), Some(86));
+    assert!(
+        stored(&dir, &id, "old-large.bin").exists(),
+        "interrupted before removal"
+    );
+
+    let _ = blob_cmd(&env, &dir, &fake_dir)
+        .args(["show", &id])
+        .assert()
+        .success();
+    assert!(
+        !stored(&dir, &id, "old-large.bin").exists(),
+        "journal recovery must remove physical file atomically"
+    );
+    let (ok, check) = check_json(&env, &dir);
+    assert!(ok, "check must be clean after journal recovery: {check}");
+}
+
+#[test]
+#[ignore = "explicit multi-GiB streaming pilot; run with just test-one --test attachments -- --ignored blob_round_trip_multi_gib_streaming --nocapture"]
+fn blob_round_trip_multi_gib_streaming() {
+    use std::ffi::CString;
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn wait4_with_maxrss(mut child: std::process::Child) -> (i32, i64, Vec<u8>, Vec<u8>) {
+        let mut stdout_pipe = child.stdout.take().unwrap();
+        let mut stderr_pipe = child.stderr.take().unwrap();
+        let t_out = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let t_err = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let mut status: libc::c_int = 0;
+        let mut rusage: libc::rusage = unsafe { std::mem::zeroed() };
+        let pid = child.id() as libc::pid_t;
+        let rc = unsafe { libc::wait4(pid, &mut status, 0, &mut rusage) };
+        assert_eq!(rc, pid, "wait4 failed for pid {pid}");
+        let exit_code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            -1
+        };
+        let stdout = t_out.join().unwrap();
+        let stderr = t_err.join().unwrap();
+        // Child was already reaped by wait4; forget `child` so its Drop doesn't wait again.
+        std::mem::forget(child);
+        (exit_code, rusage.ru_maxrss, stdout, stderr)
+    }
+
+    fn drain_inotify(fd: libc::c_int) -> (Vec<String>, bool) {
+        let mut ev_buf = [0u8; 8192];
+        let mut events = Vec::new();
+        let mut overflow = false;
+        loop {
+            let n = unsafe { libc::read(fd, ev_buf.as_mut_ptr().cast(), ev_buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let mut off = 0usize;
+            while off + std::mem::size_of::<libc::inotify_event>() <= n as usize {
+                let ev: libc::inotify_event =
+                    unsafe { std::ptr::read_unaligned(ev_buf.as_ptr().add(off).cast()) };
+                if ev.mask & libc::IN_Q_OVERFLOW != 0 {
+                    overflow = true;
+                }
+                let name_start = off + std::mem::size_of::<libc::inotify_event>();
+                let name_end = name_start + ev.len as usize;
+                let name = if ev.len > 0 && name_end <= n as usize {
+                    let bytes = &ev_buf[name_start..name_end];
+                    let nul = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                    String::from_utf8_lossy(&bytes[..nul]).into_owned()
+                } else {
+                    String::new()
+                };
+                events.push(format!("mask={:#x} name={name:?}", ev.mask));
+                off = name_end;
+            }
+        }
+        unsafe {
+            libc::close(fd);
+        }
+        (events, overflow)
+    }
+
+    let (env1, dir, cache1, _) =
+        setup_blob_env(1024 * 1024, 10_000, serde_json::json!([{ "free": 0 }]));
+    let real_rclone = find_real_rclone(&env1);
+    let id = id_of(env1.json(&dir, &["add", "MultiGiB"]));
+
+    let rclone_root = env1.home.path().join("rclone-multi");
+    let remote_dir = rclone_root.join("backing");
+    let watched_tmp = rclone_root.join("watched-tmp");
+    let other_tmp = rclone_root.join("other-tmp");
+    let rcat_log = rclone_root.join("rcat.log");
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::create_dir_all(&watched_tmp).unwrap();
+    std::fs::create_dir_all(&other_tmp).unwrap();
+
+    let obscure = |s: &str| {
+        let out = isolated_cmd(env1.home.path(), &real_rclone)
+            .args(["obscure", s])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let rclone_conf = rclone_root.join("rclone.conf");
+    std::fs::write(
+        &rclone_conf,
+        format!(
+            "[gdrive]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = gdrive:{}\npassword = {}\npassword2 = {}\n",
+            remote_dir.display(),
+            obscure("multi-gib-pass"),
+            obscure("multi-gib-salt")
+        ),
+    )
+    .unwrap();
+    let quota_file = rclone_root.join("quota.json");
+    // Step 1 starts with free=0 so initial attach stages to cache1 then fails before upload.
+    std::fs::write(&quota_file, r#"{"free": 0}"#).unwrap();
+    let wrapper = rclone_root.join("wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"rcat\" ]; then\n  echo \"rcat\" >> '{}'\n  export TMPDIR='{}'\n  exec '{}' --config '{}' --temp-dir '{}' \"$@\"\nfi\nexec '{}' --config '{}' --temp-dir '{}' \"$@\"\n",
+            quota_file.display(),
+            rcat_log.display(),
+            watched_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            watched_tmp.display(),
+            real_rclone,
+            rclone_conf.display(),
+            other_tmp.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    write(
+        &env1.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache1.display()
+        )
+        .as_bytes(),
+    );
+
+    let total_mib = 2150usize;
+    let total_bytes = (total_mib as u64) * 1024 * 1024;
+    let src_path = env1.home.path().join("multi.bin");
+    let mut f = std::fs::File::create(&src_path).unwrap();
+    let mut hasher = sha2::Sha256::new();
+    let chunk = vec![0x5Au8; 1024 * 1024];
+    for _ in 0..total_mib {
+        f.write_all(&chunk).unwrap();
+        hasher.update(&chunk);
+    }
+    drop(f);
+    let want_sha = format!("{:x}", hasher.finalize());
+
+    // Step 1: Initial attach stages into cache1, then fails quota check with 0 rcat transfers.
+    let mut c1 = env1.raw(&dir);
+    c1.env("TASKS_RCLONE_BIN", &wrapper)
+        .args(["attach", &id, src_path.to_str().unwrap()]);
+    let (code1, rss1_kib, _out1, err1) = wait4_with_maxrss(c1.spawn().unwrap());
+    assert_ne!(code1, 0, "initial attach must fail on free=0 quota");
+    let err1_str = String::from_utf8_lossy(&err1);
+    let cached_path = cache1.join("sha256").join(&want_sha[..2]).join(&want_sha);
+    assert!(
+        err1_str.contains(&cached_path.display().to_string()),
+        "failure must report cache path for retry: {err1_str}"
+    );
+    assert!(cached_path.is_file(), "staged cache object must exist");
+    assert!(
+        !rcat_log.exists(),
+        "zero rcat transfer attempts before quota passes"
+    );
+
+    // Step 2: Restore quota, watch rcat's temp dir AND cache1/staging with inotify, then retry
+    // directly from the reported cache path.
+    std::fs::write(&quota_file, r#"{"free": 100000000000}"#).unwrap();
+    let staging_dir = cache1.join("staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+
+    let tmp_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(tmp_fd >= 0);
+    let tmp_c = CString::new(watched_tmp.as_os_str().as_bytes()).unwrap();
+    let tmp_wd = unsafe {
+        libc::inotify_add_watch(
+            tmp_fd,
+            tmp_c.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY,
+        )
+    };
+    assert!(tmp_wd >= 0);
+
+    let stg_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(stg_fd >= 0);
+    let stg_c = CString::new(staging_dir.as_os_str().as_bytes()).unwrap();
+    let stg_wd = unsafe {
+        libc::inotify_add_watch(
+            stg_fd,
+            stg_c.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY,
+        )
+    };
+    assert!(stg_wd >= 0);
+
+    let mut c2 = env1.raw(&dir);
+    c2.env("TASKS_RCLONE_BIN", &wrapper).args([
+        "attach",
+        &id,
+        cached_path.to_str().unwrap(),
+        "--name",
+        "multi.bin",
+    ]);
+    let (code2, rss2_kib, out2, err2) = wait4_with_maxrss(c2.spawn().unwrap());
+    let (tmp_events, tmp_overflow) = drain_inotify(tmp_fd);
+    let (stg_events, stg_overflow) = drain_inotify(stg_fd);
+
+    assert_eq!(
+        code2,
+        0,
+        "cache-path retry attach failed: {}",
+        String::from_utf8_lossy(&err2)
+    );
+    assert!(!tmp_overflow, "inotify overflow on watched_tmp");
+    assert!(
+        tmp_events.is_empty(),
+        "rcat spooled transient files into temp dir: {tmp_events:?}"
+    );
+    assert!(!stg_overflow, "inotify overflow on cache staging dir");
+    assert!(
+        stg_events.is_empty(),
+        "cache-path retry created second staging files: {stg_events:?}"
+    );
+    let rcat_attempts = std::fs::read_to_string(&rcat_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        rcat_attempts, 1,
+        "expected exactly 1 rcat transfer attempt on retry"
+    );
+
+    let out: serde_json::Value = serde_json::from_slice(&out2).unwrap();
+    assert_eq!(out["blobs"][0]["sha256"], want_sha);
+    assert_eq!(out["blobs"][0]["bytes"], total_bytes);
+
+    let max_rss_bound_kib: i64 = 512 * 1024; // 512 MiB ceiling, far below 2150 MiB object size
+    assert!(
+        rss1_kib < max_rss_bound_kib,
+        "initial stage MaxRSS {rss1_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+    assert!(
+        rss2_kib < max_rss_bound_kib,
+        "retry upload MaxRSS {rss2_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+
+    // Step 3: Discard Host 1 source and cache1 completely; recover on isolated cold Host 2.
+    std::fs::remove_file(&src_path).unwrap();
+    std::fs::remove_dir_all(&cache1).unwrap();
+
+    let env2 = TestEnv::new();
+    let cache2 = env2.home.path().join("blob-cache-host2");
+    write(
+        &env2.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"gdrive\"\nreserve_bytes = 10000\n",
+            cache2.display()
+        )
+        .as_bytes(),
+    );
+    let exported_path = env2.home.path().join("recovered.bin");
+    let mut c3 = env2.raw(&dir);
+    c3.env("TASKS_RCLONE_BIN", &wrapper).args([
+        "export",
+        &id,
+        "multi.bin",
+        "--output",
+        exported_path.to_str().unwrap(),
+    ]);
+    let (code3, rss3_kib, _out3, err3) = wait4_with_maxrss(c3.spawn().unwrap());
+    assert_eq!(
+        code3,
+        0,
+        "cold Host 2 export failed: {}",
+        String::from_utf8_lossy(&err3)
+    );
+    assert!(
+        rss3_kib < max_rss_bound_kib,
+        "cold export MaxRSS {rss3_kib} KiB exceeded {max_rss_bound_kib} KiB"
+    );
+
+    let mut exp_file = std::fs::File::open(&exported_path).unwrap();
+    let mut exp_hasher = sha2::Sha256::new();
+    let mut exp_total = 0u64;
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = exp_file.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        exp_hasher.update(&buf[..n]);
+        exp_total += n as u64;
+    }
+    assert_eq!(exp_total, total_bytes);
+    assert_eq!(format!("{:x}", exp_hasher.finalize()), want_sha);
+
+    let backing_bytes: u64 = std::fs::read_dir(&remote_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    let cache2_staging_entries = cache2
+        .join("staging")
+        .read_dir()
+        .map(|rd| rd.count())
+        .unwrap_or(0);
+    assert_eq!(
+        cache2_staging_entries, 0,
+        "no leftover staging files in cache2"
+    );
+
+    println!(
+        "MULTI_GIB_METRICS: object_bytes={total_bytes} backing_crypt_bytes={backing_bytes} stage_maxrss_kib={rss1_kib} retry_upload_maxrss_kib={rss2_kib} cold_export_maxrss_kib={rss3_kib} rcat_attempts={rcat_attempts} watched_tmp_events=0 retry_staging_events=0 sha256={want_sha}"
+    );
+}
+
+#[test]
+fn blob_revise_side_branch_merge_not_abandoned() {
+    let (env, dir, cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "SideBranchBlob"]));
+
+    // Create a side branch, attach a blob there, then merge it into main keeping main's tree (-s ours).
+    git(&dir, &["checkout", "-b", "side"]);
+    let payload = [0x61u8; 64];
+    let src = write(&dir.join("scratch/side.bin"), &payload);
+    let att: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["attach", &id, src.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let sha = att["blobs"][0]["sha256"].as_str().unwrap().to_string();
+    let side_commit = git_head(&env, &dir);
+
+    git(&dir, &["checkout", "main"]);
+    git(
+        &dir,
+        &[
+            "merge",
+            "-s",
+            "ours",
+            "side",
+            "-m",
+            "merge side keeping main tasks tree",
+        ],
+    );
+    git(&dir, &["branch", "-d", "side"]);
+
+    // Remove the remote copy so --abandon would destroy the last local copy if reachability missed it.
+    let remote_root = fake_dir.join("objects");
+    for entry in std::fs::read_dir(&remote_root).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+
+    let gc: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "gc", "tasks-private"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(gc["complete"], true, "gc should be complete: {gc}");
+    assert!(
+        gc["referenced_digests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str() == Some(sha.as_str())),
+        "side-branch commit reachable via merge parent must be referenced: {gc}"
+    );
+
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "prune", "tasks-private", &sha, "--abandon"])
+        .assert()
+        .failure();
+
+    assert!(
+        cache.join("sha256").join(&sha[..2]).join(&sha).exists(),
+        "local cache copy must remain intact after refused --abandon"
+    );
+    let exported = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "export",
+            &id,
+            "side.bin",
+            "--at",
+            &side_commit,
+            "--output",
+            "-",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(exported, payload);
+}
+
+#[test]
+fn blob_revise_concurrent_opposite_order_batches_no_deadlock() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id1 = id_of(env.json(&dir, &["add", "Batch1"]));
+    let id2 = id_of(env.json(&dir, &["add", "Batch2"]));
+
+    // Use two distinct blobs; spawn two concurrent attach processes in opposite order ([A, B] vs [B, A])
+    // repeated across a few pairs to reliably expose opposite-order lock cycles without hanging.
+    let fa = write(&dir.join("scratch/a.bin"), &[0x71u8; 64]);
+    let fb = write(&dir.join("scratch/b.bin"), &[0x72u8; 64]);
+    let rclone_bin =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+
+    let mut c1 = env.raw(&dir);
+    c1.env("TASKS_RCLONE_BIN", &rclone_bin)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id1, fa.to_str().unwrap(), fb.to_str().unwrap()]);
+
+    let mut c2 = env.raw(&dir);
+    c2.env("TASKS_RCLONE_BIN", &rclone_bin)
+        .env("FAKE_RCLONE_DIR", &fake_dir)
+        .args(["attach", &id2, fb.to_str().unwrap(), fa.to_str().unwrap()]);
+
+    let mut child1 = c1.spawn().unwrap();
+    let mut child2 = c2.spawn().unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut done1 = false;
+    let mut done2 = false;
+    while !(done1 && done2) {
+        if !done1 && child1.try_wait().unwrap().is_some() {
+            done1 = true;
+        }
+        if !done2 && child2.try_wait().unwrap().is_some() {
+            done2 = true;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child1.kill();
+            let _ = child2.kill();
+            panic!("concurrent opposite-order multi-blob batches deadlocked!");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let out1 = child1.wait_with_output().unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(
+        out1.status.success(),
+        "batch 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        out2.status.success(),
+        "batch 2 failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+}
+
+#[test]
+fn blob_revise_rejects_rclone_crypt_remote_env_override() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (env, dir, cache, _) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let real_rclone = find_real_rclone(&env);
+    let id = id_of(env.json(&dir, &["add", "EnvOverride"]));
+
+    let root = env.home.path().join("rclone-override");
+    let backend_a = root.join("backend-a");
+    let backend_b = root.join("backend-b");
+    std::fs::create_dir_all(&backend_a).unwrap();
+    std::fs::create_dir_all(&backend_b).unwrap();
+
+    let obscure = |s: &str| {
+        let out = isolated_cmd(env.home.path(), &real_rclone)
+            .args(["obscure", s])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let conf = root.join("rclone.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "[backend-a]\ntype = local\n\n[backend-b]\ntype = local\n\n[tasks-crypt]\ntype = crypt\nremote = backend-a:{}\npassword = {}\npassword2 = {}\n",
+            backend_a.display(),
+            obscure("pass-a"),
+            obscure("salt-a")
+        ),
+    )
+    .unwrap();
+    let quota_file = root.join("quota.json");
+    std::fs::write(&quota_file, r#"{"free": 999999999}"#).unwrap();
+    let wrapper = root.join("wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"about\" ]; then cat '{}'; exit 0; fi\nexec '{}' --config '{}' \"$@\"\n",
+            quota_file.display(),
+            real_rclone,
+            conf.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    write(
+        &env.home.path().join(".config/tasks/config.toml"),
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:\"\nquota_remote = \"backend-a\"\nreserve_bytes = 1000\n",
+            cache.display()
+        )
+        .as_bytes(),
+    );
+
+    let payload = [0x88u8; 64];
+    let want_sha = format!("{:x}", sha2::Sha256::digest(payload));
+    let src = write(&dir.join("scratch/override.bin"), &payload);
+
+    // Case 1: overridden backend-b is empty -> must refuse and write zero files to either backend.
+    let out = env
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args(["attach", &id, src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "attach must refuse when RCLONE_CRYPT_REMOTE overrides crypt target; stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_b).unwrap().count(),
+        0,
+        "zero files must be written to overridden backend-b"
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_a).unwrap().count(),
+        0,
+        "zero files must be written to backend-a"
+    );
+
+    // Case 2: pre-seed a valid encrypted object for `payload` on overridden backend-b ->
+    // attach must still validate binding BEFORE listing/reusing candidates and refuse!
+    let mut seed = isolated_cmd(env.home.path(), &real_rclone)
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args([
+            "--config",
+            conf.to_str().unwrap(),
+            "rcat",
+            &format!("tasks-crypt:{want_sha}.seeded-on-b"),
+            "--size",
+            "64",
+            "--retries",
+            "1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        seed.stdin.take().unwrap().write_all(&payload).unwrap();
+    }
+    let seed_out = seed.wait_with_output().unwrap();
+    assert!(
+        seed_out.status.success(),
+        "failed seeding backend-b: {}",
+        String::from_utf8_lossy(&seed_out.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&backend_b).unwrap().count(), 1);
+
+    let out2 = env
+        .cmd(&dir)
+        .env("TASKS_RCLONE_BIN", &wrapper)
+        .env(
+            "RCLONE_CRYPT_REMOTE",
+            format!("backend-b:{}", backend_b.display()),
+        )
+        .args(["attach", &id, src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out2.status.success(),
+        "attach must refuse before reusing a valid object on overridden backend-b; stdout={}",
+        String::from_utf8_lossy(&out2.stdout)
+    );
+    assert_eq!(
+        std::fs::read_dir(&backend_a).unwrap().count(),
+        0,
+        "zero files must be written to backend-a"
+    );
+}
+
+#[test]
+fn blob_revise_migrate_empty_attachment_no_panic() {
+    let (env, dir, _cache, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "EmptyMigrate"]));
+    let empty_src = write(&dir.join("scratch/empty.bin"), b"");
+    env.json(&dir, &["attach", &id, empty_src.to_str().unwrap()]);
+    let pinned = git_head(&env, &dir);
+
+    let migrated: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "migrate", &id, "empty.bin", "--at", &pinned])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(migrated["bytes"], 0);
+    assert_eq!(
+        migrated["sha256"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    let exported = blob_cmd(&env, &dir, &fake_dir)
+        .args(["export", &id, "empty.bin", "--output", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(exported.is_empty());
+}

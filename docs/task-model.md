@@ -304,7 +304,11 @@ Inline notes are bullets `- <RFC3339> (<by>): <text>`. New text must be one
 nonempty line; trailing spaces/tabs are removed, leading and inner whitespace
 retained. A following indented `provenance: {JSON}` line may carry the keys below;
 unknown keys, an empty object or an incomplete harness pair are invalid.
-Existing note text is preserved by ordinary writes.
+Existing note text is preserved by ordinary writes. The `blob:` note prefix is
+reserved for validated version-1 blob attachment declarations
+(`blob: {"version":1,"name":"...","bytes":...,"sha256":"...","store":"..."[, "caption":"..."]}`);
+declarations fold across archived and working notes in ledger order alongside
+`attached:`, `multipart:`, and `detached:` events (see [attachments](attachments.md#blob-attachment-tier)).
 
 Logical notes are the ordered archive segments followed by the active inline
 suffix. A descriptor `v1:<64 lowercase SHA256 hex>:<positive count>` resolves only
