@@ -1383,6 +1383,53 @@ can differ. A moved follower contributes only via its in-scope live successor.
 `show --all-projects` widens that search to every reachable registered project;
 next already has wider scope when it selects the focal task. No links are rewritten, and follows never affects next eligibility.
 
+### Record gates as prerequisites
+
+A gate is a wait on an event (a readout, a landing, a release) or on an approval. The
+tree, `blockers` and the frontier can only show it if it is recorded as a dependency
+on a record. Prose in a note or body, or a date chosen to fall after the event, does
+not count:
+
+- **Defer only for calendar waits.** Use `--defer` when the date itself is the
+  condition. A step that waits on an event or an approval depends on a record that
+  stands for it: a gate task that closes when the event happens, a reassessment task,
+  or a gate task carrying a revision-pinned `approval` decision. A date chosen to
+  follow an event stays put when the event moves or a ruling releases the wait, and
+  nothing re-examines it. A shelf is the exception for an outside event that no record
+  stands for and none is worth filing: its prose condition holds the wait, and its
+  required date is a review checkpoint, not a forecast of the event.
+- **A reassessment is a prerequisite of what it gates.** A task that decides whether
+  a gate still holds is a dependency of each step it gates (`tasks dep <step> --on
+  <reassessment>`), not a sibling. Then `blockers` and the frontier show the
+  reassessment as the root instead of the steps it holds, and closing it releases them.
+- **Approvals hold through a gate task.** An open approval decision holds only
+  `curate` on its own task: pickup stays available and no other record is held. Until
+  the tracker ships named execution holds, put the approval on a gate task, keep that
+  task open, make each affected step depend on it, and park it on the user:
+
+      tasks add "Approve <artifact> revision" --process direct -b "<what the approval releases>"
+      tasks dep <step> --on <gate>
+      tasks start <gate>
+      tasks park <gate> "On answer: reassess the gate; close it if the approval stands" --waiting-on user --reason approval --decision-kind approval --decision-origin workflow --decision-text "<what is asked>" --artifact-path <relpath> --artifact-sha256 <hex64>
+
+  Each step's pickup is held by `dependency_open` on the gate until the gate closes.
+  The gate leaves `ready` on every host because `start` made it `doing`. The decision,
+  not the status, says why it waits. On the parking host, the park also shows it in
+  `blockers` as a root with attention `user`. Never re-park the gate with the inline
+  decision flags, which opens a second approval; link the open one with `--decision
+  <uuid>`. Answering or withdrawing the decision hands the park to the agent. The answer does not close the gate. It is the evidence for
+  reassessing it: close the gate when the approval stands, or, for a decline or a
+  replacement revision, decide what each step now waits on and record that.
+- **Moving a gate updates every record it holds.** A ruling or event change that
+  moves, releases or narrows a gate updates every record it holds in the same session,
+  or files the task that will and makes the held records depend on it. With gate
+  records this is one edit to the gate; `tasks show <gate> --all-projects` lists what
+  depends on it. A date left over from an event, found with `tasks search "<event>"
+  --all-projects`, is re-evaluated one record at a time. Replace it with a dependency
+  on the gate, or clear it when the ruling released the wait. Shifting every such date
+  by the same offset is not a re-evaluation. Name the ruling in a note on each record
+  changed.
+
 ## Task references
 
 When filing or scoping, put documents the work cites in repeatable `--ref` entries
