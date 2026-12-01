@@ -503,7 +503,7 @@ fn dispatch(
         Command::Tags { statuses, scope } => {
             tags::run(open_read_ctx(dir, &scope, host.clone())?, statuses)
         }
-        Command::Claims { all_projects: _ } => claims::run(),
+        Command::Claims { all_projects: _ } => claims::run(format == crate::output::Format::Pretty),
         Command::Quiet {
             limit,
             project,

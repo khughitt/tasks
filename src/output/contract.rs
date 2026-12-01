@@ -1015,6 +1015,8 @@ pub struct ClaimInfo {
 pub struct ClaimRow {
     pub id: String,
     pub prefix: String,
+    #[serde(skip)]
+    pub project_color: Option<crate::palette::Rgb>,
     #[serde(flatten)]
     pub claim: ClaimInfo,
 }
@@ -1451,6 +1453,8 @@ pub struct PrimeOut {
     pub group: Option<String>,
     /// Every prefix in scope; one entry locally.
     pub projects: Vec<String>,
+    #[serde(skip)]
+    pub project_colors: ProjectColors,
     pub counts: Counts,
     pub periodic: PeriodicSummary,
     pub deferred: DeferredSummary,

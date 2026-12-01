@@ -169,7 +169,7 @@ sets remain visible as N/N, and rows without prerequisites show a dash. JSON kee
 its existing open/total/unresolved fields. Optional counter columns appear only
 when a category exists anywhere in the displayed open and closed report.
 
-The selected sort and counter legend appear before data, including with headers
+The selected sort appears before the data and the counter key follows it, including with headers
 off, and a footer notes that parks and claims are host-local evidence from the
 running host. Long titles end in `…` to fit the available space, capped at 80
 display cells. Attention (`stalled` in yellow, `blocked` in red, `you` in bold
@@ -177,7 +177,7 @@ red), then secondary counters, then core metadata move into labelled row
 details as space tightens; their legend clauses remain present. `COLUMNS` overrides
 the attached terminal width and must be a positive integer. Pipes with no known
 width keep one row per goal with the title cap; JSON and `tasks show <id>` preserve
-full titles. Project colors and `--color always` do not change width budgets.
+full titles. Project colors and `--color always` do not change width budgets. The goals view uses 100 columns when stdout width is unknown.
 
 Pretty `prime` (across `closeout`, `lanes`, `roadmap`, `ready` and `doing`) and
 `tree` also reserve a left-aligned `work` column for goals of every origin,

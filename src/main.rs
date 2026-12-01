@@ -30,6 +30,7 @@ mod hierarchy;
 mod history;
 mod holds;
 mod hooks;
+mod hq_palette;
 mod inventory;
 mod lanes;
 mod link;
@@ -51,6 +52,7 @@ mod prime_summary;
 mod proposal;
 mod provenance;
 mod query;
+mod recipe;
 mod record_commit;
 mod recovery;
 mod refs;
@@ -62,6 +64,8 @@ mod repo;
 mod resolve;
 mod retained;
 mod review;
+#[cfg(test)]
+mod rollover;
 mod scope;
 mod shorthand;
 mod show_text;
@@ -124,6 +128,18 @@ fn usage_error(error: &clap::Error) -> String {
     }
 }
 
+/// The viewer's local calendar day at the rendering instant.
+fn render_today(render_clock: &dyn Fn() -> ::time::OffsetDateTime) -> ::time::Date {
+    let render_now = render_clock();
+    match time::local_date(render_now) {
+        Ok(today) => today,
+        Err(error) => {
+            to_stderr(&format!("{}\n", output::render_error(&error)));
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     // A fenced request must be parsed and confined before the hook or completion
@@ -142,8 +158,14 @@ fn main() {
             .var("TASKS_COMPLETE")
             .complete();
     }
+    run(&args, &::time::OffsetDateTime::now_utc);
+}
 
-    let cli = match cli::Cli::try_parse() {
+/// One invocation after hook and completion dispatch. `render_clock` is read once, when
+/// pretty output paints dates: its local day is today for the date scale. Tests supply a
+/// fixed instant here; nothing else reads the clock for presentation.
+fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDateTime) {
+    let cli = match cli::Cli::try_parse_from(args) {
         Ok(cli) => cli,
         // Help and version on stdout at exit 0, and the full help a bare `tasks` earns on
         // stderr at exit 2: exactly as clap prints them.
@@ -388,21 +410,14 @@ fn main() {
             let stdout_painter = if stdout_painter.enabled() && meta.needs_theme {
                 // Redirected stdout is never queried: a pager may be reading the same
                 // terminal (docs/user-guide.md).
-                let resolved = match palette {
-                    Some(palette) => Ok(palette),
-                    None => match theme {
-                        Some(palette::ThemeSource::BuiltIn) => Ok(palette::Palette::BUILTIN),
-                        _ if !std::io::stdout().is_terminal() => Err(palette::QueryError::NotAsked),
-                        _ => palette::Palette::query(palette::QUERY_TIMEOUT),
-                    },
-                };
+                let resolved =
+                    palette::resolve(palette, theme, std::io::stdout().is_terminal(), || {
+                        palette::Palette::query(palette::QUERY_TIMEOUT)
+                    });
                 match resolved {
                     Ok(palette) => {
                         let painter = stdout_painter
-                            .with_recency(style::Recency::new(
-                                ::time::OffsetDateTime::now_utc().date(),
-                                &palette,
-                            ))
+                            .with_recency(style::Recency::new(render_today(render_clock), &palette))
                             .with_title_scale(style::TitleScale::new(&palette))
                             .with_tree_scale(style::TreeScale::new(&palette));
                         match palette.magenta {
@@ -410,19 +425,14 @@ fn main() {
                                 .with_priority_scale(style::PriorityScale::new(magenta, &palette)),
                             None => {
                                 if meta.shows_priority {
-                                    theme_warning = Some(
-                                        "priority colors off: TASKS_PALETTE has no magenta; add magenta=#rrggbb"
-                                            .to_string(),
-                                    );
+                                    theme_warning = Some(palette::NO_MAGENTA_NOTICE.to_string());
                                 }
                                 painter
                             }
                         }
                     }
                     Err(reason) => {
-                        theme_warning = Some(format!(
-                            "theme colors off: the terminal did not report its colors ({reason}); set TASKS_PALETTE to supply them"
-                        ));
+                        theme_warning = Some(palette::unavailable_notice(&reason));
                         stdout_painter
                     }
                 }

@@ -1456,6 +1456,7 @@ pub fn prime(
         },
         group: ctx.scope.group().map(str::to_string),
         projects: ctx.scope.prefixes(),
+        project_colors: colors.clone(),
         counts,
         periodic,
         deferred,

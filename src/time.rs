@@ -30,6 +30,41 @@ pub fn calendar_day(day: &str) -> Result<time::Date> {
         .map_err(|e| Error::Validation(format!("bad date {day:?}: {e}")))
 }
 
+/// The viewer's calendar day of a validated value: a `YYYY-MM-DD` day as given, or the
+/// local date of a UTC timestamp under the offset the local zone has at that instant
+/// (docs/configuration.md#task-colour-recipes). Pretty output labels and shades dates by it; stored values,
+/// JSON and filters keep UTC.
+pub fn local_day(value: &str) -> Result<time::Date> {
+    if value.len() == 10 {
+        return calendar_day(value);
+    }
+    local_date(parse(value)?)
+}
+
+/// The local calendar date of `instant`, by the zone's offset at that instant, so two
+/// instants either side of a daylight-saving change each use their own offset.
+pub fn local_date(instant: OffsetDateTime) -> Result<time::Date> {
+    let offset = time::UtcOffset::local_offset_at(instant).map_err(|_| {
+        Error::Config(format!(
+            "the local UTC offset at {} is unavailable",
+            format(instant)
+        ))
+    })?;
+    Ok(instant.to_offset(offset).date())
+}
+
+/// [`local_day`] as `YYYY-MM-DD`, for a validated value shown in pretty output.
+pub fn display_day(value: &str) -> String {
+    let day = local_day(value)
+        .expect("pretty output shows validated values, and this platform reports local offsets");
+    format!(
+        "{:04}-{:02}-{:02}",
+        day.year(),
+        u8::from(day.month()),
+        day.day()
+    )
+}
+
 pub fn parse(s: &str) -> Result<OffsetDateTime> {
     if !s.ends_with('Z') {
         return Err(Error::Validation(format!(

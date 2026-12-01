@@ -127,7 +127,7 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
             ideas,
             deps,
             unresolved,
-            crate::time::day(closed).into(),
+            crate::time::display_day(closed),
             row.title.clone(),
             String::new(),
         ];
@@ -158,6 +158,10 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
 const TLDR_MIN_WIDTH: usize = 100;
 
 pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> String {
+    let layout = &Layout {
+        width: Some(layout.width.unwrap_or(100)),
+        ..*layout
+    };
     if out.goals.is_empty() {
         return "no goals you asked for; goals without an origin are not shown (tasks edit <id> --origin user)".into();
     }
@@ -259,7 +263,6 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
     if has_unresolved {
         legend.push("?unresolved: unknown targets");
     }
-    text.push_str(&paragraph(&legend.join("; "), painter, layout));
 
     let mut open = Vec::new();
     let mut closed = Vec::new();
@@ -304,8 +307,8 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
         }
         if !fields.contains(&Field::Status) {
             let active = match goal.closed.as_deref() {
-                Some(closed) => crate::time::day(closed),
-                None => crate::time::day(&goal.last_activity),
+                Some(closed) => crate::time::display_day(closed),
+                None => crate::time::display_day(&goal.last_activity),
             };
             row.details.push((
                 "state",
@@ -367,6 +370,9 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
             painter,
         ));
     }
+    text.push('\n');
+    text.push_str(&paragraph("Key", painter, layout));
+    text.push_str(&paragraph(&legend.join("; "), painter, layout));
     text.push_str(&paragraph(
         &format!(
             "parks and claims: host-local evidence from {} (drives stalled and you)",
