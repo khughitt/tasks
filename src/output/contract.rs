@@ -1083,10 +1083,24 @@ pub struct MultipartOut {
     pub caption: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BlobInfo {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub store: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached: Option<bool>,
+}
+
 #[derive(Serialize)]
 pub struct AttachOut {
     pub id: String,
     pub files: Vec<FileInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<BlobInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multipart: Option<MultipartOut>,
     #[serde(skip_serializing_if = "Option::is_none")]

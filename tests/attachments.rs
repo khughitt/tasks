@@ -2158,3 +2158,269 @@ fn blob_declaration_config_and_missing_host_binding() {
     let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(err["error"]["kind"], "config", "{err}");
 }
+
+fn setup_blob_env(
+    max_bytes: u64,
+    reserve_bytes: u64,
+    about_queue: serde_json::Value,
+) -> (TestEnv, PathBuf, PathBuf, PathBuf) {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    // Enable git commit so publication verification runs end-to-end.
+    git(&dir, &["init", "-b", "main"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "init"]);
+
+    let cfg = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "\n[git]\ncommit = true\n\n[attachments]\nmax_bytes = {max_bytes}\nstore = \"tasks-private\"\n"
+    ));
+    std::fs::write(&cfg, text).unwrap();
+    git(&dir, &["add", "tasks/.config.toml"]);
+    git(&dir, &["commit", "-m", "enable blob store"]);
+
+    let cache_dir = env.home.path().join("blob-cache");
+    let fake_dir = env.home.path().join("fake-rclone");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "config": {
+                "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+            },
+            "about_queue": about_queue
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let host_cfg = env.home.path().join(".config/tasks/config.toml");
+    write(
+        &host_cfg,
+        format!(
+            "[blob_stores.tasks-private]\ncache_dir = \"{}\"\nremote = \"tasks-crypt:blobs\"\nquota_remote = \"gdrive\"\nreserve_bytes = {reserve_bytes}\n",
+            cache_dir.display()
+        )
+        .as_bytes(),
+    );
+    (env, dir, cache_dir, fake_dir)
+}
+
+fn blob_cmd(env: &TestEnv, dir: &Path, fake_dir: &Path) -> assert_cmd::Command {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
+    let mut cmd = env.cmd(dir);
+    cmd.env("TASKS_RCLONE_BIN", script);
+    cmd.env("FAKE_RCLONE_DIR", fake_dir);
+    cmd
+}
+
+#[test]
+fn blob_attach_mixed_order_collisions_and_unchanged_small_json() {
+    let (env, dir, _cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Mixed"]));
+
+    // Small-file-only batch keeps exact existing JSON shape (no `blobs`, no `publication`).
+    let s0 = write(&dir.join("scratch/tiny.txt"), b"tiny");
+    let out_small: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args(["attach", &id, s0.to_str().unwrap()])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert!(out_small.get("blobs").is_none(), "{out_small}");
+    assert!(out_small.get("publication").is_none(), "{out_small}");
+    assert_eq!(out_small["files"].as_array().unwrap().len(), 1);
+
+    // Mixed batch preserves argument order in both `files` and `blobs` and commits atomically.
+    let s1 = write(&dir.join("scratch/s1.txt"), b"one");
+    let b1_bytes = vec![0x41u8; 64];
+    let b1 = write(&dir.join("scratch/b1.bin"), &b1_bytes);
+    let s2 = write(&dir.join("scratch/s2.txt"), b"two");
+    let b2_bytes = vec![0x42u8; 80];
+    let b2 = write(&dir.join("scratch/b2.bin"), &b2_bytes);
+
+    let out_mixed: serde_json::Value = serde_json::from_slice(
+        &blob_cmd(&env, &dir, &fake_dir)
+            .args([
+                "attach",
+                &id,
+                s1.to_str().unwrap(),
+                b1.to_str().unwrap(),
+                s2.to_str().unwrap(),
+                b2.to_str().unwrap(),
+                "--caption",
+                "mixed batch",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let file_names: Vec<&str> = out_mixed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    let blob_names: Vec<&str> = out_mixed["blobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(file_names, vec!["s1.txt", "s2.txt"]);
+    assert_eq!(blob_names, vec!["b1.bin", "b2.bin"]);
+    assert_eq!(out_mixed["blobs"][0]["bytes"], 64);
+    assert_eq!(out_mixed["blobs"][0]["store"], "tasks-private");
+    assert_eq!(out_mixed["blobs"][0]["caption"], "mixed batch");
+    assert_eq!(
+        out_mixed["publication"]["state"], "published",
+        "{out_mixed}"
+    );
+    assert!(out_mixed["publication"]["commit"].as_str().is_some());
+
+    // Duplicate name against live blob fails before mutating records.
+    let dup = write(&dir.join("scratch/dup/b1.bin"), b"small");
+    let out_dup = blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, dup.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out_dup.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out_dup.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "attachment_exists", "{err}");
+}
+
+#[test]
+fn blob_attach_quota_refusal_item_two_lands_no_subset() {
+    let b1_bytes = vec![0x51u8; 64];
+    let b2_bytes = vec![0x52u8; 64];
+    // Encrypted size for 64 bytes = 64 + 32 + 16 = 112; reserve = 1000 -> needs 1112.
+    let (env, dir, _cache_dir, fake_dir) = setup_blob_env(
+        32,
+        1000,
+        serde_json::json!([{ "free": 1112 }, { "free": 1111 }]),
+    );
+    let id = id_of(env.json(&dir, &["add", "QuotaItemTwo"]));
+    let s1 = write(&dir.join("scratch/small.txt"), b"ok");
+    let b1 = write(&dir.join("scratch/b1.bin"), &b1_bytes);
+    let b2 = write(&dir.join("scratch/b2.bin"), &b2_bytes);
+
+    let out = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            s1.to_str().unwrap(),
+            b1.to_str().unwrap(),
+            b2.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "item 2 quota refusal must fail batch"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("b1.bin") && stderr.contains("b2.bin") && stderr.contains("sha256"),
+        "error must report staged cache paths for recovery: {stderr}"
+    );
+    // No subset of names landed (neither small.txt nor b1.bin).
+    assert!(notes(&env, &dir, &id).is_empty());
+    assert!(!stored(&dir, &id, "small.txt").exists());
+}
+
+#[test]
+fn blob_attach_stdin_failed_retry_from_cache_path_without_second_staging() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let payload = vec![0x66u8; 96];
+    let want_sha = format!("{:x}", sha2::Sha256::digest(&payload));
+    // First attempt: quota 0 -> stages into cache, then fails remote upload and reports cache path.
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 0 }]));
+    let id = id_of(env.json(&dir, &["add", "StdinRetry"]));
+
+    let first = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            "-",
+            "--name",
+            "stream.bin",
+            "--caption",
+            "from stdin",
+            "--note",
+            "caller note",
+        ])
+        .write_stdin(payload.clone())
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let cache_path = cache_dir
+        .join("sha256")
+        .join(&want_sha[..2])
+        .join(&want_sha);
+    assert!(cache_path.is_file(), "staged blob must remain in cache");
+    let first_err = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        first_err.contains(&cache_path.display().to_string()),
+        "failure must report cache path: {first_err}"
+    );
+    assert!(notes(&env, &dir, &id).is_empty());
+
+    // Now restore quota and make staging directory read-only so a second staging file is impossible!
+    std::fs::write(
+        fake_dir.join("state.json"),
+        serde_json::to_string(&serde_json::json!({
+            "config": {
+                "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+            },
+            "about_queue": [{ "free": 999_999_999 }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let staging_dir = cache_dir.join("staging");
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let retry = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            cache_path.to_str().unwrap(),
+            "--name",
+            "stream.bin",
+            "--caption",
+            "from stdin",
+            "--note",
+            "caller note",
+        ])
+        .output()
+        .unwrap();
+    // Restore staging dir perms before asserting so TempDir cleanup succeeds.
+    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(
+        retry.status.success(),
+        "cache-path retry must succeed without staging: {}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(out["blobs"][0]["name"], "stream.bin");
+    assert_eq!(out["blobs"][0]["sha256"], want_sha);
+    assert_eq!(out["blobs"][0]["caption"], "from stdin");
+    assert_eq!(out["publication"]["state"], "published");
+    let task_notes = notes(&env, &dir, &id);
+    assert!(
+        task_notes
+            .iter()
+            .any(|n| n.starts_with("blob: ") && n.contains("stream.bin"))
+    );
+    assert!(task_notes.iter().any(|n| n == "caller note"));
+}

@@ -361,7 +361,9 @@ fn dispatch(
             crate::review::Awaiting::from_flags(awaiting_user, false),
         ),
         Command::Attach { id, args } => {
-            attach::attach(open_id_write_ctx(dir, &id, host.clone())?, id, args)
+            // Attach acquires the project mutation lock internally after any remote blob I/O
+            // so network transfers never hold the records commit lock.
+            attach::attach(open_id_ctx(dir, &id, host.clone())?, id, args)
         }
         Command::ArchiveNotes { id, expect } => {
             let ctx = if expect.is_some() {
