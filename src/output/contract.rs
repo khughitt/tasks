@@ -1328,6 +1328,8 @@ pub struct DependencyTreeNode {
     pub state: DependencyTreeState,
     #[serde(skip)]
     pub project_color: Option<crate::palette::Rgb>,
+    #[serde(skip)]
+    pub(crate) execution: Vec<ActionExplanation>,
 }
 
 #[derive(Serialize)]

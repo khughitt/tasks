@@ -866,6 +866,19 @@ impl ClaimSnapshot {
         tasks: &[crate::model::Task],
         warnings: &mut Vec<String>,
     ) {
+        self.apply_resolved_parks(tasks, Some(warnings));
+    }
+
+    /// Derive the same linked handoffs for a read that leaves the store untouched.
+    pub(crate) fn observe_resolved_parks(&mut self, tasks: &[crate::model::Task]) {
+        self.apply_resolved_parks(tasks, None);
+    }
+
+    fn apply_resolved_parks(
+        &mut self,
+        tasks: &[crate::model::Task],
+        mut repair_warnings: Option<&mut Vec<String>>,
+    ) {
         enum Repair {
             Remove,
             Handoff { at: String },
@@ -909,6 +922,9 @@ impl ClaimSnapshot {
                     }
                 }
             }
+            let Some(warnings) = repair_warnings.as_deref_mut() else {
+                continue;
+            };
             let Some(store_path) = self.store_paths.get(&task_id.prefix).cloned() else {
                 continue;
             };

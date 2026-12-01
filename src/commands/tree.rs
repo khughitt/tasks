@@ -1,16 +1,22 @@
 use super::ReadCtx;
+use super::actions::{Actions, Observation};
 use crate::error::{Error, Result};
 use crate::membership::Membership;
 use crate::model::{Task, TaskId};
 use crate::output::{
-    DependencyTreeNode, DependencyTreeOut, DependencyTreeState, Format, GoalWork, Output, TreeEdge,
-    TreeNode, TreeOut,
+    ActionExplanation, DependencyTreeNode, DependencyTreeOut, DependencyTreeState, Format,
+    GoalWork, Output, TreeEdge, TreeNode, TreeOut,
 };
 use crate::palette::Rgb;
 use crate::registry::Registry;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-pub(super) fn prerequisites(mut ctx: ReadCtx, id: &str, all: bool) -> Result<Output> {
+pub(super) fn prerequisites(
+    mut ctx: ReadCtx,
+    id: &str,
+    all: bool,
+    format: Format,
+) -> Result<Output> {
     let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
     let [project] = ctx.scope.projects() else {
         unreachable!("a tree rooted at an id has one project in scope");
@@ -20,7 +26,7 @@ pub(super) fn prerequisites(mut ctx: ReadCtx, id: &str, all: bool) -> Result<Out
         return Err(Error::TaskNotFound(id.to_string()));
     }
     let color = project.color;
-    let tasks = ctx.scan_mixed()?;
+    let mut tasks = ctx.scan_mixed()?;
     let mut tree = PrerequisiteTree {
         projects: Membership::new(&ctx.registry, std::slice::from_ref(&prefix), &tasks),
         registry: &ctx.registry,
@@ -32,16 +38,70 @@ pub(super) fn prerequisites(mut ctx: ReadCtx, id: &str, all: bool) -> Result<Out
     let task = tree
         .resolve(&id)?
         .ok_or_else(|| Error::TaskNotFound(id.to_string()))?;
-    let root = tree.visit(task, None)?;
+    let mut root = tree.visit(task, None)?;
     for warning in tree.projects.take_warnings() {
         if !ctx.warnings.contains(&warning) {
             ctx.warnings.push(warning);
         }
     }
+    if format == Format::Pretty
+        && let Some(root) = &mut root
+    {
+        let mut projects = ctx.scope.projects().to_vec();
+        for (project, mut foreign) in tree.projects.into_foreign_scans() {
+            projects.push(project);
+            tasks.append(&mut foreign);
+        }
+        let prefixes: Vec<_> = projects
+            .iter()
+            .map(|project| project.prefix.clone())
+            .collect();
+        let now = crate::time::parse(&crate::time::now())?;
+        let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
+        claims.observe_resolved_parks(&tasks);
+        let hierarchy = crate::hierarchy::view_of(&tasks, &prefixes, &ctx.registry);
+        let mut actions = Actions::new(
+            Observation {
+                registry: &ctx.registry,
+                host: &ctx.host,
+                projects: &projects,
+                scan: &tasks,
+                claims: &claims,
+                now,
+            },
+            &hierarchy,
+        );
+        explain_rows(root, &hierarchy, &mut actions, &mut HashMap::new());
+    }
     Ok(Output::DependencyTree(DependencyTreeOut {
         root,
         warnings: ctx.warnings,
     }))
+}
+
+fn explain_rows(
+    node: &mut DependencyTreeNode,
+    hierarchy: &crate::hierarchy::HierarchyView<'_>,
+    actions: &mut Actions<'_>,
+    seen: &mut HashMap<TaskId, Vec<ActionExplanation>>,
+) {
+    if matches!(node.state, DependencyTreeState::Unresolved) {
+        return;
+    }
+    node.execution = seen
+        .entry(node.id.clone())
+        .or_insert_with(|| {
+            let task = hierarchy
+                .get(&node.id)
+                .expect("resolved row came from captured scan");
+            actions.explain_execution(task)
+        })
+        .clone();
+    if let DependencyTreeState::Expanded { children, .. } = &mut node.state {
+        for child in children {
+            explain_rows(child, hierarchy, actions, seen);
+        }
+    }
 }
 
 struct PrerequisiteTree<'a> {
@@ -91,6 +151,7 @@ impl PrerequisiteTree<'_> {
                         id: target,
                         edge: Some(TreeEdge::Dependency),
                         state: DependencyTreeState::Unresolved,
+                        execution: Vec::new(),
                     });
                 }
             }
@@ -110,6 +171,7 @@ impl PrerequisiteTree<'_> {
             edge,
             state,
             project_color,
+            execution: Vec::new(),
         }))
     }
 }

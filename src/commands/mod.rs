@@ -495,7 +495,12 @@ fn dispatch(
         } => {
             let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
             if deps {
-                tree::prerequisites(ctx, id.as_deref().expect("--deps requires an id"), all)
+                tree::prerequisites(
+                    ctx,
+                    id.as_deref().expect("--deps requires an id"),
+                    all,
+                    format,
+                )
             } else {
                 tree::run(ctx, id, all, format)
             }

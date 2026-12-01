@@ -600,6 +600,13 @@ projects and unsupported record formats also generate scan warnings. A parse,
 configuration or IO failure aborts the command with the usual typed error.
 Absent `--all`, a done or dropped task and the branch through it are omitted.
 
+Pretty output adds the `pick_up` availability and reason codes from the
+read-only action evaluator to each resolved row, including references. It
+prints the reason's date or observed host when present. Availability is scoped
+to the captured records and this host's claim and park observations. A doing
+task with unknown park evidence also shows the evaluator's `resume` reason
+for that uncertainty. Rows without a pick-up action show `pick_up inactive`.
+
 ## Read-only actions
 
 `show` includes a top-level `actions` array. `list --actions` and

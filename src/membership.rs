@@ -9,23 +9,24 @@ use crate::hierarchy::{HierarchyIndex, HierarchyView, project_records};
 use crate::model::{Task, TaskId};
 use crate::palette::Rgb;
 use crate::registry::Registry;
+use crate::repo::Project;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 struct ProjectScan {
     tasks: Vec<Task>,
     index: Arc<HierarchyIndex>,
-    color: Option<Rgb>,
+    project: Option<Project>,
 }
 
 impl ProjectScan {
-    fn new(tasks: Vec<Task>, registry: &Registry, color: Option<Rgb>) -> Self {
+    fn new(tasks: Vec<Task>, registry: &Registry, project: Option<Project>) -> Self {
         let refs: Vec<&Task> = tasks.iter().collect();
         let index = Arc::new(HierarchyIndex::new(&refs, registry));
         ProjectScan {
             tasks,
             index,
-            color,
+            project,
         }
     }
 }
@@ -254,7 +255,14 @@ impl<'r> Membership<'r> {
     }
 
     pub(crate) fn scanned_color(&self, prefix: &str) -> Option<Rgb> {
-        self.projects.get(prefix)?.as_ref()?.color
+        self.projects.get(prefix)?.as_ref()?.project.as_ref()?.color
+    }
+
+    pub(crate) fn into_foreign_scans(self) -> impl Iterator<Item = (Project, Vec<Task>)> {
+        self.projects
+            .into_values()
+            .flatten()
+            .filter_map(|scan| Some((scan.project?, scan.tasks)))
     }
 
     /// Opens and scans a project not in scope. Each warning is pushed once per prefix,
@@ -287,7 +295,7 @@ impl<'r> Membership<'r> {
         Ok(Some(ProjectScan::new(
             mixed.tasks,
             self.registry,
-            project.color,
+            Some(project),
         )))
     }
 

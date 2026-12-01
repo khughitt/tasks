@@ -173,18 +173,22 @@ pub(crate) fn action_lines(
             action.actor.as_str()
         );
         for reason in &action.reasons {
-            line.push_str("  ");
-            line.push_str(reason.code);
-            for key in ["task", "resource", "host", "date", "status"] {
-                if let Some(value) = reason.evidence[key].as_str() {
-                    line.push(' ');
-                    line.push_str(value);
-                }
-            }
+            append_action_reason(&mut line, reason);
         }
         rendered.push_str(&block("  ", 2, &[(&line, None)], 4, painter, width));
     }
     rendered
+}
+
+pub(crate) fn append_action_reason(line: &mut String, reason: &crate::output::ActionEvidence) {
+    line.push_str("  ");
+    line.push_str(reason.code);
+    for key in ["task", "resource", "host", "date", "status"] {
+        if let Some(value) = reason.evidence[key].as_str() {
+            line.push(' ');
+            line.push_str(value);
+        }
+    }
 }
 
 /// `pieces` after `lead` (already painted, `lead_width` columns wide), wrapped at

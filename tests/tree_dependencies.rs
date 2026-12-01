@@ -114,13 +114,14 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
     assert!(pretty.status.success(), "{pretty:?}");
     let pretty = String::from_utf8(pretty.stdout).unwrap();
     assert!(
-        pretty.contains(
-            "\n  child sci-000002 todo Child\n    dependency fam-000001 todo Foreign piece\n"
-        ),
+        pretty.contains("\n  child sci-000002 todo Child  [pick_up held on this host")
+            && pretty.contains(
+                "\n    dependency fam-000001 todo Foreign piece  [pick_up held on this host"
+            ),
         "{pretty}"
     );
     assert!(
-        pretty.contains("\n  dependency sci-000003 blocked Local prerequisite (reference)\n"),
+        pretty.contains("\n  dependency sci-000003 blocked Local prerequisite (reference)  [pick_up held on this host"),
         "{pretty}"
     );
     assert!(
@@ -145,6 +146,158 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
     assert!(
         colored.contains("\x1b[38;2;121;188;200mfam-000001\x1b[0m"),
         "{colored:?}"
+    );
+}
+
+#[test]
+fn pretty_rows_show_pickup_reasons_and_unknown_resume_evidence() {
+    let mut env = TestEnv::new();
+    let local = env.init("sci");
+    let foreign = env.init("fam");
+    record(
+        &local,
+        "sci-000001",
+        "Root",
+        "status: todo\ndepends: [fam-000001, fam-000002, fam-000003, fam-000004, fam-000005, fam-000006, fam-000007]\n",
+    );
+    record(
+        &foreign,
+        "fam-000001",
+        "Branch",
+        "status: todo\ndepends: [fam-000002]\n",
+    );
+    record(
+        &foreign,
+        "fam-000002",
+        "Deferred",
+        "status: todo\ndefer: 2099-01-01\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000003",
+        "Waiting for host",
+        "status: todo\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000004",
+        "Shelf",
+        "status: shelved\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000005",
+        "Idea",
+        "status: idea\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000006",
+        "Ready",
+        "status: todo\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000007",
+        "Doing elsewhere",
+        "status: doing\nstarted: 2026-11-01T00:00:00Z\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000008",
+        "Waiting for user",
+        "status: todo\nparent: fam-000001\ndepends: []\n",
+    );
+    for (id, reason) in [("fam-000003", "environment"), ("fam-000008", "session")] {
+        env.cmd(&foreign)
+            .env("TASKS_SESSION", "test:parking")
+            .args([
+                "park",
+                id,
+                "Provide the next input",
+                "--waiting-on",
+                "user",
+                "--reason",
+                reason,
+            ])
+            .assert()
+            .success();
+    }
+
+    let pretty = env
+        .cmd(&local)
+        .args([
+            "tree",
+            "sci-000001",
+            "--deps",
+            "--pretty",
+            "--color",
+            "never",
+        ])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success(), "{pretty:?}");
+    let pretty = String::from_utf8(pretty.stdout).unwrap();
+    for (id, kind, codes, visits) in [
+        ("fam-000002", "pick_up", &["deferred"][..], 2),
+        ("fam-000003", "pick_up", &["host_condition"], 1),
+        ("fam-000004", "pick_up", &["shelved"], 1),
+        ("fam-000005", "pick_up", &["lifecycle_ineligible"], 1),
+        ("fam-000006", "pick_up", &[], 1),
+        ("fam-000007", "pick_up", &["lifecycle_ineligible"], 1),
+        ("fam-000007", "resume", &["evidence_unknown"], 1),
+        ("fam-000008", "pick_up", &["user_handoff"], 1),
+    ] {
+        let show = env.json(&foreign, &["show", id, "--no-fetch"]);
+        let action = show["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| action["action"] == kind)
+            .unwrap();
+        let reasons = action["reasons"].as_array().unwrap();
+        let observed_codes: Vec<_> = reasons
+            .iter()
+            .map(|reason| reason["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(observed_codes, codes, "{id} {kind}");
+        assert_eq!(action["available"], codes.is_empty(), "{id} {kind}");
+        let label = match (kind, codes.is_empty()) {
+            ("resume", _) => "[resume park unknown on this host",
+            (_, true) => "[pick_up available on this host",
+            _ => "[pick_up held on this host",
+        };
+        let rows: Vec<_> = pretty
+            .lines()
+            .filter(|line| line.split_whitespace().nth(1) == Some(id))
+            .collect();
+        assert_eq!(rows.len(), visits, "{pretty}");
+        for row in rows {
+            let suffix = row
+                .split_once(label)
+                .unwrap_or_else(|| panic!("{row} is missing {label}"))
+                .1;
+            let displayed = suffix.split_once(']').unwrap().0;
+            for reason in reasons {
+                assert!(
+                    displayed.contains(reason["code"].as_str().unwrap()),
+                    "{row}"
+                );
+                for key in ["host", "date"] {
+                    if let Some(value) = reason["evidence"][key].as_str() {
+                        assert!(displayed.contains(value), "{row} is missing {key} {value}");
+                    }
+                }
+            }
+            if codes.is_empty() {
+                assert!(displayed.is_empty(), "{row}");
+            }
+        }
+    }
+    assert!(
+        pretty
+            .lines()
+            .any(|line| line.contains("fam-000002 todo Deferred (reference)"))
     );
 }
 

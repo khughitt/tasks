@@ -282,7 +282,9 @@ tasks tree app-000001 --deps --pretty
 ```
 
 `--deps` requires a task ID. Each row below the root follows either a `child`
-or a `dependency` edge. Read down to find the work to tackle first. A row
+or a `dependency` edge. Read down to find rows with `pick_up available on this
+host`. Held rows show their reasons, such as a defer date or a park waiting
+on a person or host. A doing row can show that its park evidence is unknown here. A row
 marked `(reference)` points to the same ID's expanded row elsewhere in the
 tree. An `unresolved` row marks a dependency whose target could not be reached.
 Add `--all` to follow branches through done and dropped tasks. By default,

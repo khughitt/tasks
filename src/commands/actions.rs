@@ -79,32 +79,7 @@ impl<'a> Actions<'a> {
                 "text":text
             })
         });
-        let mut actions = Vec::new();
-
-        if task.status.is_open() || task.every.is_some() {
-            let reasons = self.execution_reasons(task, &id, goal, park, claim.as_ref());
-            let mut pickup = reasons.clone();
-            if !crate::query::is_candidate(task, self.observation.now)
-                && !claim
-                    .as_ref()
-                    .is_some_and(|reason| reason.code == "already_active")
-            {
-                pickup.push(self.pickup_lifecycle(task));
-            }
-            actions.push(explanation(ActionKind::PickUp, pickup, vec![]));
-
-            if park.is_some() || claim.is_some() || task.status == Status::Doing {
-                let mut resume = reasons;
-                if !super::parked::resumable_lifecycle(task) {
-                    resume.push(self.pickup_lifecycle(task));
-                } else if park.is_none() && claim.is_none() {
-                    resume.push(evidence("evidence_unknown", json!({
-                        "task":id, "source":"park", "host":self.hostname, "observed_at":self.observed_at
-                    })));
-                }
-                actions.push(explanation(ActionKind::Resume, resume, vec![]));
-            }
-        }
+        let mut actions = self.execution_actions(task, &id, goal, park, claim.as_ref());
 
         match task.status {
             Status::Idea | Status::Todo | Status::Blocked => {
@@ -163,6 +138,47 @@ impl<'a> Actions<'a> {
         }
         if goal && task.status.is_open() {
             actions.push(self.close_goal(task, &id));
+        }
+        actions
+    }
+
+    pub(super) fn explain_execution(&mut self, task: &Task) -> Vec<ActionExplanation> {
+        let id = self.observation.registry.canonical_id(&task.id);
+        let goal = crate::hierarchy::is_goal(task, self.hierarchy.child_count(&id) != 0);
+        let park = self.observation.claims.park(&task.id);
+        let claim = self.claim_reason(task);
+        self.execution_actions(task, &id, goal, park, claim.as_ref())
+    }
+
+    fn execution_actions(
+        &mut self,
+        task: &Task,
+        id: &TaskId,
+        goal: bool,
+        park: Option<&Park>,
+        claim: Option<&ActionEvidence>,
+    ) -> Vec<ActionExplanation> {
+        if task.status == Status::Moved || (!task.status.is_open() && task.every.is_none()) {
+            return Vec::new();
+        }
+        let reasons = self.execution_reasons(task, id, goal, park, claim);
+        let mut pickup = reasons.clone();
+        if !crate::query::is_candidate(task, self.observation.now)
+            && !claim.is_some_and(|reason| reason.code == "already_active")
+        {
+            pickup.push(self.pickup_lifecycle(task));
+        }
+        let mut actions = vec![explanation(ActionKind::PickUp, pickup, vec![])];
+        if park.is_some() || claim.is_some() || task.status == Status::Doing {
+            let mut resume = reasons;
+            if !super::parked::resumable_lifecycle(task) {
+                resume.push(self.pickup_lifecycle(task));
+            } else if park.is_none() && claim.is_none() {
+                resume.push(evidence("evidence_unknown", json!({
+                    "task":id, "source":"park", "host":self.hostname, "observed_at":self.observed_at
+                })));
+            }
+            actions.push(explanation(ActionKind::Resume, resume, vec![]));
         }
         actions
     }

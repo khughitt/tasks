@@ -4,8 +4,8 @@ use crate::present;
 use crate::style::{Painter, Role, Style};
 
 use super::contract::{
-    CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState, DroppedOut, GoalWork,
-    HaltRow, MigrateOut, Output, ParkedRow, TaskSummary, TreeNode,
+    ActionKind, CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState,
+    DroppedOut, GoalWork, HaltRow, MigrateOut, Output, ParkedRow, TaskSummary, TreeNode,
 };
 use super::project::count_columns;
 
@@ -30,6 +30,36 @@ fn dependency_tree_lines(
             write!(rendered, " {status} {title}").expect("write to String");
             if matches!(node.state, DependencyTreeState::Reference { .. }) {
                 rendered.push_str(" (reference)");
+            }
+            if node.execution.is_empty() {
+                rendered.push_str("  [pick_up inactive]");
+            }
+            for action in &node.execution {
+                match action.action {
+                    ActionKind::PickUp => {
+                        let availability = if action.available {
+                            "available"
+                        } else {
+                            "held"
+                        };
+                        write!(rendered, "  [pick_up {availability} on this host")
+                            .expect("write to String");
+                        for reason in &action.reasons {
+                            crate::show_text::append_action_reason(rendered, reason);
+                        }
+                        rendered.push(']');
+                    }
+                    ActionKind::Resume => {
+                        if let Some(reason) = action.reasons.iter().find(|reason| {
+                            reason.code == "evidence_unknown" && reason.evidence["source"] == "park"
+                        }) {
+                            rendered.push_str("  [resume park unknown on this host");
+                            crate::show_text::append_action_reason(rendered, reason);
+                            rendered.push(']');
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         DependencyTreeState::Unresolved => rendered.push_str(" unresolved"),
