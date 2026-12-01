@@ -647,7 +647,9 @@ omits `owner` for an unassigned or unknown wait. Each array sorts by owner
 `coverage` contains `complete` and sorted `gaps` with the affected `subject`,
 `category` (`structural` or `host_evidence`) and supporting `source` evidence.
 Unresolved targets, directed cycles and unknown observations produce waits
-and gaps. Cyclic groups identify their involved task IDs. Scan warnings retain
+and gaps. An unresolved membership cites its declaring record, including a
+done connector, and attributes its impact along the paths that reach it.
+Cyclic groups identify their involved task IDs. Scan warnings retain
 the dependency tree's meaning. A doing task with missing park and claim
 evidence can show unknown resume availability from this host. The frontier
 only attributes progress along recorded paths. The action evaluator still

@@ -89,7 +89,8 @@ fn frontier_pretty(
                             Some(format!("decision {entry}{artifact}"))
                         }
                         FrontierEvidence::Legacy(_) => Some("recorded request".into()),
-                        FrontierEvidence::TaskField { .. } | FrontierEvidence::Evaluator(_) => None,
+                        FrontierEvidence::TaskField { .. } => None,
+                        FrontierEvidence::Evaluator(fact) => frontier_evaluator_detail(fact),
                     })
                     .collect();
                 if !support.is_empty() {
@@ -136,6 +137,33 @@ fn frontier_pretty(
         rendered.push_str("No observed actions or waits.\n");
     }
     rendered
+}
+
+fn frontier_evaluator_detail(fact: &crate::output::ActionEvidence) -> Option<String> {
+    let label = match fact.code {
+        "scope_changed_since_open" => Some("Scope changed since the decision opened"),
+        "scope_unverified" => Some("Scope is unverified"),
+        "shelf_due" => Some("Shelf checkpoint is due"),
+        "wake_target_closed" => Some("Wake target closed"),
+        "wake_target_unknown" => Some("Wake target is unknown"),
+        _ => None,
+    };
+    if label.is_none()
+        && !fact.evidence["source"].is_string()
+        && !fact.evidence["detail"].is_string()
+    {
+        return None;
+    }
+    let mut details: Vec<_> = label.into_iter().map(str::to_owned).collect();
+    for key in ["source", "project", "host", "task", "date"] {
+        if let Some(value) = fact.evidence[key].as_str() {
+            details.push(format!("{key} {value}"));
+        }
+    }
+    if let Some(detail) = fact.evidence["detail"].as_str() {
+        details.push(detail.to_owned());
+    }
+    Some(details.join(" · "))
 }
 
 fn dependency_tree_lines(
@@ -3485,6 +3513,64 @@ mod tests {
             );
             let (_, goal) = line_with(&text, "Tag semantics");
             assert!(goal.contains("\x1b[1mTag semantics\x1b[0m"), "{goal:?}");
+        }
+    }
+
+    #[test]
+    fn frontier_pretty_shows_unknown_sources_and_diagnostics() {
+        use crate::model::TaskId;
+        use crate::output::{ActionEvidence, FrontierCoverage, FrontierRow};
+        use serde_json::json;
+
+        let root = TaskId::parse("xx-000001").unwrap();
+        let waits = [
+            ("halt", "Cannot read registered halt"),
+            ("holds", "Claim store is inaccessible"),
+        ]
+        .into_iter()
+        .map(|(source, detail)| FrontierRow {
+            kind: "evidence_unknown",
+            subject: root.clone(),
+            text: "Evidence incomplete".into(),
+            owner: None,
+            evidence: vec![FrontierEvidence::Evaluator(ActionEvidence {
+                code: "evidence_unknown",
+                evidence: json!({"source":source, "detail":detail, "host":"observing-host"}),
+            })],
+            affected: vec![],
+            goals: vec![],
+        })
+        .collect();
+        let report = FrontierOut {
+            root,
+            host: "observing-host".into(),
+            observed_at: "2026-12-01T00:00:00Z".into(),
+            actions: vec![],
+            waits,
+            edges: vec![],
+            coverage: FrontierCoverage {
+                complete: false,
+                gaps: vec![],
+            },
+            warnings: vec![],
+            colors: Default::default(),
+        };
+        let text = frontier_pretty(
+            &report,
+            &plain(),
+            &crate::table::Layout {
+                width: Some(120),
+                headers: false,
+            },
+        );
+        for expected in [
+            "source halt",
+            "Cannot read registered halt",
+            "source holds",
+            "Claim store is inaccessible",
+            "host observing-host",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
         }
     }
 

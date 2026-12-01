@@ -18,7 +18,7 @@ use crate::review;
 use graph::Impact;
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn run(mut ctx: ReadCtx, id: &str) -> Result<Output> {
     let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
@@ -85,14 +85,22 @@ pub(super) fn run(mut ctx: ReadCtx, id: &str) -> Result<Output> {
         .collect();
     let paths = graph::Paths::new(&graph.edges, goals, &graph.closed);
     let mut structural_gaps = BTreeMap::<_, Vec<_>>::new();
-    for (mut subject, mut gap) in graph.gaps {
-        if graph.closed.contains(&subject) {
-            gap.evidence["via"] = json!(subject);
-            subject = root_id.clone();
-        }
+    let mut rows = Rows::default();
+    for (subject, gap) in graph.gaps {
+        // The graph preserves the declaring branch. The closeout evaluator's
+        // membership reasons name only the target and can repeat it on goals.
+        let targets = match gap.code {
+            "member_unknown" => std::slice::from_ref(&gap.evidence["task"]),
+            "cycle" => gap.evidence["tasks"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            _ => &[],
+        };
+        rows.captured_members
+            .extend(targets.iter().filter_map(Value::as_str).map(str::to_owned));
         structural_gaps.entry(subject).or_default().push(gap);
     }
-    let mut rows = Rows::default();
     for task in &graph.tasks {
         let id = ctx.registry.canonical_id(&task.id);
         let review = review::state(task, hierarchy.child_count(&id), &deps, now);
@@ -105,6 +113,15 @@ pub(super) fn run(mut ctx: ReadCtx, id: &str) -> Result<Output> {
             &paths,
             structural_gaps.remove(&id).unwrap_or_default(),
         );
+    }
+
+    // Any remaining subjects are done membership connectors. Their gaps
+    // affect the open records that reached them without creating a closed action.
+    for (subject, gaps) in structural_gaps {
+        let impact = paths.impact(&subject);
+        for gap in gaps {
+            rows.wait(&subject, &impact, gap);
+        }
     }
 
     let gaps: Vec<_> = rows.gaps.into_values().collect();
@@ -141,6 +158,7 @@ struct Rows {
     actions: BTreeMap<RowKey, FrontierRow>,
     waits: BTreeMap<RowKey, FrontierRow>,
     gaps: BTreeMap<GapKey, FrontierGap>,
+    captured_members: BTreeSet<String>,
 }
 
 impl Rows {
@@ -201,6 +219,14 @@ impl Rows {
             for reason in &action.reasons {
                 match reason.code {
                     "dependency_open" | "member_open" => has_blocking_path = true,
+                    "member_unknown"
+                        if reason.evidence["task"]
+                            .as_str()
+                            .is_some_and(|target| self.captured_members.contains(target)) =>
+                    {
+                        has_blocking_path = true;
+                    }
+
                     "decision_open" | "host_condition" | "user_handoff" | "assessment_current"
                     | "sample_recent" => {}
                     "goal" | "lifecycle_ineligible" | "shelved" => {

@@ -1115,3 +1115,211 @@ fn frontier_follows_reopened_members_through_done_subgoals() {
     })));
     assert_eq!(report["coverage"]["complete"], true);
 }
+
+#[test]
+fn frontier_reports_each_missing_piece_at_its_declaring_connector() {
+    let mut env = TestEnv::new();
+    let local = env.init("sci");
+    let foreign = env.init("fam");
+    record(&local, "sci-000001", "Root", "status: todo\n");
+    record(
+        &local,
+        "sci-000002",
+        "Done direct subgoal",
+        "status: done\nparent: sci-000001\npieces: [fam-fffffe]\ndepends: [fam-fffffe]\n",
+    );
+    record(
+        &local,
+        "sci-000003",
+        "Dependent branch",
+        "status: todo\nparent: sci-000001\ndepends: [fam-000001]\n",
+    );
+    record(
+        &foreign,
+        "fam-000001",
+        "Prerequisite goal",
+        "status: todo\n",
+    );
+    record(
+        &foreign,
+        "fam-000002",
+        "Done subgoal",
+        "status: done\nparent: fam-000001\npieces: [sci-fffffe]\ndepends: [sci-fffffe]\n",
+    );
+    let report = env.json(&local, &["tree", "sci-000001", "--deps", "--frontier"]);
+    let gaps = report["coverage"]["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 2, "{report}");
+    let waits = report["waits"].as_array().unwrap();
+    assert_eq!(
+        waits
+            .iter()
+            .filter(|wait| wait["kind"] == "member_unknown")
+            .count(),
+        2,
+        "{report}"
+    );
+    for (subject, target, affected, goals) in [
+        ("sci-000002", "fam-fffffe", json!([]), json!(["sci-000001"])),
+        (
+            "fam-000002",
+            "sci-fffffe",
+            json!(["sci-000003"]),
+            json!(["fam-000001", "sci-000001"]),
+        ),
+    ] {
+        let wait = frontier_row(&report, "waits", subject, "member_unknown");
+        assert_eq!(wait["affected"], affected);
+        assert_eq!(wait["goals"], goals);
+        assert_eq!(wait["evidence"][0]["evidence"]["task"], target);
+        assert!(
+            gaps.iter()
+                .any(|gap| gap["subject"] == subject && gap["source"] == wait["evidence"][0])
+        );
+    }
+}
+
+#[test]
+fn frontier_pretty_discloses_changed_decision_scope() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    record(
+        &dir,
+        "sci-000001",
+        "Drop candidate",
+        "status: todo\nprocess: direct\n",
+    );
+    env.json(
+        &dir,
+        &[
+            "decision",
+            "open",
+            "sci-000001",
+            "--kind",
+            "drop",
+            "--origin",
+            "test",
+            "--text",
+            "Drop this task?",
+        ],
+    );
+    env.json(
+        &dir,
+        &["edit", "sci-000001", "--body", "New scope after opening"],
+    );
+    let args = ["tree", "sci-000001", "--deps", "--frontier"];
+    let report = env.json(&dir, &args);
+    let answer = frontier_row(&report, "actions", "sci-000001", "answer");
+    assert!(
+        answer["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "scope_changed_since_open"),
+        "{report}"
+    );
+    let out = env
+        .cmd(&dir)
+        .args(args)
+        .args(["--pretty", "--color", "never"])
+        .assert()
+        .success();
+    let pretty = String::from_utf8_lossy(&out.get_output().stdout);
+    assert!(
+        pretty.contains("Scope changed since the decision opened"),
+        "{pretty}"
+    );
+}
+
+#[test]
+fn frontier_action_order_uses_owner_subject_kind_and_support() {
+    let expected = json!([
+        [
+            "user",
+            "sci-000003",
+            "answer",
+            "24040d2e-3509-4e57-935b-9f2bc6f73f68"
+        ],
+        [
+            "user",
+            "sci-000003",
+            "answer",
+            "a44da260-c3d6-452a-9eed-a59d4ff289ba"
+        ],
+        ["agent", "sci-000002", "assess", null],
+        ["agent", "sci-000002", "resume", null],
+        ["agent", "sci-000003", "pick_up", null],
+    ]);
+    for reverse in [false, true] {
+        let mut env = TestEnv::new();
+        let dir = env.init("sci");
+        record(&dir, "sci-000001", "Root", "status: todo\n");
+        let mut records = [
+            (
+                "sci-000002",
+                "Unassessed park",
+                "status: todo\nparent: sci-000001\n",
+            ),
+            (
+                "sci-000003",
+                "Two approvals",
+                "status: todo\nprocess: direct\nparent: sci-000001\n",
+            ),
+        ];
+        let mut approvals = [
+            "24040d2e-3509-4e57-935b-9f2bc6f73f68",
+            "a44da260-c3d6-452a-9eed-a59d4ff289ba",
+        ];
+        if reverse {
+            records.reverse();
+            approvals.reverse();
+        }
+        for (id, title, fields) in records {
+            record(&dir, id, title, fields);
+        }
+        common::write_park(
+            &env,
+            "sci",
+            "sci-000002",
+            "test:park",
+            "agent",
+            dir.to_str().unwrap(),
+        );
+        for id in approvals {
+            env.json(
+                &dir,
+                &[
+                    "decision",
+                    "open",
+                    "sci-000003",
+                    "--id",
+                    id,
+                    "--kind",
+                    "approval",
+                    "--origin",
+                    "test",
+                    "--text",
+                    "Review this evidence?",
+                    "--artifact-path",
+                    "docs/plan.md",
+                    "--artifact-sha256",
+                    &"f".repeat(64),
+                ],
+            );
+        }
+        let report = env.json(&dir, &["tree", "sci-000001", "--deps", "--frontier"]);
+        let rows: Vec<_> = report["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| {
+                json!([
+                    action["owner"],
+                    action["subject"],
+                    action["kind"],
+                    action["evidence"][0]["entry"]
+                ])
+            })
+            .collect();
+        assert_eq!(json!(rows), expected);
+    }
+}
