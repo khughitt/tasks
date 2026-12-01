@@ -1,6 +1,8 @@
 //! Content-addressed blob attachment declarations, ownership folding, and revision lookup.
 //! See docs/specs/2026-12-01-attachment-blob-tier.md.
 
+pub mod cache;
+
 use crate::attachments::{self, Ledger, Problem, Severity};
 use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};
