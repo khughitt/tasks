@@ -15,6 +15,7 @@ pub mod docs;
 pub mod edit;
 pub mod export;
 pub mod feedback;
+mod frontier;
 pub mod goals;
 pub mod graph;
 pub mod group;
@@ -493,10 +494,13 @@ fn dispatch(
             id,
             all,
             deps,
+            frontier,
             scope,
         } => {
             let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
-            if deps {
+            if frontier {
+                frontier::run(ctx, id.as_deref().expect("--frontier requires an id"))
+            } else if deps {
                 tree::prerequisites(
                     ctx,
                     id.as_deref().expect("--deps requires an id"),

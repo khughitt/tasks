@@ -61,6 +61,10 @@ impl<'a> Actions<'a> {
         }
     }
 
+    pub(super) fn hostname(&self) -> &str {
+        &self.hostname
+    }
+
     pub(super) fn explain(
         &mut self,
         task: &Task,

@@ -607,6 +607,54 @@ to the captured records and this host's claim and park observations. A doing
 task with unknown park evidence also shows the evaluator's `resume` reason
 for that uncertainty. Rows without a pick-up action show `pick_up inactive`.
 
+### Next-action frontier
+
+`tree <id> --deps --frontier` captures one rooted tree with open children,
+declared pieces and open dependencies. It uses the dependency tree's project
+routing and move resolution. A done subgoal or declared piece remains a
+membership connector when it leads to open members or unresolved membership.
+Dropped branches stop the walk. The flag requires a root and `--deps` and
+conflicts with `--all`. A closed root returns its canonical ID and empty arrays
+for actions, waits and edges.
+
+The top-level fields are `root`, `host`, `observed_at` (UTC timestamp),
+`actions`, `waits`, `edges`, `coverage` and `warnings`. Action and wait rows
+have `kind`, canonical task ID `subject`, display `text`, `evidence`, and
+lexically sorted arrays of canonical IDs `affected` and `goals`. The row
+omits `owner` for an unassigned or unknown wait. Each array sorts by owner
+(`user`, `agent`, `host`, absent), then subject, kind and supporting identity.
+
+- Task evidence names the task and a record field. Evaluator evidence carries
+  the original `code` and `evidence` object, including any nonblocking signals.
+  A claim identifies its observed holder. Resource contention identifies the
+  resource, observing host and holder task.
+- A park carries its task, host, stamp (`at`) and `next_step`, plus its reason
+  or linked decision UUID when present. A decision carries its task, UUID
+  (`entry`), `decision_kind` and text, and any exact artifact `pin`. Matching user parks
+  share their answer row with the named decision. Legacy requests reuse their
+  evaluator subject locators.
+- Each `edges` entry has `from`, `to` and sorted `kinds`. The traversal edge
+  kinds are `child`, `dependency` and `piece`. An unresolved target retains
+  its canonical requested ID. A `parent_context` kind adds the owning goal
+  of a prerequisite for attribution only. It does not traverse that goal's
+  other work. One pair can carry both a traversed kind and parent context.
+- `affected` lists non-goal records on reverse paths and `goals` lists
+  structural goals on those paths plus the owning goals of prerequisites
+  along them. The subject stays in its own field. A visible user park or a
+  drop decision can advance downstream work. Other decision answers have
+  subject-local impact unless the visible user park links their exact UUID.
+
+`coverage` contains `complete` and sorted `gaps` with the affected `subject`,
+`category` (`structural` or `host_evidence`) and supporting `source` evidence.
+Unresolved targets, directed cycles and unknown observations produce waits
+and gaps. An unresolved membership cites its declaring record, including a
+done connector, and attributes its impact along the paths that reach it.
+Cyclic groups identify their involved task IDs. Scan warnings retain
+the dependency tree's meaning. A doing task with missing park and claim
+evidence can show unknown resume availability from this host. The frontier
+only attributes progress along recorded paths. The action evaluator still
+governs readiness and closeout, and the read reserves no claim or resource.
+
 ## Read-only actions
 
 `show` includes a top-level `actions` array. `list --actions` and
