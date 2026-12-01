@@ -1395,11 +1395,13 @@ not count:
   stands for it: a gate task that closes when the event happens, a reassessment task,
   or a gate task carrying a revision-pinned `approval` decision. A date chosen to
   follow an event stays put when the event moves or a ruling releases the wait, and
-  nothing re-examines it.
+  nothing re-examines it. A shelf is the exception for an outside event that no record
+  stands for and none is worth filing: its prose condition holds the wait, and its
+  required date is a review checkpoint, not a forecast of the event.
 - **A reassessment is a prerequisite of what it gates.** A task that decides whether
   a gate still holds is a dependency of each step it gates (`tasks dep <step> --on
-  <reassessment>`), not a sibling. Then its overdue date shows as the root blocker,
-  and closing it releases the steps.
+  <reassessment>`), not a sibling. Then `blockers` and the frontier show the
+  reassessment as the root instead of the steps it holds, and closing it releases them.
 - **Approvals hold through a gate task.** An open approval decision holds only
   `curate` on its own task: pickup stays available and no other record is held. Until
   the tracker ships named execution holds, put the approval on a gate task, keep that
@@ -1411,10 +1413,11 @@ not count:
       tasks park <gate> "On answer: reassess the gate; close it if the approval stands" --waiting-on user --reason approval --decision-kind approval --decision-origin workflow --decision-text "<what is asked>" --artifact-path <relpath> --artifact-sha256 <hex64>
 
   Each step's pickup is held by `dependency_open` on the gate until the gate closes.
-  The gate's pickup is held only by the park. The park is host-local, so on another
-  host `ready` can still offer the gate: park it there too. `blockers` ranks the gate
-  as a root with attention `user`. Answering or withdrawing the decision hands the
-  park to the agent. The answer does not close the gate. It is the evidence for
+  The gate leaves `ready` on every host because `start` made it `doing`. The decision,
+  not the status, says why it waits. On the parking host, the park also shows it in
+  `blockers` as a root with attention `user`. Never re-park the gate with the inline
+  decision flags, which opens a second approval; link the open one with `--decision
+  <uuid>`. Answering or withdrawing the decision hands the park to the agent. The answer does not close the gate. It is the evidence for
   reassessing it: close the gate when the approval stands, or, for a decline or a
   replacement revision, decide what each step now waits on and record that.
 - **Moving a gate updates every record it holds.** A ruling or event change that

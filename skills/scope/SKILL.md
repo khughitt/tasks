@@ -413,8 +413,10 @@ A wait on an event or an approval is recorded the same way, as a dependency on a
 record (the tasks skill's **Record gates as prerequisites**), never as a defer date
 chosen to follow the event. A reassessment task is made a prerequisite of each record
 it gates. When the evidence shows a ruling or event change has moved a gate, update
-the records it holds in this pass, or file the task that will and make them depend on
-it. Never shift their dates mechanically.
+the records it holds that are members of this pass, under §6. For other local records
+it holds, file the task that will update them. For foreign records, land the finding
+through **Land findings owned by another project** below. Never shift their dates
+mechanically.
 
 ### Land findings owned by another project
 
