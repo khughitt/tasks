@@ -1281,6 +1281,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         /// Follow children and prerequisites across projects from the given task.
         #[arg(long, requires = "id")]
         deps: bool,
+        /// List the next actions and waits for open work under the root.
+        #[arg(long, requires_all = ["id", "deps"], conflicts_with = "all")]
+        frontier: bool,
         #[command(flatten)]
         scope: ScopeArgs,
     },

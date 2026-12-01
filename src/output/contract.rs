@@ -598,7 +598,7 @@ pub struct ActionExplanation {
     pub window: Option<CurateWindow>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
     PickUp,
@@ -1338,6 +1338,115 @@ pub struct DependencyTreeOut {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FrontierOwner {
+    User,
+    Agent,
+    Host,
+}
+
+impl FrontierOwner {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::User => "User",
+            Self::Agent => "Agent",
+            Self::Host => "Host",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FrontierEdgeKind {
+    Child,
+    Dependency,
+    ParentContext,
+    Piece,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FrontierEdge {
+    pub from: TaskId,
+    pub to: TaskId,
+    pub kinds: std::collections::BTreeSet<FrontierEdgeKind>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum FrontierEvidence {
+    TaskField {
+        task: TaskId,
+        field: &'static str,
+    },
+    Park {
+        task: TaskId,
+        host: String,
+        at: String,
+        next_step: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::claims::Reason>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        decision_id: Option<String>,
+    },
+    Decision {
+        task: TaskId,
+        entry: String,
+        decision_kind: crate::entries::DecisionKind,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pin: Option<crate::entries::Subject>,
+    },
+    Legacy(AnswerSubject),
+    Evaluator(ActionEvidence),
+}
+
+#[derive(Serialize)]
+pub(crate) struct FrontierRow {
+    pub kind: &'static str,
+    pub subject: TaskId,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<FrontierOwner>,
+    pub evidence: Vec<FrontierEvidence>,
+    pub affected: Vec<TaskId>,
+    pub goals: Vec<TaskId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FrontierGapCategory {
+    Structural,
+    HostEvidence,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FrontierGap {
+    pub subject: TaskId,
+    pub category: FrontierGapCategory,
+    pub source: ActionEvidence,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FrontierCoverage {
+    pub complete: bool,
+    pub gaps: Vec<FrontierGap>,
+}
+
+#[derive(Serialize)]
+pub struct FrontierOut {
+    pub(crate) root: TaskId,
+    pub(crate) host: String,
+    pub(crate) observed_at: String,
+    pub(crate) actions: Vec<FrontierRow>,
+    pub(crate) waits: Vec<FrontierRow>,
+    pub(crate) edges: Vec<FrontierEdge>,
+    pub(crate) coverage: FrontierCoverage,
+    pub(crate) warnings: Vec<String>,
+    #[serde(skip)]
+    pub(crate) colors: std::collections::BTreeMap<String, crate::palette::Rgb>,
+}
+
 #[derive(Serialize)]
 pub struct TagRow {
     pub tag: String,
@@ -1670,6 +1779,7 @@ pub enum Output {
     Check(CheckOut),
     Tree(TreeOut),
     DependencyTree(DependencyTreeOut),
+    Frontier(FrontierOut),
     Tags(TagsOut),
     Docs(DocsOut),
     Feedback(FeedbackOut),

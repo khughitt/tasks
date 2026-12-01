@@ -91,6 +91,7 @@ impl Output {
             },
             Output::Tree(o) => OutputMeta::priority(&o.warnings),
             Output::DependencyTree(o) => OutputMeta::themed(&o.warnings),
+            Output::Frontier(o) => OutputMeta::themed(&o.warnings),
             Output::Tags(o) => OutputMeta::plain(&o.warnings),
             Output::Docs(o) => OutputMeta::plain(&o.warnings),
             Output::Feedback(o) => OutputMeta::plain(&o.warnings),

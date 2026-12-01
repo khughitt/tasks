@@ -291,6 +291,27 @@ Add `--all` to follow branches through done and dropped tasks. By default,
 the walk stops at those branches and omits them. See the
 [dependency tree contract](task-model.md#dependency-tree) for JSON and routing.
 
+### Next actions for one goal
+
+```sh
+tasks tree app-000001 --deps --frontier --pretty
+```
+
+Use the frontier when several branches share a prerequisite. If two reviews
+both depend on drafting a replacement plan, the plan appears once with both
+reviews under **advances**. A separate date hold stays under **Waits** even
+after the plan closes. A quiet park visible on this host can name the idle
+window a person needs to provide and the work it advances. If a doing task's
+resume evidence is missing here, the report shows the uncertainty and the
+affected work.
+
+Actions include starting or resuming a task, assessing an idea or unassessed
+leaf, reconsidering a shelf, answering a user request and closing an eligible
+goal. Read the evidence on each row and check **Waits** before acting. An
+action can move a branch forward while other conditions still hold it.
+Use the [frontier JSON contract](task-model.md#next-action-frontier) when
+consuming this read programmatically.
+
 ## Review, waits and recurring work
 
 `tasks show ID` includes actions for the current record, with who can take each

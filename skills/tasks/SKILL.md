@@ -1231,6 +1231,14 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
 - If `tasks tree --help` lists `--deps`, run `tasks tree <id> --deps --pretty` to
   trace children and prerequisites across projects. Follow references to their
   expanded rows. Add `--all` to include closed branches.
+
+- If help lists `--frontier`, run `tasks tree <id> --deps --frontier --pretty`
+  to see the observed next actions for one root. The report deduplicates shared
+  prerequisites and shows each action's owner, supporting record, affected
+  work and goals. A linked user park and its decision share one answer. Check
+  the waits and coverage before interpreting an action as a way to advance
+  work: independent holds can remain, and a doing task's resume evidence can
+  be unknown on this host. Use ready or next for ordinary pickup selection.
 - Tab completion for ids and flags: `source <(TASKS_COMPLETE=bash tasks)` in `~/.bashrc`,
   or the same with `zsh` in `~/.zshrc` after `compinit`. See the README.
 - Throwaway projects get a throwaway registry: `tasks init` registers globally in

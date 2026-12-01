@@ -5,9 +5,138 @@ use crate::style::{Painter, Role, Style};
 
 use super::contract::{
     ActionKind, CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState,
-    DroppedOut, GoalWork, HaltRow, MigrateOut, Output, ParkedRow, TaskSummary, TreeNode,
+    DroppedOut, FrontierEdgeKind, FrontierEvidence, FrontierOut, GoalWork, HaltRow, MigrateOut,
+    Output, ParkedRow, TaskSummary, TreeNode,
 };
 use super::project::count_columns;
+
+fn frontier_pretty(
+    report: &FrontierOut,
+    painter: &Painter,
+    layout: &crate::table::Layout,
+) -> String {
+    use crate::table::{Column, Detail, Row};
+    use std::fmt::Write;
+
+    let id = |id: &crate::model::TaskId| {
+        present::id(&id.to_string(), report.colors.get(&id.prefix).copied()).paint(painter)
+    };
+    let mut dependents = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for edge in &report.edges {
+        if edge.kinds.contains(&FrontierEdgeKind::Dependency) {
+            dependents.entry(&edge.to).or_default().push(&edge.from);
+        }
+    }
+    let layout = crate::table::Layout {
+        headers: false,
+        ..*layout
+    };
+    let mut rendered = format!(
+        "Frontier for {} · observed on {}\n",
+        id(&report.root),
+        report.host
+    );
+    for (heading, items) in [("Actions", &report.actions), ("Waits", &report.waits)] {
+        if items.is_empty() {
+            continue;
+        }
+        writeln!(rendered, "\n{heading}").expect("write to String");
+        let rows: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let mut row = Row::new(vec![format!(
+                    "{}  {} · {}",
+                    item.owner
+                        .map_or("        ".into(), |owner| format!("{:8}", owner.label())),
+                    id(&item.subject),
+                    item.text
+                )]);
+                let support: Vec<_> = item
+                    .evidence
+                    .iter()
+                    .filter_map(|support| match support {
+                        FrontierEvidence::Park {
+                            host,
+                            at,
+                            reason,
+                            next_step,
+                            ..
+                        } => {
+                            let reason = reason
+                                .map_or(String::new(), |reason| format!("{} ", reason.as_str()));
+                            let step = if *next_step == item.text {
+                                ""
+                            } else {
+                                next_step
+                            };
+                            Some(
+                                format!("{reason}park on {host} at {at} {step}")
+                                    .trim_end()
+                                    .to_owned(),
+                            )
+                        }
+                        FrontierEvidence::Decision { entry, pin, .. } => {
+                            use crate::entries::Subject;
+                            let artifact = match pin {
+                                Some(Subject::CommitPin(pin)) => {
+                                    format!(" · {}/{} @ {}", pin.repo, pin.path, pin.commit)
+                                }
+                                Some(Subject::DigestPin(pin)) => {
+                                    format!(" · {} @ {}", pin.path, pin.sha256)
+                                }
+                                _ => String::new(),
+                            };
+                            Some(format!("decision {entry}{artifact}"))
+                        }
+                        FrontierEvidence::Legacy(_) => Some("recorded request".into()),
+                        FrontierEvidence::TaskField { .. } | FrontierEvidence::Evaluator(_) => None,
+                    })
+                    .collect();
+                if !support.is_empty() {
+                    row.details
+                        .push(("evidence", Detail::Wrap(support.join(" · "))));
+                }
+                let direct: Vec<_> = dependents
+                    .get(&item.subject)
+                    .into_iter()
+                    .flatten()
+                    .filter(|target| {
+                        item.affected.binary_search(target).is_ok()
+                            || item.goals.binary_search(target).is_ok()
+                    })
+                    .map(|target| id(target))
+                    .collect();
+                if !direct.is_empty() {
+                    row.details
+                        .push(("prerequisite of", Detail::Wrap(direct.join(", "))));
+                }
+                for (label, ids) in [("advances", &item.affected), ("goals", &item.goals)] {
+                    if !ids.is_empty() {
+                        row.details.push((
+                            label,
+                            Detail::Wrap(ids.iter().map(id).collect::<Vec<_>>().join(", ")),
+                        ));
+                    }
+                }
+                row
+            })
+            .collect();
+        rendered.push_str(&crate::table::render(
+            &[Column::wrap("", 1, None)],
+            &rows,
+            &layout,
+            None,
+            painter,
+        ));
+    }
+    if !report.coverage.complete {
+        rendered.push_str("\nCoverage is incomplete. See the waits above.\n");
+    }
+    if report.actions.is_empty() && report.waits.is_empty() {
+        rendered.push_str("No observed actions or waits.\n");
+    }
+    rendered
+}
 
 fn dependency_tree_lines(
     node: &DependencyTreeNode,
@@ -1025,6 +1154,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             }
             rendered
         }
+        Output::Frontier(o) => frontier_pretty(o, painter, layout),
         Output::DependencyTree(o) => {
             let mut rendered = String::new();
             if let Some(root) = &o.root {

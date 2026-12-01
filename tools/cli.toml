@@ -954,6 +954,7 @@ args = [{ name = "id", value = "ref", required = false }]
 options = [
   { shared = "all", value = "none" },
   { names = ["--deps"], value = "none", exception = "Requires a root id; follow children and prerequisites across projects" },
+  { names = ["--frontier"], value = "none", exception = "Requires a root id and --deps; conflicts with --all" },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
@@ -1205,8 +1206,8 @@ summary = "snapshot static harness context"
 
 [[cli.obs.commands]]
 path = ["report"]
-summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, recurrences, doc_findings, long_doing, profile, usage-trend or trace"
-args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "recurrences", "doc_findings", "long_doing", "profile", "usage-trend", "trace"], required = true }]
+summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, recurrences, doc_findings, long_doing, profile, usage-trend, trace or lore-context"
+args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "recurrences", "doc_findings", "long_doing", "profile", "usage-trend", "trace", "lore-context"], required = true }]
 options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy"], repeatable = false },
@@ -1216,7 +1217,14 @@ options = [
   { names = ["--days"], value = "int", exception = "usage-trend only; exactly one of --days or --since" },
   { names = ["--bucket"], value = "enum", values = ["day", "week"], exception = "usage-trend only; effective default day" },
   { names = ["--compact"], value = "none", exception = "usage-trend only; resolved pretty mode only, rejecting --json and OBS_FORMAT=json before index access; explicit --pretty overrides OBS_FORMAT" },
-  { shared = "color", value = "enum", values = ["auto", "always", "never"], exception = "usage-trend only, rejected on other views before index access; styles full and compact pretty output and never adds ANSI to JSON or errors. Reads OBS_COLOR like dashboard summary: explicit --color > nonempty NO_COLOR > OBS_COLOR > effective never; parser default stays unset to detect the explicit flag" },
+  { shared = "color", value = "enum", values = ["auto", "always", "never"], exception = "usage-trend only, rejected on other views before index access; styles full and compact pretty output and never adds ANSI to JSON or errors. Reads OBS_COLOR like dashboard summary: explicit always or never wins, otherwise nonempty NO_COLOR suppresses color; auto requires terminal stdout; without a flag or suppression use OBS_COLOR or never; parser default stays unset to detect the explicit flag" },
+  { names = ["--capture-input"], value = "path", exception = "lore-context only; a capture needs --since, --until, --capture-input and --write-receipt" },
+  { names = ["--write-receipt"], value = "path", exception = "lore-context only; publishes canonical bytes atomically to a new path and refuses a different existing document" },
+  { names = ["--receipt"], value = "path", exception = "lore-context only; replay reads no index" },
+  { names = ["--before-receipt"], value = "path", exception = "lore-context only; an after capture's sealed before receipt, together with --seal" },
+  { names = ["--seal"], value = "path", exception = "lore-context only; with --before-receipt on a capture or --receipt on a replay" },
+  { names = ["--seal-input"], value = "path", exception = "lore-context only; with --receipt and --write-seal" },
+  { names = ["--write-seal"], value = "path", exception = "lore-context only; publishes a seal binding --receipt" },
 ]
 
 [[cli.obs.commands]]
@@ -1271,12 +1279,14 @@ summary = "write the dashboard snapshot and page from the index"
 options = [
   { names = ["--days"], value = "int", default = "30" },
   { names = ["--out"], value = "path" },
+  { names = ["--lore-context-receipt"], value = "path" },
+  { names = ["--lore-context-seal"], value = "path", exception = "only with --lore-context-receipt; applies a before receipt's seal" },
 ]
 
 [[cli.obs.commands]]
 path = ["dashboard", "summary"]
 summary = "print the health view: a typical session per harness and model against its 30-day normal"
-exception = "Automation-tier summary and report usage-trend read OBS_COLOR: explicit --color > nonempty NO_COLOR > OBS_COLOR > effective never. Absent color/graph-height parser defaults stay unset to detect explicit flags; help documents effective graph height 2 and color never. Invalid OBS_COLOR uses argparse plain stderr/exit 2 like OBS_FORMAT; other commands ignore OBS_COLOR. Explicit graph-height with effective JSON instead emits invalid_usage JSON on stderr/exit 2."
+exception = "Automation-tier summary and report usage-trend read OBS_COLOR: explicit always or never wins, otherwise nonempty NO_COLOR suppresses color; auto requires terminal stdout; without a flag or suppression use OBS_COLOR or never. Absent color/graph-height parser defaults stay unset to detect explicit flags; help documents effective graph height 2 and color never. Invalid OBS_COLOR uses argparse plain stderr/exit 2 like OBS_FORMAT; other commands ignore OBS_COLOR. Explicit graph-height with effective JSON instead emits invalid_usage JSON on stderr/exit 2."
 options = [
   { names = ["--window"], value = "enum", values = ["24h", "7d", "30d"], default = "24h" },
   { names = ["--graph-height"], value = "enum", values = ["1", "2", "3"] },
@@ -1920,6 +1930,7 @@ options = [
   { names = ["--log"], value = "string", required = true },
   { names = ["--members"], value = "string", required = true },
   { names = ["--journals"], value = "string", required = true },
+  { names = ["--tree-name"], value = "string" },
   { names = ["--title"], value = "string", required = true },
   { names = ["--locator"], value = "string", required = true },
 ]
@@ -3763,6 +3774,78 @@ summary = "Withdraw a pending question"
 args = [{ name = "id", value = "string", required = true }]
 
 options = [{ names = ["--reason"], value = "enum", values = ["user", "asker"] }]
+
+[[cli.relay.commands]]
+path = ["addressed"]
+summary = "Exchange questions with a bound agent session"
+output = "none"
+
+[[cli.relay.commands]]
+path = ["addressed", "submit"]
+output = "json"
+summary = "Send a question to an exact agent session"
+options = [{ names = ["--file"], value = "path", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "answer"]
+output = "json"
+summary = "Save an attributed answer from the recipient session"
+options = [{ names = ["--file"], value = "path", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "get"]
+output = "json"
+summary = "Read the recipient question"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "status"]
+output = "json"
+summary = "Inspect delivery and collection"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "withdraw"]
+output = "json"
+summary = "Withdraw a pending question"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "take"]
+output = "json"
+summary = "Collect the saved answer"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "receive"]
+output = "json"
+summary = "Acknowledge a question and its revision"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["addressed", "list"]
+output = "json"
+summary = "List the recipient questions"
+verb = "list"
+options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
+
+[[cli.relay.commands]]
+path = ["addressed", "watch"]
+summary = "Watch the recipient question stream"
+protocol = "relay socket: newline-delimited addressed entry stream"
+options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
+
+[[cli.relay.commands]]
+path = ["addressed", "recover"]
+output = "json"
+summary = "Recover an addressed question from a local terminal"
+args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"], required = true }, { name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "stop"]
+summary = "Present queued addressed questions at an eligible Claude Code Stop"
+protocol = "relay guard: stdout is the reply"
 
 [[cli.relay.commands]]
 path = ["peer"]
