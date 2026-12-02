@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use crate::attachments::blob::cache::{
-    self, CHUNK_BYTES, CacheError, CacheResult, VerifiedCacheObject, create_private_staging_file,
+    self, CHUNK_BYTES, CacheError, VerifiedCacheObject, create_private_staging_file,
 };
 use crate::attachments::blob::valid_sha256;
 use crate::config::BlobStoreConfig;
@@ -14,10 +14,12 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct RcloneClient {
@@ -189,7 +191,10 @@ fn is_auth_stderr(stderr: &str) -> bool {
     AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
-fn drain_upload_stderr(mut stderr: impl Read) -> (Vec<u8>, bool) {
+fn collect_upload(
+    child: &mut Child,
+    cancel: &AtomicBool,
+) -> RemoteResult<(ExitStatus, Vec<u8>, bool)> {
     const DIAGNOSTIC_BYTES: usize = 16 * 1024;
     let overlap = AUTH_MARKERS
         .iter()
@@ -197,17 +202,47 @@ fn drain_upload_stderr(mut stderr: impl Read) -> (Vec<u8>, bool) {
         .max()
         .unwrap()
         - 1;
+    let mut stderr = child.stderr.take().expect("stderr piped");
+    let fd = stderr.as_raw_fd();
+    // A wrapper's subprocess can keep stderr open after the direct child exits.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(RemoteError::Availability(format!(
+            "failed to set rclone rcat stderr nonblocking: {}",
+            io::Error::last_os_error()
+        )));
+    }
     let mut buf = [0u8; 8192];
     let mut retained = Vec::new();
     let mut seen_auth = false;
     let mut carry = 0;
+    let mut status = None;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RemoteError::Cancelled);
+        }
+        if status.is_none() {
+            status = child.try_wait().map_err(|e| {
+                RemoteError::Availability(format!("failed waiting on rclone rcat: {e}"))
+            })?;
+        }
         let n = match stderr.read(&mut buf[carry..]) {
-            Ok(0) => break,
             Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(e) => {
+                return Err(RemoteError::Availability(format!(
+                    "failed to read rclone rcat stderr: {e}"
+                )));
+            }
         };
+        if n == 0 {
+            if let Some(status) = status {
+                return Ok((status, retained, seen_auth));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         let total = carry + n;
         let keep = n.min(DIAGNOSTIC_BYTES - retained.len());
         retained.extend_from_slice(&buf[carry..carry + keep]);
@@ -216,7 +251,6 @@ fn drain_upload_stderr(mut stderr: impl Read) -> (Vec<u8>, bool) {
         carry = total.min(overlap);
         buf.copy_within(total - carry..total, 0);
     }
-    (retained, seen_auth)
 }
 
 fn classify_rclone_failure(
@@ -244,6 +278,18 @@ fn rclone_failure(
     } else {
         RemoteError::Availability(msg)
     }
+}
+
+fn wait_for_upload(
+    mut child: Child,
+    cancel: &AtomicBool,
+) -> RemoteResult<(ExitStatus, Vec<u8>, bool)> {
+    let result = collect_upload(&mut child, cancel);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn remote_prefix_name(remote: &str) -> Option<&str> {
@@ -666,7 +712,7 @@ impl RcloneClient {
 
         // Round-3 plan correction: keep --retries 1, omit --low-level-retries so transient
         // chunk retries stay at rclone's default while whole-transfer retries return to tasks.
-        let mut child = self
+        let child = self
             .command()
             .args(["rcat", &dest, "--size", &size_arg, "--retries", "1"])
             .stdin(Stdio::from(stdin_fd))
@@ -675,37 +721,7 @@ impl RcloneClient {
             .spawn()
             .map_err(|e| RemoteError::Availability(format!("failed to spawn rclone rcat: {e}")))?;
 
-        let stderr = child.stderr.take().expect("stderr piped");
-        let stderr_reader = std::thread::Builder::new()
-            .spawn(move || drain_upload_stderr(stderr))
-            .map_err(|e| {
-                let _ = child.kill();
-                let _ = child.wait();
-                RemoteError::Availability(format!("failed to drain rclone rcat stderr: {e}"))
-            })?;
-        let status = loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(RemoteError::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(RemoteError::Availability(format!(
-                        "failed waiting on rclone rcat: {e}"
-                    )));
-                }
-            }
-        };
-
-        let diagnostic = stderr_reader.join();
-        let status = status?;
-        let (stderr_buf, is_auth) = diagnostic
-            .map_err(|_| RemoteError::Availability("rclone rcat stderr reader panicked".into()))?;
+        let (status, stderr_buf, is_auth) = wait_for_upload(child, cancel)?;
         if !status.success() {
             let stderr = String::from_utf8_lossy(&stderr_buf);
             return Err(rclone_failure("rcat", status, &stderr, is_auth));
@@ -736,7 +752,7 @@ impl RcloneClient {
         cancel: &AtomicBool,
     ) -> RemoteResult<VerifiedCacheObject> {
         self.with_verified_download(store, sha256, expected_bytes, cancel, |path| {
-            cache::install_staged_file(&store.cache_dir, path, sha256)
+            Ok(cache::install_staged_file(&store.cache_dir, path, sha256)?)
         })
     }
 
@@ -746,22 +762,22 @@ impl RcloneClient {
         sha256: &str,
         expected_bytes: u64,
         cancel: &AtomicBool,
-    ) -> RemoteResult<Option<PathBuf>> {
+    ) -> crate::error::Result<Option<PathBuf>> {
         self.with_verified_download(store, sha256, Some(expected_bytes), cancel, |path| {
-            cache::replace_staged_file(&store.cache_dir, path, sha256)
+            Ok(cache::replace_staged_file(&store.cache_dir, path, sha256)?)
         })
     }
 
-    fn with_verified_download<T>(
+    fn with_verified_download<T, E: From<RemoteError>>(
         &self,
         store: &BlobStoreConfig,
         sha256: &str,
         expected_bytes: Option<u64>,
         cancel: &AtomicBool,
-        install: impl Fn(&Path) -> CacheResult<T>,
-    ) -> RemoteResult<T> {
+        install: impl Fn(&Path) -> Result<T, E>,
+    ) -> Result<T, E> {
         if cancel.load(Ordering::Relaxed) {
-            return Err(RemoteError::Cancelled);
+            return Err(RemoteError::Cancelled.into());
         }
         let listing = self.list_candidates(&store.remote, sha256)?;
         if listing.unique_candidates.is_empty() {
@@ -769,33 +785,36 @@ impl RcloneClient {
                 return Err(RemoteError::Availability(format!(
                     "only ambiguous remote candidate filename(s) found for {sha256}: {}",
                     listing.ambiguous_names.join(", ")
-                )));
+                ))
+                .into());
             }
             return Err(RemoteError::NotFound(format!(
                 "no remote candidates found for {sha256} in {}",
                 store.remote
-            )));
+            ))
+            .into());
         }
 
         let mut last_err: Option<RemoteError> = None;
         for candidate in &listing.unique_candidates {
             if cancel.load(Ordering::Relaxed) {
-                return Err(RemoteError::Cancelled);
+                return Err(RemoteError::Cancelled.into());
             }
             match self.download_one_candidate(store, candidate, sha256, expected_bytes, cancel) {
                 Ok(path) => {
                     let result = install(&path);
                     let _ = fs::remove_file(&path);
-                    return result.map_err(RemoteError::from);
+                    return result;
                 }
-                Err(RemoteError::Cancelled) => return Err(RemoteError::Cancelled),
-                Err(RemoteError::Auth(e)) => return Err(RemoteError::Auth(e)),
+                Err(e @ (RemoteError::Cancelled | RemoteError::Auth(_))) => return Err(e.into()),
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| {
-            RemoteError::Integrity(format!("no remote candidate verified for {sha256}"))
-        }))
+        Err(last_err
+            .unwrap_or_else(|| {
+                RemoteError::Integrity(format!("no remote candidate verified for {sha256}"))
+            })
+            .into())
     }
 
     fn download_one_candidate(
@@ -968,6 +987,71 @@ mod tests {
             StagedInput::Blob(obj) => obj,
             StagedInput::Ordinary(_) => panic!("expected blob"),
         }
+    }
+
+    #[test]
+    fn blob_remote_cancel_reaps_child_while_descendant_holds_stderr() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let child = Command::new("sh")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+            .env("HOME", dir.path())
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                r#"
+                (
+                    : > started
+                    for i in $(seq 250); do
+                        [ ! -f release ] || break
+                        sleep 0.02
+                    done
+                    : > finished
+                ) &
+                wait
+            "#,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let cancel = AtomicBool::new(false);
+        let (send, recv) = mpsc::channel();
+        let cancelled = std::thread::scope(|scope| {
+            let cancel = &cancel;
+            scope.spawn(move || send.send(wait_for_upload(child, cancel)).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !dir.path().join("started").is_file() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.store(true, Ordering::Relaxed);
+            let result = recv.recv_timeout(Duration::from_secs(1));
+            fs::write(dir.path().join("release"), b"").unwrap();
+            result
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !dir.path().join("finished").is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(dir.path().join("finished").is_file());
+        assert!(
+            matches!(cancelled, Ok(Err(RemoteError::Cancelled))),
+            "{cancelled:?}"
+        );
+        let mut status = 0;
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     #[test]

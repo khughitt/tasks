@@ -2860,6 +2860,24 @@ fn blob_maintenance_check_repair_prune_abandon_and_gc() {
     assert_eq!(std::fs::read(&preserved).unwrap(), vec![0x00u8; 96]);
     assert_eq!(std::fs::read(&obj_path).unwrap(), payload);
 
+    // Repair preserves the public error for an unsafe object path, even with a valid remote.
+    let displaced = obj_path.with_extension("displaced");
+    std::fs::rename(&obj_path, &displaced).unwrap();
+    std::os::unix::fs::symlink(&displaced, &obj_path).unwrap();
+    let unsafe_repair = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "repair", &id, "maint.bin"])
+        .output()
+        .unwrap();
+    assert_eq!(common::err_kind(&unsafe_repair), "attachment_unsafe");
+    assert!(std::fs::symlink_metadata(&obj_path).unwrap().is_symlink());
+    assert!(
+        std::fs::read_dir(cache_dir.join("staging"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    std::fs::rename(displaced, &obj_path).unwrap();
+
     // 4. Normal prune proves remote copy and removes local cache; check now says remote_present (exit 0).
     let pruned: serde_json::Value = serde_json::from_slice(
         &blob_cmd(&env, &dir, &fake_dir)
