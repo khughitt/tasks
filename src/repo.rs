@@ -1227,30 +1227,51 @@ impl Project {
     pub fn read_task_with_raw(&self, id: &TaskId) -> Result<(Task, String)> {
         let raw = self.read_raw(id)?;
         let file = format!("tasks/{id}.md");
-        if let crate::entries::RecordEnvelope::Future(future) =
-            crate::entries::inspect_envelope(&raw, &file)?
-        {
-            if future.id != *id {
-                return Err(Error::Parse {
-                    file,
-                    detail: format!("id field is {}", future.id),
-                });
+        match crate::entries::inspect_envelope(&raw, &file)? {
+            crate::entries::RecordEnvelope::Future(future) => {
+                self.check_future_identity(id, &file, &future)?;
+                Err(future.refusal())
             }
-            if future.id.prefix != self.prefix {
-                return Err(Error::Parse {
-                    file,
-                    detail: format!(
-                        "prefix {:?} does not match project prefix {:?}",
-                        future.id.prefix, self.prefix
-                    ),
-                });
+            crate::entries::RecordEnvelope::Format1
+            | crate::entries::RecordEnvelope::Current(_) => {
+                let task = self.decode_supported(id, &file, &raw)?;
+                Ok((task, raw))
             }
-            return Err(future.refusal());
         }
-        let physical = parse_physical(&raw, &file)?;
+    }
+
+    /// An intact future-format envelope must still belong to this file and project.
+    fn check_future_identity(
+        &self,
+        id: &TaskId,
+        file: &str,
+        future: &crate::entries::FutureRecord,
+    ) -> Result<()> {
+        if future.id != *id {
+            return Err(Error::Parse {
+                file: file.to_string(),
+                detail: format!("id field is {}", future.id),
+            });
+        }
+        if future.id.prefix != self.prefix {
+            return Err(Error::Parse {
+                file: file.to_string(),
+                detail: format!(
+                    "prefix {:?} does not match project prefix {:?}",
+                    future.id.prefix, self.prefix
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Decode and validate a record whose envelope is already known to be a supported
+    /// format, from bytes the caller has read.
+    fn decode_supported(&self, id: &TaskId, file: &str, raw: &str) -> Result<Task> {
+        let physical = parse_physical(raw, file)?;
         if physical.id() != id {
             return Err(Error::Parse {
-                file,
+                file: file.to_string(),
                 detail: format!("id field is {}", physical.id()),
             });
         }
@@ -1258,23 +1279,23 @@ impl Project {
             crate::history::load_logical(physical, |archive| self.read_archive(id, archive))?;
         self.validate_move_source(&task)
             .map_err(|error| Error::Parse {
-                file: file.clone(),
+                file: file.to_string(),
                 detail: error.to_string(),
             })?;
         self.validate_docs(&task).map_err(|error| Error::Parse {
-            file: file.clone(),
+            file: file.to_string(),
             detail: error.to_string(),
         })?;
         if task.id.prefix != self.prefix {
             return Err(Error::Parse {
-                file,
+                file: file.to_string(),
                 detail: format!(
                     "prefix {:?} does not match project prefix {:?}",
                     task.id.prefix, self.prefix
                 ),
             });
         }
-        Ok((task, raw))
+        Ok(task)
     }
 
     pub(crate) fn task_files(&self) -> Result<Vec<TaskId>> {
@@ -1354,26 +1375,12 @@ impl Project {
             let file = format!("tasks/{id}.md");
             match crate::entries::inspect_envelope(&raw, &file)? {
                 crate::entries::RecordEnvelope::Future(future) => {
-                    if future.id != id {
-                        return Err(Error::Parse {
-                            file,
-                            detail: format!("id field is {}", future.id),
-                        });
-                    }
-                    if future.id.prefix != self.prefix {
-                        return Err(Error::Parse {
-                            file,
-                            detail: format!(
-                                "prefix {:?} does not match project prefix {:?}",
-                                future.id.prefix, self.prefix
-                            ),
-                        });
-                    }
+                    self.check_future_identity(&id, &file, &future)?;
                     unsupported.push(future);
                 }
                 crate::entries::RecordEnvelope::Format1
                 | crate::entries::RecordEnvelope::Current(_) => {
-                    tasks.push(self.read_task(&id)?);
+                    tasks.push(self.decode_supported(&id, &file, &raw)?);
                 }
             }
         }
@@ -2134,6 +2141,23 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_mixed_reads_each_record_once() {
+        let (_dir, p) = temp_project();
+        let registry = Registry::default();
+        let mut total = 0u64;
+        for _ in 0..3 {
+            let mut task = sample(&p);
+            p.create_task_with(&registry, &mut task, || 7, |_| Ok(()))
+                .unwrap();
+            total += std::fs::metadata(p.task_path(&task.id)).unwrap().len();
+        }
+        let before = crate::history::metadata_bytes_read();
+        let scan = p.scan_mixed().unwrap();
+        assert_eq!(scan.tasks.len(), 3);
+        assert_eq!(crate::history::metadata_bytes_read() - before, total);
+    }
 
     #[test]
     fn moved_from_reclaimed_prefix_requires_frozen_predecessor_ownership() {
