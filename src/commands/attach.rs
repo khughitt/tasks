@@ -483,6 +483,7 @@ fn attach_with_blob_support(
 ) -> Result<Output> {
     // Phase 1 (unlocked): prevalidate, capture preimage, stage inputs, and run remote I/O
     // without holding the records commit/mutation lock.
+    super::context::reject_retired(&ctx.registry, &ctx.project)?;
     let preimage_task = load_at_revision(&mut ctx, &id, Writer::Command, &revisions)?;
     let preimage_rev = sha256_hex(ctx.project.read_raw(&preimage_task.id)?.as_bytes());
     let preimage_store = ctx.project.attachments_store.clone();
@@ -639,7 +640,7 @@ fn attach_with_blob_support(
 
     let has_blobs = !pending_blobs.is_empty();
     // Stage 1b: acquire per-digest locks and install/open every unique blob in canonical ascending
-    // digest order (BTreeMap iteration order matches `cache::batch_lock_order`).
+    // digest order (BTreeMap iteration order).
     let mut verified_blobs = std::collections::BTreeMap::<String, VerifiedCacheObject>::new();
     if has_blobs {
         let store_cfg = host_store_res?;

@@ -97,22 +97,19 @@ pub fn repair(ctx: Ctx, id: String, name: String) -> Result<Output> {
     let store = ctx.host.blob_store(&decl.store)?;
     store.validate_cache_outside(&ctx.project)?;
 
-    let preserved_path = cache::quarantine_object_safe(&store.cache_dir, &decl.sha256)
-        .map_err(Error::from)?
-        .map(|p| p.display().to_string());
-
     let cancel = AtomicBool::new(false);
-    let verified = RcloneClient::default()
-        .fetch_verified_to_cache(store, &decl.sha256, Some(decl.bytes), &cancel)
-        .map_err(Error::from)?;
+    let preserved_path = RcloneClient::default()
+        .repair_cached(store, &decl.sha256, decl.bytes, &cancel)?
+        .map(|p| p.display().to_string());
+    let repaired_path = cache::object_path(&store.cache_dir, &decl.sha256);
 
     Ok(Output::BlobRepair(BlobRepairOut {
         id: id.to_string(),
         name: decl.name,
         store: decl.store,
-        sha256: verified.sha256,
-        bytes: verified.bytes,
-        repaired_path: verified.path.display().to_string(),
+        sha256: decl.sha256,
+        bytes: decl.bytes,
+        repaired_path: repaired_path.display().to_string(),
         preserved_path,
         warnings: ctx.warnings,
     }))

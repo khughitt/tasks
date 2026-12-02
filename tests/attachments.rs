@@ -2389,11 +2389,15 @@ fn blob_attach_stdin_failed_retry_from_cache_path_without_second_staging() {
     let staging_dir = cache_dir.join("staging");
     std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
+    let retry_path = cache_dir
+        .join("staging/../sha256/./")
+        .join(&want_sha[..2])
+        .join(&want_sha);
     let retry = blob_cmd(&env, &dir, &fake_dir)
         .args([
             "attach",
             &id,
-            cache_path.to_str().unwrap(),
+            retry_path.to_str().unwrap(),
             "--name",
             "stream.bin",
             "--caption",
@@ -2423,6 +2427,107 @@ fn blob_attach_stdin_failed_retry_from_cache_path_without_second_staging() {
             .any(|n| n.starts_with("blob: ") && n.contains("stream.bin"))
     );
     assert!(task_notes.iter().any(|n| n == "caller note"));
+}
+
+#[test]
+fn blob_attach_retry_at_the_current_cap_stays_in_git() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 0 }]));
+    let id = id_of(env.json(&dir, &["add", "Retry with a higher cap"]));
+    let payload = [0x68u8; 96];
+    let sha = format!("{:x}", sha2::Sha256::digest(payload));
+    let source = write(&dir.join("scratch/capture.bin"), &payload);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, source.to_str().unwrap()])
+        .assert()
+        .failure();
+    let cache_path = cache_dir.join("sha256").join(&sha[..2]).join(&sha);
+    assert_eq!(std::fs::read(&cache_path).unwrap(), payload);
+    let calls_path = fake_dir.join("calls.jsonl");
+    let previous_calls = std::fs::read(&calls_path).unwrap();
+
+    let config = dir.join("tasks/.config.toml");
+    let config_text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        config_text.replace("max_bytes = 32", "max_bytes = 96"),
+    )
+    .unwrap();
+    blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "attach",
+            &id,
+            cache_path.to_str().unwrap(),
+            "--name",
+            "capture.bin",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(stored(&dir, &id, "capture.bin")).unwrap(),
+        payload
+    );
+    assert_eq!(std::fs::read(calls_path).unwrap(), previous_calls);
+}
+
+#[test]
+fn blob_attach_retired_project_refuses_before_cache_or_remote_io() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Retired attachment target"]));
+    let config = dir.join("tasks/.config.toml");
+    let mut config_text = std::fs::read_to_string(&config).unwrap();
+    config_text.push_str("\n[retired]\ndate = \"2026-11-01\"\nreason = \"done\"\n");
+    std::fs::write(config, config_text).unwrap();
+    let source = write(&dir.join("scratch/capture.bin"), &[0x68u8; 96]);
+
+    let output = blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, source.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(common::err_kind(&output), "retired_project");
+    assert!(!cache_dir.exists(), "retired attach created the cache");
+    assert!(
+        !fake_dir.join("calls.jsonl").exists(),
+        "retired attach called rclone"
+    );
+    assert!(notes(&env, &dir, &id).is_empty());
+}
+
+#[test]
+fn blob_attach_upload_drains_and_bounds_noisy_rclone_stderr() {
+    let (env, dir, _cache_dir, fake_dir) = setup_blob_env(32, 1000, serde_json::json!([]));
+    let id = id_of(env.json(&dir, &["add", "Noisy upload"]));
+    let src = write(&dir.join("scratch/capture.bin"), &[0x68u8; 96]);
+    let state = fake_dir.join("state.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    config["about_queue"] = serde_json::json!([{ "free": 999_999 }]);
+    config["rcat_fail"] = serde_json::json!({
+        "code": 17,
+        "stderr": format!("upload diagnostic\n{}\n401 Unauthorized", "x".repeat(1024 * 1024)),
+    });
+    std::fs::write(state, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    let output = blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(5))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "upload should return an error before the timeout"
+    );
+    assert!(
+        output.stderr.len() < 32 * 1024,
+        "upload error retained too much stderr"
+    );
+    let detail = common::err_detail(&output);
+    assert!(detail.contains("remote authentication failure"), "{detail}");
+    assert!(detail.contains("exit status: 17"), "{detail}");
+    assert!(detail.contains("upload diagnostic"), "{detail}");
+    assert!(notes(&env, &dir, &id).is_empty());
 }
 
 #[test]
@@ -2703,6 +2808,42 @@ fn blob_maintenance_check_repair_prune_abandon_and_gc() {
     assert!(!corrupt_out.status.success());
     let corrupt_json: serde_json::Value = serde_json::from_slice(&corrupt_out.stdout).unwrap();
     assert_eq!(corrupt_json["state"], "corrupt", "{corrupt_json}");
+
+    // Neither an unavailable remote nor an unverifiable candidate displaces the local object.
+    let state = fake_dir.join("state.json");
+    let original_state = std::fs::read(&state).unwrap();
+    let candidate = std::fs::read_dir(fake_dir.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .into_string()
+        .unwrap();
+    for (key, value) in [
+        (
+            "list_override",
+            serde_json::json!({ "code": 1, "stderr": "offline" }),
+        ),
+        ("read_fail", serde_json::json!({ (candidate): "corrupt" })),
+    ] {
+        let mut config: serde_json::Value = serde_json::from_slice(&original_state).unwrap();
+        config[key] = value;
+        std::fs::write(&state, serde_json::to_vec(&config).unwrap()).unwrap();
+        blob_cmd(&env, &dir, &fake_dir)
+            .args(["blob", "repair", &id, "maint.bin"])
+            .assert()
+            .failure();
+        assert_eq!(std::fs::read(&obj_path).unwrap(), vec![0x00u8; 96]);
+        assert!(!cache_dir.join("quarantine").exists());
+        assert!(
+            std::fs::read_dir(cache_dir.join("staging"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+    std::fs::write(state, original_state).unwrap();
 
     // 3. Repair preserves suspect bytes and installs verified replacement.
     let rep: serde_json::Value = serde_json::from_slice(

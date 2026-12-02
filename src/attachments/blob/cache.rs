@@ -1,12 +1,9 @@
 //! Local content-addressed blob cache: bounded-chunk staging, atomic no-overwrite install,
 //! per-digest exclusion locks, and in-place verified cache retries.
 
-#![allow(dead_code)]
-
 use crate::attachments::blob::valid_sha256;
 use crate::error::Error;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -79,7 +76,6 @@ fn map_write_io(err: io::Error) -> CacheError {
 /// Per-digest exclusion guard backed by an advisory flock on `<cache_dir>/locks/<sha256>.lock`.
 pub struct DigestGuard {
     _file: File,
-    pub sha256: String,
 }
 
 /// Owned, verified local cache object holding an open file handle rewound to offset 0
@@ -92,7 +88,8 @@ pub struct VerifiedCacheObject {
     _guard: DigestGuard,
 }
 
-pub enum StagedInput {
+#[cfg(test)]
+pub(super) enum StagedInput {
     Ordinary(Vec<u8>),
     Blob(VerifiedCacheObject),
 }
@@ -107,6 +104,7 @@ pub enum StagedBlobPending {
     CacheRetry {
         input_path: PathBuf,
         sha256: String,
+        bytes: u64,
     },
 }
 
@@ -131,17 +129,6 @@ impl Drop for StagedBlobPending {
 pub enum UnlockedStagedInput {
     Ordinary(Vec<u8>),
     Blob(StagedBlobPending),
-}
-
-/// Canonical deterministic lock acquisition order for a multi-blob batch (sorted, deduplicated).
-pub fn batch_lock_order(digests: &[&str]) -> Vec<String> {
-    digests
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(String::from)
-        .collect()
 }
 
 pub fn object_path(cache_dir: &Path, sha256: &str) -> PathBuf {
@@ -328,31 +315,22 @@ fn open_lock_file(cache_dir: &Path, sha256: &str) -> CacheResult<File> {
         .map_err(map_write_io)
 }
 
-pub fn acquire_shared_guard(cache_dir: &Path, sha256: &str) -> CacheResult<DigestGuard> {
+fn acquire_shared_guard(cache_dir: &Path, sha256: &str) -> CacheResult<DigestGuard> {
     let file = open_lock_file(cache_dir, sha256)?;
     file.lock_shared().map_err(CacheError::Io)?;
-    Ok(DigestGuard {
-        _file: file,
-        sha256: sha256.to_owned(),
-    })
+    Ok(DigestGuard { _file: file })
 }
 
-pub fn acquire_exclusive_guard(cache_dir: &Path, sha256: &str) -> CacheResult<DigestGuard> {
+fn acquire_exclusive_guard(cache_dir: &Path, sha256: &str) -> CacheResult<DigestGuard> {
     let file = open_lock_file(cache_dir, sha256)?;
     file.lock().map_err(CacheError::Io)?;
-    Ok(DigestGuard {
-        _file: file,
-        sha256: sha256.to_owned(),
-    })
+    Ok(DigestGuard { _file: file })
 }
 
 pub fn try_acquire_exclusive_guard(cache_dir: &Path, sha256: &str) -> CacheResult<DigestGuard> {
     let file = open_lock_file(cache_dir, sha256)?;
     match file.try_lock() {
-        Ok(()) => Ok(DigestGuard {
-            _file: file,
-            sha256: sha256.to_owned(),
-        }),
+        Ok(()) => Ok(DigestGuard { _file: file }),
         Err(TryLockError::WouldBlock) => Err(CacheError::Busy(sha256.to_owned())),
         Err(TryLockError::Error(e)) => Err(CacheError::Io(e)),
     }
@@ -402,21 +380,6 @@ pub(crate) fn install_staged_file(
     staging_path: &Path,
     sha256: &str,
 ) -> CacheResult<VerifiedCacheObject> {
-    install_staged_file_in_batch(cache_dir, staging_path, sha256, &BTreeSet::new())
-}
-
-fn install_staged_file_in_batch(
-    cache_dir: &Path,
-    staging_path: &Path,
-    sha256: &str,
-    held_digests: &BTreeSet<String>,
-) -> CacheResult<VerifiedCacheObject> {
-    if held_digests.contains(sha256) {
-        // This process already holds a shared lock on `sha256` from an earlier item in the same
-        // batch; acquiring an exclusive lock would self-deadlock. Open and verify under LOCK_SH.
-        let _ = fs::remove_file(staging_path);
-        return open_verified_cached(cache_dir, sha256);
-    }
     let excl = acquire_exclusive_guard(cache_dir, sha256)?;
     let sha_dir = cache_dir.join("sha256");
     let shard_dir = sha_dir.join(&sha256[..2]);
@@ -464,7 +427,8 @@ fn install_staged_file_in_batch(
     })
 }
 
-pub fn stage_reader_with<R, F>(
+#[cfg(test)]
+pub(super) fn stage_reader_with<R, F>(
     cache_dir: &Path,
     reader: R,
     threshold: u64,
@@ -475,14 +439,12 @@ where
     R: Read,
     F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
 {
-    stage_reader_in_batch_with(
-        cache_dir,
-        reader,
-        threshold,
-        cancel,
-        &BTreeSet::new(),
-        create_staging,
-    )
+    match stage_reader_unlocked(cache_dir, reader, threshold, cancel, create_staging)? {
+        UnlockedStagedInput::Ordinary(bytes) => Ok(StagedInput::Ordinary(bytes)),
+        UnlockedStagedInput::Blob(pending) => {
+            Ok(StagedInput::Blob(install_pending_blob(cache_dir, pending)?))
+        }
+    }
 }
 
 /// Stage a reader into an unlocked `UnlockedStagedInput` without acquiring any per-digest lock.
@@ -640,10 +602,25 @@ where
         return Err(CacheError::Cancelled);
     }
     if let Some(sha256) = match_cache_retry_key(cache_dir, input_path) {
-        return Ok(UnlockedStagedInput::Blob(StagedBlobPending::CacheRetry {
+        let bytes = cache_retry_metadata(input_path)?.len();
+        let pending = StagedBlobPending::CacheRetry {
             input_path: input_path.to_path_buf(),
             sha256,
-        }));
+            bytes,
+        };
+        if bytes > threshold {
+            return Ok(UnlockedStagedInput::Blob(pending));
+        }
+        // Drop this shared guard before batch installation acquires locks in digest order.
+        let mut obj = install_pending_blob(cache_dir, pending)?;
+        let mut contents = Vec::new();
+        Read::take(&mut obj.file, bytes.saturating_add(1))
+            .read_to_end(&mut contents)
+            .map_err(CacheError::Io)?;
+        if contents.len() as u64 != bytes {
+            return Err(cache_retry_size_changed(input_path));
+        }
+        return Ok(UnlockedStagedInput::Ordinary(contents));
     }
     let file = File::open(input_path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
@@ -662,6 +639,23 @@ where
     stage_reader_unlocked(cache_dir, file, threshold, cancel, create_staging)
 }
 
+fn cache_retry_metadata(input_path: &Path) -> CacheResult<fs::Metadata> {
+    fs::symlink_metadata(input_path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            CacheError::NotFound(input_path.to_path_buf())
+        } else {
+            CacheError::Io(e)
+        }
+    })
+}
+
+fn cache_retry_size_changed(input_path: &Path) -> CacheError {
+    CacheError::Io(io::Error::other(format!(
+        "cache retry {} changed size while being verified",
+        input_path.display()
+    )))
+}
+
 /// Install or open a pending blob in canonical lock order. When a `TempFile` digest is already
 /// present and verified in cache, opens it under `LOCK_SH` directly without contending for `LOCK_EX`.
 pub fn install_pending_blob(
@@ -672,18 +666,13 @@ pub fn install_pending_blob(
         StagedBlobPending::CacheRetry {
             ref input_path,
             ref sha256,
+            bytes: planned_bytes,
         } => {
             let guard = acquire_shared_guard(cache_dir, sha256)?;
             let expected_path = object_path(cache_dir, sha256);
             let mut file = open_object_safe(cache_dir, sha256)?;
             let handle_meta = file.metadata().map_err(CacheError::Io)?;
-            let input_meta = fs::symlink_metadata(input_path).map_err(|e| {
-                if e.kind() == io::ErrorKind::NotFound {
-                    CacheError::NotFound(input_path.to_path_buf())
-                } else {
-                    CacheError::Io(e)
-                }
-            })?;
+            let input_meta = cache_retry_metadata(input_path)?;
             if !input_meta.file_type().is_file()
                 || handle_meta.dev() != input_meta.dev()
                 || handle_meta.ino() != input_meta.ino()
@@ -695,6 +684,9 @@ pub fn install_pending_blob(
                 )));
             }
             let bytes = verify_open_handle(&mut file, sha256, &expected_path)?;
+            if bytes != planned_bytes {
+                return Err(cache_retry_size_changed(input_path));
+            }
             Ok(VerifiedCacheObject {
                 file,
                 sha256: sha256.clone(),
@@ -725,40 +717,19 @@ pub fn install_pending_blob(
     }
 }
 
-pub fn stage_reader_in_batch_with<R, F>(
-    cache_dir: &Path,
-    reader: R,
-    threshold: u64,
-    cancel: &AtomicBool,
-    held_digests: &BTreeSet<String>,
-    create_staging: F,
-) -> CacheResult<StagedInput>
-where
-    R: Read,
-    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
-{
-    match stage_reader_unlocked(cache_dir, reader, threshold, cancel, create_staging)? {
-        UnlockedStagedInput::Ordinary(bytes) => Ok(StagedInput::Ordinary(bytes)),
-        UnlockedStagedInput::Blob(mut pending) => match pending {
-            StagedBlobPending::TempFile {
-                ref mut staging_path,
-                ref sha256,
-            } => {
-                let path = staging_path.take().expect("staging path present");
-                let verified =
-                    install_staged_file_in_batch(cache_dir, &path, sha256, held_digests)?;
-                Ok(StagedInput::Blob(verified))
-            }
-            StagedBlobPending::CacheRetry { .. } => {
-                unreachable!("stage_reader_unlocked never returns CacheRetry")
-            }
-        },
-    }
-}
-
-/// If `input_path` lexically or canonically lies at `<cache_dir>/sha256/<shard>/<sha256>`,
-/// returns `Some(sha256)`. External paths with identical directory shapes return `None`.
+/// Recognize the configured cache object path, allowing dot components.
 fn match_cache_retry_key(cache_dir: &Path, input_path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(input_path).ok()?;
+    let mut normalized = PathBuf::new();
+    let mut has_parent = false;
+    for component in absolute.components() {
+        if component == Component::ParentDir {
+            has_parent = true;
+            normalized.pop();
+        } else {
+            normalized.push(component.as_os_str());
+        }
+    }
     let mut roots = vec![cache_dir.to_path_buf()];
     if let Ok(canon) = fs::canonicalize(cache_dir)
         && canon != cache_dir
@@ -766,7 +737,7 @@ fn match_cache_retry_key(cache_dir: &Path, input_path: &Path) -> Option<String> 
         roots.push(canon);
     }
     for root in roots {
-        if let Ok(rel) = input_path.strip_prefix(&root) {
+        if let Ok(rel) = normalized.strip_prefix(&root) {
             let comps: Vec<_> = rel.components().collect();
             if comps.len() == 3
                 && let (Component::Normal(top), Component::Normal(shard), Component::Normal(key)) =
@@ -776,103 +747,18 @@ fn match_cache_retry_key(cache_dir: &Path, input_path: &Path) -> Option<String> 
                 && valid_sha256(key_str)
                 && shard_str == &key_str[..2]
             {
+                // A symlink followed by ".." can step outside the lexical cache path.
+                if has_parent
+                    && fs::canonicalize(input_path.parent()?).ok()?
+                        != fs::canonicalize(normalized.parent()?).ok()?
+                {
+                    return None;
+                }
                 return Some(key_str.to_owned());
             }
         }
     }
     None
-}
-
-pub fn stage_path_with<F>(
-    cache_dir: &Path,
-    input_path: &Path,
-    threshold: u64,
-    cancel: &AtomicBool,
-    create_staging: F,
-) -> CacheResult<StagedInput>
-where
-    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
-{
-    stage_path_in_batch_with(
-        cache_dir,
-        input_path,
-        threshold,
-        cancel,
-        &BTreeSet::new(),
-        create_staging,
-    )
-}
-
-pub fn stage_path_in_batch_with<F>(
-    cache_dir: &Path,
-    input_path: &Path,
-    threshold: u64,
-    cancel: &AtomicBool,
-    held_digests: &BTreeSet<String>,
-    create_staging: F,
-) -> CacheResult<StagedInput>
-where
-    F: FnMut(&Path) -> CacheResult<(File, PathBuf)>,
-{
-    if cancel.load(Ordering::Relaxed) {
-        return Err(CacheError::Cancelled);
-    }
-    if let Some(sha256) = match_cache_retry_key(cache_dir, input_path) {
-        // Verify in place via symlink-safe component traversal from cache_dir.
-        // Zero staging files created; handle is verified, rewound, and passed directly.
-        let guard = acquire_shared_guard(cache_dir, &sha256)?;
-        let expected_path = object_path(cache_dir, &sha256);
-        let mut file = open_object_safe(cache_dir, &sha256)?;
-        let handle_meta = file.metadata().map_err(CacheError::Io)?;
-        let input_meta = fs::symlink_metadata(input_path).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                CacheError::NotFound(input_path.to_path_buf())
-            } else {
-                CacheError::Io(e)
-            }
-        })?;
-        if !input_meta.file_type().is_file()
-            || handle_meta.dev() != input_meta.dev()
-            || handle_meta.ino() != input_meta.ino()
-        {
-            return Err(CacheError::UnsafePath(format!(
-                "cache retry path {} does not match canonical cache handle {}",
-                input_path.display(),
-                expected_path.display()
-            )));
-        }
-        let bytes = verify_open_handle(&mut file, &sha256, &expected_path)?;
-        return Ok(StagedInput::Blob(VerifiedCacheObject {
-            file,
-            sha256,
-            bytes,
-            path: expected_path,
-            _guard: guard,
-        }));
-    }
-
-    let file = File::open(input_path).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            CacheError::NotFound(input_path.to_path_buf())
-        } else {
-            CacheError::Io(e)
-        }
-    })?;
-    let meta = file.metadata().map_err(CacheError::Io)?;
-    if !meta.file_type().is_file() {
-        return Err(CacheError::UnsafePath(format!(
-            "{} is not a regular file",
-            input_path.display()
-        )));
-    }
-    stage_reader_in_batch_with(
-        cache_dir,
-        file,
-        threshold,
-        cancel,
-        held_digests,
-        create_staging,
-    )
 }
 
 pub fn remove_object_safe_locked(
@@ -892,12 +778,19 @@ pub fn remove_object_safe_locked(
     }
 }
 
-pub fn quarantine_object_safe(cache_dir: &Path, sha256: &str) -> CacheResult<Option<PathBuf>> {
+/// Preserve the previous object before atomically replacing it with a verified download.
+pub(crate) fn replace_staged_file(
+    cache_dir: &Path,
+    staging_path: &Path,
+    sha256: &str,
+) -> CacheResult<Option<PathBuf>> {
     let _excl = try_acquire_exclusive_guard(cache_dir, sha256)?;
     let path = object_path(cache_dir, sha256);
-    match open_object_safe(cache_dir, sha256) {
-        Ok(file) => {
-            drop(file);
+    let shard_dir = path.parent().expect("cache object has a shard directory");
+    ensure_private_dir(&cache_dir.join("sha256"))?;
+    ensure_private_dir(shard_dir)?;
+    let preserved = match open_object_safe(cache_dir, sha256) {
+        Ok(_) => {
             let quarantine_dir = cache_dir.join("quarantine");
             ensure_private_dir(&quarantine_dir)?;
             let suspect = quarantine_dir.join(format!(
@@ -905,17 +798,21 @@ pub fn quarantine_object_safe(cache_dir: &Path, sha256: &str) -> CacheResult<Opt
                 std::process::id(),
                 fastrand::u64(..)
             ));
-            fs::rename(&path, &suspect).map_err(CacheError::Io)?;
-            Ok(Some(suspect))
+            // If replacement fails, the original still occupies its cache path.
+            fs::hard_link(&path, &suspect).map_err(map_write_io)?;
+            File::open(&quarantine_dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(CacheError::Io)?;
+            Some(suspect)
         }
-        Err(CacheError::NotFound(_)) => Ok(None),
-        Err(other) => Err(other),
+        Err(CacheError::NotFound(_)) => None,
+        Err(other) => return Err(other),
+    };
+    fs::rename(staging_path, &path).map_err(map_write_io)?;
+    if let Ok(dir) = File::open(shard_dir) {
+        let _ = dir.sync_all();
     }
-}
-
-pub fn prune_local_cached(cache_dir: &Path, sha256: &str) -> CacheResult<bool> {
-    let excl = try_acquire_exclusive_guard(cache_dir, sha256)?;
-    remove_object_safe_locked(cache_dir, sha256, &excl)
+    Ok(preserved)
 }
 
 #[cfg(test)]
@@ -1132,19 +1029,19 @@ mod tests {
             staging_calls.fetch_add(1, Ordering::SeqCst);
             Err(CacheError::DiskFull("injected ENOSPC".into()))
         };
-        let retried = stage_path_with(&cache, &cached_path, 16, &cancel, enospc).unwrap();
+        let UnlockedStagedInput::Blob(retry) =
+            stage_path_unlocked(&cache, &cached_path, 16, &cancel, enospc).unwrap()
+        else {
+            panic!("expected blob retry");
+        };
+        let mut obj = install_pending_blob(&cache, retry).unwrap();
         assert_eq!(staging_calls.load(Ordering::SeqCst), 0);
-        match retried {
-            StagedInput::Blob(mut obj) => {
-                assert_eq!(obj.sha256, sha);
-                assert_eq!(obj.bytes, 128);
-                assert_eq!(obj.file.metadata().unwrap().ino(), cached_ino);
-                let mut got = Vec::new();
-                obj.file.read_to_end(&mut got).unwrap();
-                assert_eq!(got, payload);
-            }
-            StagedInput::Ordinary(_) => panic!("expected blob"),
-        }
+        assert_eq!(obj.sha256, sha);
+        assert_eq!(obj.bytes, 128);
+        assert_eq!(obj.file.metadata().unwrap().ino(), cached_ino);
+        let mut got = Vec::new();
+        obj.file.read_to_end(&mut got).unwrap();
+        assert_eq!(got, payload);
 
         // External digest-shaped impostor path outside this store MUST go through normal staging
         // (so ENOSPC triggers!).
@@ -1155,23 +1052,35 @@ mod tests {
             .join(&sha);
         std::fs::create_dir_all(impostor.parent().unwrap()).unwrap();
         std::fs::write(&impostor, &payload).unwrap();
-        let err = stage_path_with(&cache, &impostor, 16, &cancel, enospc)
+        let err = stage_path_unlocked(&cache, &impostor, 16, &cancel, enospc)
             .err()
             .unwrap();
         assert!(matches!(err, CacheError::DiskFull(_)), "{err:?}");
         assert_eq!(staging_calls.load(Ordering::SeqCst), 1);
 
-        // Corrupt retry under that same ENOSPC limit fails integrity without calling staging.
-        std::fs::write(&cached_path, vec![0x11u8; 128]).unwrap();
-        let err = stage_path_with(&cache, &cached_path, 16, &cancel, enospc)
+        let link = cache.join("elsewhere");
+        std::os::unix::fs::symlink(dir.path().join("other-store/sha256"), &link).unwrap();
+        let escaped = link.join("../sha256").join(&sha[..2]).join(&sha);
+        let err = stage_path_unlocked(&cache, &escaped, 16, &cancel, enospc)
             .err()
             .unwrap();
+        assert!(matches!(err, CacheError::DiskFull(_)), "{err:?}");
+        assert_eq!(staging_calls.load(Ordering::SeqCst), 2);
+
+        // Corrupt retry under that same ENOSPC limit fails integrity without calling staging.
+        std::fs::write(&cached_path, vec![0x11u8; 128]).unwrap();
+        let UnlockedStagedInput::Blob(retry) =
+            stage_path_unlocked(&cache, &cached_path, 16, &cancel, enospc).unwrap()
+        else {
+            panic!("expected blob retry");
+        };
+        let err = install_pending_blob(&cache, retry).err().unwrap();
         assert!(matches!(err, CacheError::CorruptExisting { .. }), "{err:?}");
-        assert_eq!(staging_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(staging_calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
-    fn blob_cache_prune_races_open_verified_handle_and_lock_order() {
+    fn blob_cache_prune_races_open_verified_handle() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         let cancel = AtomicBool::new(false);
@@ -1192,18 +1101,14 @@ mod tests {
         };
 
         // While VerifiedCacheObject is open, prune fails with Busy and object stays intact.
-        let err = prune_local_cached(&cache, &sha).err().unwrap();
+        let err = try_acquire_exclusive_guard(&cache, &sha).err().unwrap();
         assert!(matches!(err, CacheError::Busy(_)), "{err:?}");
         assert!(obj.path.exists());
 
         // Dropping the verified handle releases the guard so prune succeeds.
         drop(obj);
-        assert!(prune_local_cached(&cache, &sha).unwrap());
+        let guard = try_acquire_exclusive_guard(&cache, &sha).unwrap();
+        assert!(remove_object_safe_locked(&cache, &sha, &guard).unwrap());
         assert!(!object_path(&cache, &sha).exists());
-
-        // Deterministic deduplicated lock ordering for multi-blob batches.
-        let b = "b".repeat(64);
-        let a = "a".repeat(64);
-        assert_eq!(batch_lock_order(&[&b, &a, &b]), vec![a.clone(), b.clone()]);
     }
 }
