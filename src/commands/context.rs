@@ -587,6 +587,23 @@ pub fn start_dir(dir: Option<&Path>) -> Result<PathBuf> {
     })
 }
 
+pub(super) fn open_selected_read_ctx(
+    dir: Option<&Path>,
+    prefixes: &str,
+    host: Arc<HostConfig>,
+) -> Result<ReadCtx> {
+    let start = start_dir(dir)?;
+    let registry = Registry::load()?;
+    let (scope, warnings) = Scope::open_selected(&registry, &start, prefixes)?;
+    Ok(ReadCtx {
+        host,
+        scope,
+        registry,
+        warnings,
+        shorthand: Shorthand::new(start),
+    })
+}
+
 /// Read commands: the local project, one named registered project, or with
 /// `all_projects` every reachable one, or with `group` the reachable members of that
 /// group. All three flags skip the local lookup entirely

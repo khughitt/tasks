@@ -243,20 +243,24 @@ fn dispatch(
             args,
             None,
         ),
-        Command::Search { query, list: args } => {
+        Command::Search {
+            query,
+            projects,
+            list: args,
+        } => {
             // Validated before the scan, so an empty query never reads a project.
             let text = crate::filter::TextQuery::parse(&query)?;
-            list::list(
-                open_filtered_read_ctx(
+            let ctx = match projects.as_deref() {
+                Some(prefixes) => open_selected_read_ctx(dir, prefixes, host.clone()),
+                None => open_filtered_read_ctx(
                     dir,
                     &args.scope,
                     args.filter.parent.as_deref(),
                     args.filter.under.as_deref(),
                     host.clone(),
-                )?,
-                args,
-                Some(text),
-            )
+                ),
+            }?;
+            list::list(ctx, args, Some(text))
         }
         Command::Ready {
             filter,

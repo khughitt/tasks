@@ -400,8 +400,11 @@ age is not a measurement of how long a person has been blocked.
 
 The default scope is the current project, including a recognized worktree or
 linked checkout (`quiet` and `goals` instead read all reachable registered
-projects unless `--project` or `--group` narrows them). `--project`, `--group`
-and `--all-projects` are mutually exclusive explicit scopes. An explicit scope wins over an id's prefix for scoped reads;
+projects unless `--project` or `--group` narrows them). `search` also accepts
+`--projects` with a comma-separated list of registered prefixes, as in
+`tasks search uncertainty --projects beliefs,sci`. It uses the same reachability
+and retirement rules as a group search and reports unknown prefixes as errors.
+Choose one explicit scope per command. An explicit scope wins over an id's prefix for scoped reads;
 otherwise a foreign full id can route through the registry. Id-directed writes
 lock and mutate the target project. A malformed local config is an error, not a
 reason to retry against some other root. Foreign reads normally see the registered
@@ -423,8 +426,8 @@ resolves against the current directory; removing an empty marker with `rmdir`
 is offered only when no repository belongs there.
 
 `projects --paths`, `where`, `root <full-id>` and `resolve` explain roots and paths.
-`root` requires a real full task id, not a bare project prefix. An explicitly named
-unreachable project fails; wide scans warn and skip missing projects but still
+`root` requires a real full task id, not a bare project prefix. An unreachable
+project named with `--project` fails; wide scans warn and skip missing projects but still
 fail malformed configuration. [Project operations](project-operations.md) covers
 records layouts, routing repairs, moves, renames and retirement.
 

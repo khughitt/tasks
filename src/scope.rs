@@ -2,6 +2,7 @@ use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};
 use crate::registry::Registry;
 use crate::repo::{CONFIG_REL, Kind, Project};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// How a prefix reached the resolver, which decides the error kind when it cannot be
@@ -228,13 +229,12 @@ pub fn registry_warnings(registry: &Registry, cwd: &Path) -> Result<Vec<String>>
     Ok(warnings)
 }
 
-/// What a read command looks at: one project, or a registry-wide read. The wide read can
-/// cover every registered project or the members of one group.
+/// What a read command looks at: one project, or a selection from the registry.
 pub enum Scope {
     Local(Box<Project>),
     /// `projects` are the reachable ones among `members`, opened. `members` is what was
-    /// asked for: every registered prefix under `--all-projects`, a group's members under
-    /// `--group`. Warnings about absent projects name `members` only.
+    /// asked for: every registered prefix, a group's members, or an explicit list.
+    /// Warnings about absent projects name `members` only.
     All {
         projects: Vec<Project>,
         members: Vec<String>,
@@ -265,6 +265,30 @@ impl Scope {
     pub fn open_group(registry: &Registry, cwd: &Path, name: &str) -> Result<(Scope, Vec<String>)> {
         let members = registry.group(name)?.to_vec();
         Self::open_members(registry, cwd, members, Some(name.to_string()), false)
+    }
+
+    /// Search a list of registered prefixes using the same scan as a project group.
+    pub(crate) fn open_selected(
+        registry: &Registry,
+        cwd: &Path,
+        prefixes: &str,
+    ) -> Result<(Scope, Vec<String>)> {
+        let mut members = BTreeSet::new();
+        for prefix in prefixes.split(',').map(str::trim) {
+            if prefix.is_empty() {
+                return Err(Error::Validation(
+                    "--projects requires a nonempty prefix between commas".into(),
+                ));
+            }
+            let canonical = registry.canonical_prefix(prefix);
+            if !registry.projects.contains_key(canonical) {
+                return Err(Error::Config(format!(
+                    "no project registered as {prefix:?}"
+                )));
+            }
+            members.insert(canonical.to_owned());
+        }
+        Self::open_members(registry, cwd, members.into_iter().collect(), None, false)
     }
 
     fn open_members(

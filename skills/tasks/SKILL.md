@@ -114,7 +114,8 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    `tasks search "<phrase>"` is `list` narrowed to tasks whose title, long title, tldr or body contains the
    phrase (literal, case-insensitive; notes are not searched) and takes every `list`
    option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
-   duplicate check before filing.
+   duplicate check before filing. To search a specific set, give comma-separated registered
+   prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
    Never pick a task with children; those are goals. `ready` already omits them.
    A parent must be in the same project, so a goal whose pieces live in other projects
    declares them with `tasks edit <goal> --piece <id>`: each piece is also a dependency,
@@ -459,7 +460,7 @@ ID-valued read filters route the same way: list/search/ready `--parent` and
 `--under`, and next `--under`, select the named project inside or outside another
 project. Matching prefixes keep the local checkout/worktree. With both filters,
 their canonical prefixes must agree unless explicit scope is set. `--project`,
-`--group` and `--all-projects` take precedence; filters narrow that scope and a
+`--group`, `--all-projects` and search's `--projects` take precedence; filters narrow that scope and a
 target absent from it is `task_not_found`. Cross-project parent/ancestor predicates
 cannot match even in a wide scope. Bare suffixes still mean the original cwd's
 project (or `-C`), never the routed destination.

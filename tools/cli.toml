@@ -318,6 +318,7 @@ tier = "automation"
 default_output = "pretty"
 env = "SCIENCE"
 protocol = "science invocation envelope: an invocation_id line per command, exit-3 refusals"
+exception = "offers --pretty and --color auto|always|never before or after every report command although automation tier and under a protocol: --pretty prints human text with a readable envelope in place of the JSON line, and the default report, envelope and exit codes stay the protocol's; the colour rows leave their default unset to tell an explicit flag from SCIENCE_COLOR, and the effective default is never; no --json or SCIENCE_FORMAT until the output formats are designed"
 
 [cli.pilot]
 project = "ns"
@@ -605,6 +606,7 @@ options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
+  { names = ["--projects"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -1790,6 +1792,7 @@ options = [
   { names = ["--measurement"], value = "string" },
   { names = ["--exact"], value = "none" },
   { names = ["--native"], value = "string" },
+  { names = ["--doi"], value = "string" },
   { names = ["--allow-partial"], value = "none" },
   { shared = "since", role = "bound", value = "when" },
   { shared = "until", role = "bound", value = "when" },
@@ -1803,6 +1806,9 @@ summary = "Show one record"
 args = [
   { name = "curie", value = "string", required = true },
 ]
+options = [
+  { names = ["--samples"], value = "none" },
+]
 
 [[cli.quarry.commands]]
 path = ["files"]
@@ -1813,7 +1819,20 @@ args = [
 options = [
   { names = ["--file"], value = "string", repeatable = true },
   { names = ["--acquisition"], value = "none" },
+  { names = ["--plan"], value = "none" },
 ]
+
+[[cli.quarry.commands]]
+path = ["plan"]
+summary = "Describe a provider traversal and its seed requests"
+args = [{ name = "resource", value = "string", required = true }]
+options = [{ names = ["--parameters"], value = "path", required = true }]
+
+[[cli.quarry.commands]]
+path = ["successors"]
+summary = "Expand held responses into ordered successor requests"
+output = "json"
+protocol = "quarry-successors-v1"
 
 [[cli.quarry.commands]]
 path = ["term"]
@@ -1858,6 +1877,12 @@ summary = "Regenerate the skills' resource notes from the catalog"
 # ---- science
 
 [[cli.science.commands]]
+path = []
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+]
+
+[[cli.science.commands]]
 path = ["writer"]
 summary = "Inspect an attended writer and its durable write evidence"
 
@@ -1883,6 +1908,7 @@ options = [
 path = ["status"]
 summary = "Show the world: corpora and their lifecycle status, the current epoch, record counts by kind"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -1893,6 +1919,7 @@ options = [
 path = ["heads"]
 summary = "Read the world head, chain tips and pending registrations"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1903,6 +1930,7 @@ options = [
 path = ["log"]
 summary = "Read a bounded interval of a configured chain"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1913,11 +1941,11 @@ options = [
 
 [[cli.science.commands]]
 path = ["acquire"]
-summary = "Retrieve and accept static acquisition sets"
+summary = "Retrieve and accept acquisition sets"
 
 [[cli.science.commands]]
 path = ["acquire", "start"]
-summary = "Retrieve a static acquisition plan into a new resumable set"
+summary = "Retrieve an acquisition plan into a new resumable set"
 options = [
   { shared = "config", value = "path" },
   { names = ["--plan"], value = "path", required = true },
@@ -1946,9 +1974,18 @@ options = [
 ]
 
 [[cli.science.commands]]
+path = ["acquire", "check"]
+summary = "Check an accepted acquisition against its held evidence"
+options = [
+  { shared = "config", value = "path" },
+  { names = ["--report"], value = "string", required = true },
+]
+
+[[cli.science.commands]]
 path = ["acquire", "seal"]
 summary = "Accept the retrieved members as a governed dataset"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1960,6 +1997,7 @@ options = [
 path = ["acquire", "import"]
 summary = "Accept a converted log, member files and original journals"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1976,6 +2014,7 @@ options = [
 path = ["dataset"]
 summary = "Hold a local file or directory in the store and mint the dataset record under its content address"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -1988,9 +2027,24 @@ options = [
 ]
 
 [[cli.science.commands]]
+path = ["dataset-declare"]
+summary = "Declare a dataset from pinned resource digests without holding its bytes"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { names = ["--title"], value = "string", required = true },
+  { names = ["--resources"], value = "string", required = true, repeatable = true },
+  { names = ["--locator"], value = "string" },
+  { names = ["--facets"], value = "string", repeatable = true },
+]
+
+[[cli.science.commands]]
 path = ["claim"]
 summary = "Type a proposition under the profile and mint its record"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2006,6 +2060,7 @@ options = [
 path = ["belief"]
 summary = "Evaluate the shipped belief policy over one proposition and render the answer"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2017,6 +2072,7 @@ options = [
 path = ["source"]
 summary = "Record a published work as a source, addressed by its identifier"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2033,6 +2089,7 @@ options = [
 path = ["source-correct"]
 summary = "Add or replace an identifier on a source; its address follows its identifiers"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2049,6 +2106,7 @@ options = [
 path = ["source-assertion"]
 summary = "Record that a source asserts, denies or hypothesizes a proposition at a quoted span"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2070,6 +2128,7 @@ options = [
 path = ["source-coreference"]
 summary = "Attest whether two source records identify the same citable version"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2083,6 +2142,7 @@ options = [
 path = ["exposure-event"]
 summary = "Record one look at data, or one piece of prior knowledge, as an exposure event"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2094,6 +2154,7 @@ options = [
 path = ["reservation-assignment"]
 summary = "Freeze a reservation assignment as a chain root or as its head's successor"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2103,19 +2164,23 @@ options = [
 
 [[cli.science.commands]]
 path = ["exposure-log"]
-summary = "List recorded exposure events, narrowed by subject or proposition"
+summary = "List recorded exposure events, narrowed by subject, proposition or the events a project's query claims"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
   { names = ["--subject"], value = "string" },
   { names = ["--proposition"], value = "string" },
+  { names = ["--claimed", "--no-claimed"], value = "none" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
 ]
 
 [[cli.science.commands]]
 path = ["reservation-head"]
 summary = "Show a reservation chain's head, its changes and the events it did not consider"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2127,6 +2192,7 @@ options = [
 path = ["reservation-statement"]
 summary = "Check a reservation chain's checked-in statement against its current records and the exposure they have not considered"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2144,6 +2210,7 @@ options = [
 path = ["spec"]
 summary = "Freeze an analysis spec against the kernel's reference rules and mint its record"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2169,6 +2236,7 @@ options = [
 path = ["run"]
 summary = "Execute the analysis for a spec once, under confinement, and mint the run record"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2186,6 +2254,7 @@ options = [
 path = ["run-output"]
 summary = "Read one declared output of a run from operations scratch after verifying its manifest digest"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2197,6 +2266,7 @@ options = [
 path = ["export-run"]
 summary = "Export all held targets of a production run to a new local directory"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--run"], value = "string" },
   { names = ["--dataset"], value = "string" },
@@ -2207,6 +2277,7 @@ options = [
 path = ["derive"]
 summary = "Execute a dataset-production workflow under confinement, hold its outputs, and mint the run and derived dataset records"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2226,6 +2297,7 @@ options = [
 path = ["assess"]
 summary = "Derive the assessment a run's outputs support under its spec's rule, and mint it"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2236,6 +2308,7 @@ options = [
 path = ["verify"]
 summary = "Replay an assessment or dataset-production run, derive scope and verdict, and mint the verification"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2252,6 +2325,7 @@ options = [
 path = ["next"]
 summary = "Rank the propositions this world can act on, from the current view"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2263,6 +2337,7 @@ options = [
 path = ["note"]
 summary = "Record a note in the current project: a name, a body, and the world records it is about"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2275,6 +2350,7 @@ options = [
 path = ["project"]
 summary = "Start a project: a name and a query over the world"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--expect-writer"], value = "string" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2288,6 +2364,7 @@ options = [
 path = ["question"]
 summary = "Ask a question shared across projects: a name and a query over the world"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2300,6 +2377,7 @@ options = [
 path = ["hypothesis"]
 summary = "Ask a hypothesis shared across projects: a name and a query over the world"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2312,6 +2390,7 @@ options = [
 path = ["task"]
 summary = "Add an open task to the current project"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2324,6 +2403,7 @@ options = [
 path = ["decide"]
 summary = "Record a decision in the current project, with its reasoning"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2335,6 +2415,7 @@ options = [
 path = ["record"]
 summary = "Show one record in full: by address, or a source by identifier"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
@@ -2352,6 +2433,7 @@ options = [
 path = ["revise"]
 summary = "Revise a project, question, hypothesis, topic, theme, task or decision at its address"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2369,6 +2451,7 @@ options = [
 path = ["include"]
 summary = "Include a shared view with nothing in the world yet under the selected project, or withdraw it"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2380,6 +2463,7 @@ options = [
 path = ["views"]
 summary = "List the shared views the selected project shows and why, every one with none selected, or the projects that show one"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2392,6 +2476,7 @@ options = [
 path = ["project-select"]
 summary = "Select the current project for this session, or clear it"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2403,6 +2488,7 @@ options = [
 path = ["projects"]
 summary = "List every project in the world, marking the selected one"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2412,10 +2498,12 @@ options = [
 path = ["project-show"]
 summary = "Show one project: its query, the questions, hypotheses, topics and themes it shows, and its tasks, decisions and notes"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
+  { names = ["--full", "--no-full"], value = "none" },
   { shared = "project", role = "select", value = "string", repeatable = false },
 ]
 
@@ -2423,6 +2511,7 @@ options = [
 path = ["publish"]
 summary = "Publish a project's view to a local directory or a git remote, or resume a stranded attempt"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2435,6 +2524,7 @@ options = [
 path = ["publish-preview"]
 summary = "Show what publishing a project's view would freeze, without writing anything"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2446,6 +2536,7 @@ options = [
 path = ["provider-inspect"]
 summary = "Show the world a publication at a provider's location claims, verifying it and recording nothing"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2457,6 +2548,7 @@ options = [
 path = ["provider-bind"]
 summary = "Bind a provider's location to the world its publication claims, when the given world id matches"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2469,6 +2561,7 @@ options = [
 path = ["adopt"]
 summary = "Fetch, verify and admit a publication from a bound provider's location, and mount it at the next open"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2480,6 +2573,7 @@ options = [
 path = ["fetch"]
 summary = "Hold a mounted dataset's bytes from a local path or an https URL, after checking the declared digest"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2491,6 +2585,7 @@ options = [
 path = ["recheck"]
 summary = "Re-check one store location and record what the store holds there, settling an unmatched holdings intent"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2501,6 +2596,7 @@ options = [
 path = ["show"]
 summary = "Show one pin: its state, source, kernel status, acceptance and verification picture"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2511,6 +2607,7 @@ options = [
 path = ["topic"]
 summary = "Record a topic shared across projects: a background synthesis and the world records it draws on"
 options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },

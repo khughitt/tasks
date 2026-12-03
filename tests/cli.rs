@@ -26533,6 +26533,89 @@ fn search_reads_every_project_and_keeps_unreachable_warnings() {
 }
 
 #[test]
+fn search_projects_limits_results_and_warnings_to_the_named_projects() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let fam = env.init("fam");
+    let old = env.init("old");
+    let here = id_of(env.json(&sci, &["add", "Shared phrase here", "-p", "1"]));
+    let there = id_of(env.json(&fam, &["add", "Shared phrase there", "-p", "2"]));
+    env.json(&old, &["add", "Shared phrase outside", "-p", "0"]);
+    let outside = env.home.path();
+    let selected = ["search", "shared phrase", "--projects", "fam,sci,sci"];
+    assert_eq!(
+        search_ids(&env.json(outside, &selected)),
+        [there, here.clone()]
+    );
+
+    std::fs::remove_dir_all(old).unwrap();
+    assert!(warnings_of(&env.json(outside, &selected)).is_empty());
+    let partial = env.json(outside, &["search", "shared phrase", "--projects=sci,old"]);
+    assert_eq!(search_ids(&partial), [here]);
+    assert!(
+        warnings_of(&partial)
+            .iter()
+            .any(|w| w.contains("project old") && w.contains("unreachable"))
+    );
+}
+
+#[test]
+fn search_projects_rejects_unknown_prefixes_and_conflicting_scopes() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let missing = error_of(&env, &sci, &["search", "phrase", "--projects", "sci,typo"]);
+    assert_eq!(missing["error"]["kind"], "config");
+    assert!(
+        missing["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("typo")
+    );
+    assert_eq!(
+        env.fail(&sci, &["search", "phrase", "--projects", "sci,"]),
+        "validation"
+    );
+    for conflict in [
+        &["--all-projects"][..],
+        &["--project", "sci"],
+        &["--group", "team"],
+    ] {
+        let mut args = vec!["search", "phrase", "--projects", "sci"];
+        args.extend_from_slice(conflict);
+        assert!(env.usage(&sci, &args).contains("--projects"));
+    }
+}
+
+#[test]
+fn search_projects_completion_respects_the_comma_separated_scope() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let fam = env.init("fam");
+    let id = id_of(env.json(&fam, &["add", "A task"]));
+    env.json(&sci, &["add", "Another task"]);
+
+    assert_eq!(
+        env.complete_values(
+            &sci,
+            "bash",
+            4,
+            &["tasks", "search", "phrase", "--projects", "sci,f"]
+        ),
+        ["sci,fam"]
+    );
+    let words = [
+        "tasks",
+        "search",
+        "phrase",
+        "--projects",
+        "fam",
+        "--under",
+        "",
+    ];
+    assert_eq!(env.complete_values(&sci, "bash", 6, &words), [id]);
+}
+
+#[test]
 fn search_parked_matches_the_copy_the_row_shows() {
     let mut env = TestEnv::new();
     let (main, wt) = two_roots(&mut env);

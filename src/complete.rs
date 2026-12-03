@@ -251,6 +251,21 @@ pub fn prefixes() -> Vec<CompletionCandidate> {
     plain(registry.projects.keys().cloned().collect::<Vec<_>>())
 }
 
+/// Complete the last prefix, preserving the part of the list already entered.
+pub(crate) fn project_list(current: &OsStr) -> Vec<CompletionCandidate> {
+    let (Some(current), Ok(registry)) = (current.to_str(), Registry::load()) else {
+        return Vec::new();
+    };
+    let (leading, fragment) = current.split_at(current.rfind(',').map_or(0, |index| index + 1));
+    plain(
+        registry
+            .projects
+            .keys()
+            .filter(|prefix| prefix.starts_with(fragment.trim_start()))
+            .map(|prefix| format!("{leading}{prefix}")),
+    )
+}
+
 /// Declared group names, in name order. An unreadable registry offers nothing.
 pub fn groups() -> Vec<CompletionCandidate> {
     let Ok(registry) = Registry::load() else {
@@ -274,6 +289,7 @@ pub struct Line {
     pub subcommand: Option<String>,
     pub dir: Option<PathBuf>,
     pub project: Option<String>,
+    pub projects: Option<String>,
     pub subject: Option<TaskId>,
     pub all_projects: bool,
     pub group: Option<String>,
@@ -434,6 +450,11 @@ fn record(line: &mut Line, arg: &clap::Arg, values: &[&str]) {
                 line.project = Some((*value).to_string());
             }
         }
+        "projects" => {
+            if let Some(value) = values.last() {
+                line.projects = Some((*value).to_string());
+            }
+        }
         "group" => {
             if let Some(value) = values.last() {
                 line.group = Some((*value).to_string());
@@ -588,7 +609,7 @@ fn destination(registry: &Registry, line: &Line) -> Option<Project> {
 }
 
 /// Read IDs follow typed prefixes, retaining matching local checkouts. Explicit
-/// scopes win: a registered project root, a group's members, or every reachable project.
+/// scopes win: a registered project root or the requested set of reachable projects.
 pub fn scoped(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(current) = current.to_str() else {
         return Vec::new();
@@ -596,15 +617,25 @@ pub fn scoped(current: &OsStr) -> Vec<CompletionCandidate> {
     let line = line();
     let registry = Registry::load().unwrap_or_default();
     let mut tasks = Vec::new();
-    if line.all_projects || line.group.is_some() {
+    if line.all_projects || line.group.is_some() || line.projects.is_some() {
         // Best effort, like every completion: an undeclared group offers nothing.
-        let members: Vec<String> = match &line.group {
-            Some(name) => registry.groups.get(name).cloned().unwrap_or_default(),
-            None => registry.projects.keys().cloned().collect(),
+        let members: std::collections::BTreeSet<&str> = match (&line.group, &line.projects) {
+            (Some(name), _) => registry
+                .groups
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect(),
+            (_, Some(prefixes)) => prefixes
+                .split(',')
+                .map(|prefix| registry.canonical_prefix(prefix.trim()))
+                .collect(),
+            _ => registry.projects.keys().map(String::as_str).collect(),
         };
         // Wide reads leave a retired project out (docs/project-operations.md), so its ids
         // are not offered either.
-        for prefix in &members {
+        for prefix in members {
             if let Some(project) = open_prefix(&registry, prefix)
                 && project.retired.is_none()
             {
