@@ -63,7 +63,7 @@ git clone --branch main https://github.com/khughitt/hq.git "$srcdir/hq"
 (cd "$srcdir/hq" && just setup && tools/harness-facts check)
 ```
 
-Setup configures hooks and a Git filter inside the checkout. The facts check validates the supplied capability inventory. With tasks on PATH, run `"$srcdir/hq/tools/hq" sessions -n 1` to list sessions. hq uses tasks to resolve session working directories; an empty home can return a successful empty listing without exercising this dependency. Full home linking needs the owners and files named in `links.toml`, including projects outside this guide, and operator-specific configuration. Review that manifest and use its preview before choosing to adopt any links. [Home links](https://github.com/khughitt/hq/blob/main/docs/home-links.md)
+Setup configures Git hooks and seeds the operator's `local/` repository from `examples/harnesses/`. The facts check validates the supplied capability inventory. With tasks on PATH, run `"$srcdir/hq/tools/hq" sessions -n 1` to list sessions. hq uses tasks to resolve session working directories; an empty home can return a successful empty listing without exercising this dependency. Full home linking needs the owners and files named in `links.toml`, including projects outside this guide, and operator-specific configuration. Review that manifest and use its preview before choosing to adopt any links. [Home links](https://github.com/khughitt/hq/blob/main/docs/home-links.md)
 
 ### lore
 
