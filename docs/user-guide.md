@@ -238,7 +238,8 @@ and ties keeping the order within that role. The order is `parent`, `piece`,
 `depends on`, `dependent`, `wake on`, `follows`, `followed by`, `child`,
 `source`, and `related`. A piece covers its dependency role. A row shows
 `related` only when it has no other role. Long role lists and titles wrap under
-their own columns.
+their own columns when the table fits. On narrower terminals, each row wraps
+with indented continuation lines.
 
 Resolved rows use the target's live status and recency-colored `updated` date
 (`YYYY-MM-DD`). An unresolved row shows `?` for status and `(unresolved)` for
