@@ -736,7 +736,11 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
             weight(|w| present::process(w.process, "-")),
             date,
         ];
-        let title = present::title(target.title, project, None);
+        let mut title = present::title(target.title, project, None);
+        // Terminal tab stops depend on the column, so use breakable spaces when measuring.
+        if width.is_some() && title.text.contains('\t') {
+            title.text = title.text.replace('\t', " ");
+        }
         if let Some(width) = narrow {
             let mut pieces = vec![(labels.as_str(), Some(Style::Chrome))];
             for cell in identity.iter().chain(std::iter::once(&title)) {
@@ -1454,6 +1458,35 @@ mod tests {
             ],
             "{links}"
         );
+    }
+
+    #[test]
+    fn pretty_links_wrap_tab_separated_title_words() {
+        let mut o = fields();
+        o.parent = Some(Related {
+            id: "sci-000001".into(),
+            title: "Check\tproject\tlinks\tat\t56\tcolumns\twith\tlong\ttask\ttitles".into(),
+            status: Status::Todo,
+            updated: "2026-09-25".into(),
+            weight: weighted(),
+        });
+        for width in [56, 80] {
+            let text = render(&o, &plain(), Some(width));
+            let block = text.split_once("── links ").unwrap().1;
+            let rows = block.lines().skip(1).take_while(|line| !line.is_empty());
+            assert!(
+                rows.clone()
+                    .all(|row| row.len() <= width && !row.contains('\t')),
+                "{block}"
+            );
+            assert!(
+                rows.flat_map(str::split_whitespace)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .ends_with("Check project links at 56 columns with long task titles"),
+                "{block}"
+            );
+        }
     }
 
     #[test]
