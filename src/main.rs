@@ -82,6 +82,7 @@ mod tombstone;
 mod whoami;
 mod written;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 use output::Format;
 use std::io::{IsTerminal, Write};
@@ -105,9 +106,8 @@ fn to_stderr(text: &str) {
 
 /// A usage error in the shape the shared CLI vocabulary asks for: the problem on one
 /// line, then the usage line. clap's own rendering spreads the same content over blank
-/// lines, indented continuations, tips, and a `--help` pointer; the continuations (the
-/// missing arguments, the possible values) are folded into the problem line and the rest
-/// dropped, so a caller reading stderr sees at most two lines.
+/// lines, indented continuations, tips, and a `--help` pointer. Fold the continuations
+/// and tips into the problem line so stderr has at most two lines.
 fn usage_error(error: &clap::Error) -> String {
     let rendered = error.render().to_string();
     let mut lines = rendered.lines();
@@ -116,11 +116,20 @@ fn usage_error(error: &clap::Error) -> String {
     for line in lines {
         if line.starts_with("Usage:") {
             usage = Some(line);
-        } else if usage.is_none() && line.starts_with(' ') && !line.trim_start().starts_with("tip:")
-        {
+        } else if usage.is_none() && line.starts_with(' ') {
             problem.push(' ');
             problem.push_str(line.trim());
         }
+    }
+    // Clap suppresses its separator tip when it suggests a similar option.
+    if error.kind() == ErrorKind::UnknownArgument
+        && error.get(ContextKind::SuggestedArg).is_some()
+        && let Some(ContextValue::String(arg)) = error.get(ContextKind::InvalidArg)
+    {
+        problem.push_str(&format!(
+            " tip: if this is a positional value, use '-- {}'",
+            arg.escape_debug()
+        ));
     }
     match usage {
         Some(usage) => format!("{problem}\n{usage}\n"),

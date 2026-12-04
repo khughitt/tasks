@@ -436,8 +436,11 @@ records layouts, routing repairs, moves, renames and retirement.
 JSON is the automation contract; `--pretty` is for readers. Unset optionals and
 empty task collections may be omitted, while response containers and warnings
 remain. Do not parse pretty tables. A successful command exits 0, application
-errors exit 1 and command-line usage errors exit 2. Errors have typed codes;
-inspect warnings even on success. See [task model](task-model.md#json-and-errors).
+errors exit 1 with typed codes. Command-line usage errors exit 2 and include
+available tips on the same stderr line as the problem, followed by the usage
+line when available. For a search query that begins with a hyphen, put options
+before the separator, as in `tasks search --pretty -- --context`.
+Inspect warnings even on success. See [task model](task-model.md#json-and-errors).
 
 `prime --summary` returns complete halt/warning evidence, counts and bounded
 rows in at most 12,288 UTF-8 bytes. Initial row caps are five each for ready,

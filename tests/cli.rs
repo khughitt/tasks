@@ -1723,6 +1723,33 @@ fn no_project_is_an_error_and_usage_errors_exit_2() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+#[test]
+fn search_usage_error_keeps_clap_tips_on_the_problem_line() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let out = env
+        .cmd(dir.path())
+        .args(["search", "--context"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(
+        lines[0].contains("unexpected argument '--context'"),
+        "{stderr}"
+    );
+    assert!(
+        lines[0].contains("tip: a similar argument exists: '--complexity'"),
+        "{stderr}"
+    );
+    assert!(lines[0].contains("use '-- --context'"), "{stderr}");
+    assert!(lines[1].starts_with("Usage: tasks search "), "{stderr}");
+}
+
 /// The kind and detail of a failing command's JSON error.
 fn kind_and_detail(env: &TestEnv, dir: &std::path::Path, args: &[&str]) -> (String, String) {
     let out = env.raw(dir).args(args).output().unwrap();
