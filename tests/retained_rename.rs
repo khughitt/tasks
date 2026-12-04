@@ -95,22 +95,12 @@ fn seed_rename(f: &mut RetainedEnv, target: &str) -> (String, String) {
 }
 fn observed(layout: &str) -> RetainedEnv {
     let f = RetainedEnv::new(layout);
-    if layout != "in-tree" {
-        f.json(&["start", &f.id]);
-    }
     let payload = f.dir.join("payload");
     std::fs::write(&payload, "original").unwrap();
-    if layout == "in-tree" {
-        common::retained::seed_historical_operation(
-            &f,
-            common::retained::HistoricalScenario::CheckpointCompleted,
-        );
-    } else {
-        checkpoint(
-            &f,
-            &checkpoint_request(&f, 1, json!([declaration(&payload, "evidence")])),
-        );
-    }
+    common::retained::seed_historical_operation(
+        &f,
+        common::retained::HistoricalScenario::CheckpointCompleted,
+    );
     f.json(&["park", &f.id, "rename fixture"]);
     f
 }
