@@ -4335,13 +4335,13 @@ fn show_resolves_local_and_foreign_dependencies() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
         text.contains(&format!(
-            "\x1b[2m{aid}\x1b[0m  todo     \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
+            "\x1b[2m{aid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{fid}\x1b[0m  todo     \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
+            "\x1b[2m{fid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
         )),
         "{text:?}"
     );
@@ -7996,13 +7996,13 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{one}\x1b[0m  todo     \x1b[38;2;0;215;255m{today}\x1b[0m  One"
+            "\x1b[2m{one}\x1b[0m  todo     \x1b[38;2;215;95;215mP1\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  One"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  todo     \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "{text:?}"
     );
@@ -8011,14 +8011,14 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "footer statuses use the same role as tables: {text:?}"
     );
     let text = colored(&one);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{goal}\x1b[0m  todo     \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
+            "\x1b[2m{goal}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
         )),
         "{text:?}"
     );
