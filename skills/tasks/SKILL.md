@@ -112,8 +112,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    a re-review with `--reviewed` clears `awaiting_user` unless `--awaiting-user` is given
    again, and `--no-reviewed` readmits it with the answer.
    `tasks search "<phrase>"` is `list` narrowed to tasks whose title, long title, tldr or body contains the
-   phrase (literal, case-insensitive; notes are not searched) and takes every `list`
-   option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
+   phrase (a literal, case-insensitive substring by default). Add `--word` to require
+   a word boundary at both ends of the phrase. Notes are not searched. Search takes
+   every `list` option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
    duplicate check before filing. To search a specific set, give comma-separated registered
    prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
    Never pick a task with children; those are goals. `ready` already omits them.

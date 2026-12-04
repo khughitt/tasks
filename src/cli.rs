@@ -898,12 +898,15 @@ pub enum Command {
     },
     /// List tasks whose title or body contains a phrase; takes every list option.
     #[command(
-        after_help = "Matching is a literal, case-insensitive substring of the title, long title, tldr\nor body; notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree"
+        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree"
     )]
     Search {
         /// The phrase to find; quote several words to search for them together.
         #[arg(value_name = "QUERY")]
         query: String,
+        /// Require word boundaries at both ends of the phrase.
+        #[arg(long)]
+        word: bool,
         /// Search a comma-separated list of registered project prefixes.
         #[arg(
             long,

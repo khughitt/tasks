@@ -266,31 +266,58 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// `search`'s phrase: a literal substring of a task's title, `long_title`, `tldr` or body,
-/// compared after lowercasing both. Notes, other frontmatter, and attachments are never
-/// searched; metadata
-/// such as tags and source stays with the field filters.
 #[derive(Debug)]
-pub struct TextQuery(String);
+pub(crate) enum TextMatch {
+    Substring,
+    WholeWord,
+}
+
+/// A literal phrase matched against lowercased text.
+#[derive(Debug)]
+pub(crate) struct TextQuery {
+    phrase: String,
+    mode: TextMatch,
+}
 
 impl TextQuery {
-    pub fn parse(query: &str) -> Result<TextQuery> {
+    pub(crate) fn parse(query: &str, mode: TextMatch) -> Result<Self> {
         if query.trim().is_empty() {
             return Err(Error::Validation("search query must not be empty".into()));
         }
-        Ok(TextQuery(query.to_lowercase()))
+        Ok(Self {
+            phrase: query.to_lowercase(),
+            mode,
+        })
     }
 
-    pub fn matches(&self, task: &Task) -> bool {
-        let contains = |text: &str| text.to_lowercase().contains(&self.0);
+    pub(crate) fn matches(&self, task: &Task) -> bool {
+        let matches_field = |text: &str| self.matches_field(text);
         self.matches_text(&task.title, &task.body)
-            || task.long_title.as_deref().is_some_and(contains)
-            || task.tldr.as_deref().is_some_and(contains)
+            || task.long_title.as_deref().is_some_and(matches_field)
+            || task.tldr.as_deref().is_some_and(matches_field)
     }
 
     /// The same match over any title and body: `docs --search` reads documents with it.
-    pub fn matches_text(&self, title: &str, body: &str) -> bool {
-        title.to_lowercase().contains(&self.0) || body.to_lowercase().contains(&self.0)
+    pub(crate) fn matches_text(&self, title: &str, body: &str) -> bool {
+        self.matches_field(title) || self.matches_field(body)
+    }
+
+    fn matches_field(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        match self.mode {
+            TextMatch::Substring => text.contains(&self.phrase),
+            TextMatch::WholeWord => {
+                let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+                let boundaries = text
+                    .char_indices()
+                    .filter_map(|(offset, ch)| (!is_word(ch)).then_some(offset + ch.len_utf8()));
+                std::iter::once(0).chain(boundaries).any(|start| {
+                    text[start..]
+                        .strip_prefix(&self.phrase)
+                        .is_some_and(|after| !after.starts_with(is_word))
+                })
+            }
+        }
     }
 }
 
@@ -337,7 +364,7 @@ mod tests {
     #[test]
     fn a_text_query_refuses_empty_and_blank_phrases() {
         for query in ["", "   ", "\t\n"] {
-            let error = TextQuery::parse(query).unwrap_err();
+            let error = TextQuery::parse(query, TextMatch::Substring).unwrap_err();
             assert_eq!(error.kind(), "validation", "{query:?}");
         }
     }

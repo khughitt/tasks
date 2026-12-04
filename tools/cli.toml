@@ -578,6 +578,7 @@ path = ["search"]
 summary = "List tasks whose title or body contains a phrase; takes every list option"
 args = [{ name = "query", value = "string", required = true }]
 options = [
+  { names = ["--word"], value = "none" },
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
   { names = ["--size"], value = "enum", values = ["xs", "s", "m", "l", "xl", "none"], repeatable = true },
@@ -2508,6 +2509,39 @@ options = [
 ]
 
 [[cli.science.commands]]
+path = ["notes"]
+summary = "List the notes of the selected project"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+]
+
+[[cli.science.commands]]
+path = ["decisions"]
+summary = "List the decisions of the selected project"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+]
+
+[[cli.science.commands]]
+path = ["tasks"]
+summary = "List the tasks of the selected project"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+]
+
+[[cli.science.commands]]
 path = ["publish"]
 summary = "Publish a project's view to a local directory or a git remote, or resume a stranded attempt"
 options = [
@@ -2579,6 +2613,7 @@ options = [
   { names = ["--continue"], value = "string" },
   { names = ["--dataset"], value = "string", required = true },
   { names = ["--source"], value = "string", required = true },
+  { names = ["--resource"], value = "string" },
 ]
 
 [[cli.science.commands]]
@@ -2764,7 +2799,8 @@ options = [
   { names = ["--sizepower-null-jittered"], value = "int", default = "512" },
   { names = ["--sizepower-other"], value = "int", default = "32" },
   { names = ["--sizepower-b"], value = "int", default = "199" },
-  { names = ["--seed-generation"], value = "string", default = "g2" },
+  { names = ["--seed-generation"], value = "string", default = "g3" },
+  { names = ["--scope"], value = "enum", values = ["full", "bicoherence"], default = "full" },
 ]
 
 [[cli.pilot.commands]]

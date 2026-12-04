@@ -58,6 +58,7 @@ pub use ownership::*;
 use crate::cli::{Cli, Command, GroupAction, ScopeArgs};
 use crate::config::HostConfig;
 use crate::error::{Error, Result};
+use crate::filter::{TextMatch, TextQuery};
 use crate::model::Status;
 use crate::output::Output;
 use std::path::Path;
@@ -228,7 +229,7 @@ fn dispatch(
             // Validated before the scan, so an empty phrase never reads a project.
             let text = search
                 .as_deref()
-                .map(crate::filter::TextQuery::parse)
+                .map(|query| TextQuery::parse(query, TextMatch::Substring))
                 .transpose()?;
             docs::run(open_read_ctx(dir, &scope, host.clone())?, &kinds, text)
         }
@@ -245,11 +246,17 @@ fn dispatch(
         ),
         Command::Search {
             query,
+            word,
             projects,
             list: args,
         } => {
             // Validated before the scan, so an empty query never reads a project.
-            let text = crate::filter::TextQuery::parse(&query)?;
+            let mode = if word {
+                TextMatch::WholeWord
+            } else {
+                TextMatch::Substring
+            };
+            let text = TextQuery::parse(&query, mode)?;
             let ctx = match projects.as_deref() {
                 Some(prefixes) => open_selected_read_ctx(dir, prefixes, host.clone()),
                 None => open_filtered_read_ctx(

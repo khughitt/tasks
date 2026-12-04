@@ -26409,6 +26409,47 @@ fn search_matches_title_or_body_literally_and_never_notes() {
 }
 
 #[test]
+fn search_word_requires_boundaries_around_the_literal_phrase() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let tab = id_of(env.json(&dir, &["add", "Tab", "-b", "x!!!"]));
+    let completion = id_of(env.json(
+        &dir,
+        &["add", "Completion", "-b", "Open a new TAB-completion."],
+    ));
+    let stable = id_of(env.json(&dir, &["add", "stable"]));
+    let table = id_of(env.json(&dir, &["add", "table"]));
+    let embedded = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "Embedded",
+            "-b",
+            "tab_2 2tab étab tabé, renew tab_2, new tables",
+        ],
+    ));
+
+    let mut words = vec![tab.clone(), completion.clone()];
+    words.sort();
+    assert_eq!(
+        search_ids(&env.json(&dir, &["search", "--word", "tab"])),
+        words
+    );
+
+    let mut substrings = vec![tab.clone(), completion.clone(), stable, table, embedded];
+    substrings.sort();
+    assert_eq!(search_ids(&env.json(&dir, &["search", "tab"])), substrings);
+    assert_eq!(
+        search_ids(&env.json(&dir, &["search", "--word", "new tab"])),
+        vec![completion]
+    );
+    assert_eq!(
+        search_ids(&env.json(&dir, &["search", "--word", "!!"])),
+        vec![tab]
+    );
+}
+
+#[test]
 fn search_takes_list_filters_pools_and_order() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");

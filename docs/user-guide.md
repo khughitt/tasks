@@ -116,6 +116,12 @@ Use `list`, `search`, `show`, `tree`, `dep`, `tags` and `sample` to inspect and
 organize records. `graph --format mermaid` or `dot` renders dependency edges in
 work order. Read commands do not acquire claims or perform lifecycle transitions.
 
+`tasks search` matches a literal, case-insensitive substring in the title, long
+title, tldr or body by default. Use `tasks search --word "new tab"` to require a
+word boundary at both ends of the phrase. A text edge or a neighboring character
+other than a Unicode alphanumeric character or underscore counts as a boundary.
+For example, `--word tab` matches `Tab` and `tab-completion`.
+
 Use `tasks --json show ID --summary` for a single task in at most 12,288 stdout
 bytes, including the final newline. It preserves the body, ownership, resolved
 links, inventory and warnings. The view keeps the creation note when present and
