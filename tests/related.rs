@@ -887,13 +887,13 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
     assert_eq!(
         lines,
         vec![
-            format!("parent      {p}  todo     2026-01-10  Parent"),
-            format!("depends on  {dep}  done     2026-02-11  Dep"),
-            format!("wake on     {w}  todo     2026-03-12  W"),
-            format!("child       {c}  todo     2026-04-13  Child"),
-            format!("source      {s}  todo     {today}  S"),
-            format!("related     {x}  todo     2020-01-01  Foreign Rel"),
-            "related     bb-ffffff  ?                    (unresolved)".to_string(),
+            format!("parent      {p}  todo     P2  -  -  -  2026-01-10  Parent"),
+            format!("depends on  {dep}  done     P2  -  -  -  2026-02-11  Dep"),
+            format!("wake on     {w}  todo     P2  -  -  -  2026-03-12  W"),
+            format!("child       {c}  todo     P2  -  -  -  2026-04-13  Child"),
+            format!("source      {s}  todo     P2  -  -  -  {today}  S"),
+            format!("related     {x}  todo     P2  -  -  -  2020-01-01  Foreign Rel"),
+            "related     bb-ffffff  ?                                 (unresolved)".to_string(),
         ],
         "{related_section}"
     );
@@ -928,8 +928,9 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
         "old related date should be painted dim: {colored:?}"
     );
     assert!(
-        colored
-            .contains("\x1b[2mbb-ffffff\x1b[0m  \x1b[2m?      \x1b[0m              (unresolved)"),
+        colored.contains(
+            "\x1b[2mbb-ffffff\x1b[0m  \x1b[2m?      \x1b[0m                           (unresolved)"
+        ),
         "unresolved row keeps chrome styling and blank 10-char date cell: {colored:?}"
     );
 
@@ -937,8 +938,10 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
     let next_pretty = env.pretty(&aa, &["next"]);
     assert!(
         next_pretty.contains(&format!(
-            "related     {x}  todo     2020-01-01  Foreign Rel"
-        )) && next_pretty.contains(&format!("source      {s}  todo     {today}  S")),
+            "related     {x}  todo     P2  -  -  -  2020-01-01  Foreign Rel"
+        )) && next_pretty.contains(&format!(
+            "source      {s}  todo     P2  -  -  -  {today}  S"
+        )),
         "next --pretty must share related date rendering: {next_pretty}"
     );
 }

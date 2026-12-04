@@ -472,6 +472,28 @@ pub struct ProjectsOut {
     pub paths: bool,
 }
 
+/// The weight columns a pretty links row shows between status and date, mirroring the
+/// list table's priority, size, complexity and process. Unset fields render `-`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkWeight {
+    pub priority: u8,
+    pub size: Option<Size>,
+    pub complexity: Option<Complexity>,
+    pub process: Option<Process>,
+}
+
+impl LinkWeight {
+    /// A resolved target's weight, read straight from its record.
+    pub fn of(task: &Task) -> Self {
+        Self {
+            priority: task.priority,
+            size: task.size,
+            complexity: task.complexity,
+            process: task.process,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct DepInfo {
     pub id: String,
@@ -489,6 +511,9 @@ pub struct DepInfo {
     /// Pretty-only: this dependency is one of the task's declared pieces.
     #[serde(skip)]
     pub piece: bool,
+    /// Pretty-only: the target's weight columns; `None` when unresolved.
+    #[serde(skip)]
+    pub weight: Option<LinkWeight>,
 }
 
 #[derive(Serialize)]
@@ -498,6 +523,9 @@ pub struct Related {
     /// Typed, but serde still emits the same lowercase strings as before.
     pub status: Status,
     pub updated: String,
+    /// Pretty-only: the target's weight columns.
+    #[serde(skip)]
+    pub weight: LinkWeight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

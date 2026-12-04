@@ -4,7 +4,7 @@
 
 use crate::claims::Escalation;
 use crate::model::{Note, Status};
-use crate::output::{ActionExplanation, DepInfo, ParkInfo, Related, ShowFields};
+use crate::output::{ActionExplanation, DepInfo, LinkWeight, ParkInfo, Related, ShowFields};
 use crate::palette::Rgb;
 use crate::present::{self, Span};
 use crate::style::{Painter, Style};
@@ -588,6 +588,9 @@ struct LinkTarget<'a> {
     title: &'a str,
     status: Option<Status>,
     updated: Option<&'a str>,
+    /// The target's weight columns; `None` for an unresolved target, whose row leaves
+    /// them blank.
+    weight: Option<LinkWeight>,
 }
 
 impl<'a> From<&'a DepInfo> for LinkTarget<'a> {
@@ -597,6 +600,7 @@ impl<'a> From<&'a DepInfo> for LinkTarget<'a> {
             title: row.title.as_deref().unwrap_or("(unresolved)"),
             status: row.status,
             updated: row.updated.as_deref(),
+            weight: row.weight,
         }
     }
 }
@@ -608,6 +612,7 @@ impl<'a> From<&'a Related> for LinkTarget<'a> {
             title: &row.title,
             status: Some(row.status),
             updated: Some(&row.updated),
+            weight: Some(row.weight),
         }
     }
 }
@@ -644,6 +649,7 @@ fn link_rows(o: &ShowFields) -> Vec<(LinkTarget<'_>, Vec<&'static str>)> {
                 title: "(unresolved)",
                 status: None,
                 updated: None,
+                weight: None,
             },
         );
     }
@@ -677,7 +683,8 @@ fn link_rows(o: &ShowFields) -> Vec<(LinkTarget<'_>, Vec<&'static str>)> {
     rows
 }
 
-/// Render the five columns with independent hanging wraps for roles and titles.
+/// Render the row's columns (roles, id, status, weight, date, title) with independent
+/// hanging wraps for roles and titles.
 fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<String> {
     let rows = link_rows(o);
     let id_width = rows.iter().map(|(target, _)| target.id.len()).max()?;
@@ -685,7 +692,27 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
     let label_width = labels.iter().map(String::len).max()?;
     let status_width = 7;
     let date_width = 10;
-    let fixed_width = id_width + status_width + date_width + 8;
+    // Weight columns mirror the list table's spellings, sized per output like the id
+    // column; a section whose targets are all unresolved collapses them to blank.
+    let weight_width = |pick: fn(LinkWeight) -> Span| {
+        rows.iter()
+            .filter_map(|(target, _)| target.weight.map(pick))
+            .map(|span| span.text.len())
+            .max()
+            .unwrap_or(0)
+    };
+    let priority_width = weight_width(|w| present::priority(w.priority));
+    let size_width = weight_width(|w| present::size(w.size));
+    let complexity_width = weight_width(|w| present::complexity(w.complexity));
+    let process_width = weight_width(|w| present::process(w.process, "-"));
+    let fixed_width = id_width
+        + status_width
+        + priority_width
+        + size_width
+        + complexity_width
+        + process_width
+        + date_width
+        + 16;
     let label_budget = width.map_or(20, |width| {
         width.saturating_sub(fixed_width + 10).clamp(1, 20)
     });
@@ -698,12 +725,26 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
         let date = target
             .updated
             .map_or_else(|| Span::plain(""), |at| present::date(at, project));
+        let weight =
+            |pick: fn(LinkWeight) -> Span| target.weight.map_or_else(|| Span::plain(""), pick);
         let identity = format!(
-            "{}  {}  {}  ",
+            "{}  {}  {}  {}  {}  {}  {}  ",
             present::id(target.id, project)
                 .left(id_width)
                 .paint(painter),
             status.left(status_width).paint(painter),
+            weight(|w| present::priority(w.priority))
+                .left(priority_width)
+                .paint(painter),
+            weight(|w| present::size(w.size))
+                .left(size_width)
+                .paint(painter),
+            weight(|w| present::complexity(w.complexity))
+                .left(complexity_width)
+                .paint(painter),
+            weight(|w| present::process(w.process, "-"))
+                .left(process_width)
+                .paint(painter),
             date.left(date_width).paint(painter),
         );
         let labels: Vec<_> = labels.chars().map(|c| (c, Some(Style::Chrome))).collect();
@@ -953,7 +994,7 @@ fn is_generated_stop(stop: &str) -> bool {
 mod tests {
     use super::*;
     use crate::model::{Complexity, HarnessProvenance, Process, Size, Status};
-    use crate::output::{DepInfo, ParkInfo, Related};
+    use crate::output::{DepInfo, LinkWeight, ParkInfo, Related};
     use crate::style::ColorMode;
 
     const BARE: &str = "---\nid: sci-000001\ntitle: Phone sheet hides Save\nstatus: doing\npriority: 1\ncreated: 2026-09-25T15:47:16Z\nupdated: 2026-10-02T08:03:41Z\ndepends: []\ntags: []\n---\n";
@@ -1008,6 +1049,26 @@ mod tests {
 
     fn plain() -> Painter {
         Painter::new(ColorMode::Never, crate::output::Format::Pretty, false)
+    }
+
+    /// A resolved target that carries no assessment: priority only, `-` for the rest.
+    fn unweighted() -> LinkWeight {
+        LinkWeight {
+            priority: 2,
+            size: None,
+            complexity: None,
+            process: None,
+        }
+    }
+
+    /// A fully assessed target: `P2  m  low  direct`, the list table's spelling.
+    fn weighted() -> LinkWeight {
+        LinkWeight {
+            priority: 2,
+            size: Some(Size::M),
+            complexity: Some(Complexity::Low),
+            process: Some(Process::Direct),
+        }
     }
 
     fn fields() -> ShowFields {
@@ -1170,7 +1231,8 @@ mod tests {
             id: "sci-000002".into(),
             title: "Goal".into(),
             status: Status::Todo,
-            updated: "2026-10-02T00:00:00Z".into(),
+            updated: "2026-10-02".into(),
+            weight: unweighted(),
         });
         o.depends_on = vec![DepInfo {
             id: "fam-000003".into(),
@@ -1180,6 +1242,7 @@ mod tests {
             updated: None,
             resolved: false,
             piece: false,
+            weight: None,
         }];
         let text = render(&o, &plain(), Some(120));
         let order: Vec<usize> = [
@@ -1198,11 +1261,13 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("parent      sci-000002  todo     2026-10-02  Goal\n"),
+            text.contains("parent      sci-000002  todo     P2  -  -  -  2026-10-02  Goal\n"),
             "{text}"
         );
         assert!(
-            text.contains("depends on  fam-000003  ?                    (unresolved)\n"),
+            text.contains(
+                "depends on  fam-000003  ?                                 (unresolved)\n"
+            ),
             "{text}"
         );
     }
@@ -1216,58 +1281,65 @@ mod tests {
             id: "sci-000001".into(),
             title: "Parent".into(),
             status: Status::Todo,
-            updated: "2026-01-01T00:00:00Z".into(),
+            updated: "2026-01-01".into(),
+            weight: weighted(),
         });
         o.depends_on = vec![DepInfo {
             id: "sci-000002".into(),
             canonical_id: "sci-000002".into(),
             title: Some("Dep".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-02T00:00:00Z".into()),
+            updated: Some("2026-01-02".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         }];
         o.follows_tasks = vec![DepInfo {
             id: "sci-000002".into(),
             canonical_id: "sci-000002".into(),
             title: Some("Dep".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-02T00:00:00Z".into()),
+            updated: Some("2026-01-02".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         }];
         o.wake_targets = vec![DepInfo {
             id: "sci-000003".into(),
             canonical_id: "sci-000003".into(),
             title: Some("Wake".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-03T00:00:00Z".into()),
+            updated: Some("2026-01-03".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         }];
         o.related_to = vec![DepInfo {
             id: "sci-000004".into(),
             canonical_id: "sci-000004".into(),
             title: Some("Rel".into()),
             status: Some(Status::Done),
-            updated: Some("2026-01-04T00:00:00Z".into()),
+            updated: Some("2026-01-04".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         }];
         o.source_task = Some(DepInfo {
             id: "sci-000005".into(),
             canonical_id: "sci-000005".into(),
             title: Some("Source".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-05T00:00:00Z".into()),
+            updated: Some("2026-01-05".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         });
         o.children = vec![Related {
             id: "sci-000006".into(),
             title: "Child".into(),
             status: Status::Todo,
-            updated: "2026-01-06T00:00:00Z".into(),
+            updated: "2026-01-06".into(),
+            weight: weighted(),
         }];
 
         let text = render(&o, &plain(), Some(120));
@@ -1281,15 +1353,30 @@ mod tests {
             .take_while(|l| !l.is_empty())
             .collect();
         let expected = [
-            ("parent", "sci-000001  todo     2026-01-01  Parent"),
+            (
+                "parent",
+                "sci-000001  todo     P2  m  low  direct  2026-01-01  Parent",
+            ),
             (
                 "depends on, follows",
-                "sci-000002  todo     2026-01-02  Dep",
+                "sci-000002  todo     P2  m  low  direct  2026-01-02  Dep",
             ),
-            ("wake on", "sci-000003  todo     2026-01-03  Wake"),
-            ("child", "sci-000006  todo     2026-01-06  Child"),
-            ("source", "sci-000005  todo     2026-01-05  Source"),
-            ("related", "sci-000004  done     2026-01-04  Rel"),
+            (
+                "wake on",
+                "sci-000003  todo     P2  m  low  direct  2026-01-03  Wake",
+            ),
+            (
+                "child",
+                "sci-000006  todo     P2  m  low  direct  2026-01-06  Child",
+            ),
+            (
+                "source",
+                "sci-000005  todo     P2  m  low  direct  2026-01-05  Source",
+            ),
+            (
+                "related",
+                "sci-000004  done     P2  m  low  direct  2026-01-04  Rel",
+            ),
         ];
         assert_eq!(
             lines,
@@ -1308,6 +1395,60 @@ mod tests {
     }
 
     #[test]
+    fn pretty_links_rows_show_weight_columns_between_status_and_date() {
+        let mut o = fields();
+        o.parent = Some(Related {
+            id: "sci-000001".into(),
+            title: "Parent".into(),
+            status: Status::Todo,
+            updated: "2026-01-01".into(),
+            weight: weighted(),
+        });
+        o.related_to = vec![
+            DepInfo {
+                id: "fam-000002".into(),
+                canonical_id: "fam-000002".into(),
+                title: Some("Old target".into()),
+                status: Some(Status::Done),
+                updated: Some("2020-01-01".into()),
+                resolved: true,
+                piece: false,
+                // Priority only: unset size, complexity and process read `-`.
+                weight: Some(unweighted()),
+            },
+            DepInfo {
+                id: "fam-000003".into(),
+                canonical_id: "fam-000003".into(),
+                title: None,
+                status: None,
+                updated: None,
+                resolved: false,
+                piece: false,
+                weight: None,
+            },
+        ];
+
+        let text = render(&o, &plain(), Some(120));
+        let links = text.split_once("── links ").unwrap().1;
+        let lines: Vec<&str> = links
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.is_empty())
+            .collect();
+        // Columns mirror the list table (`P2  m  low  direct`), `-` for unset fields,
+        // blank for an unresolved target.
+        assert_eq!(
+            lines,
+            vec![
+                "parent   sci-000001  todo     P2  m  low  direct  2026-01-01  Parent",
+                "related  fam-000002  done     P2  -  -    -       2020-01-01  Old target",
+                "related  fam-000003  ?                                        (unresolved)",
+            ],
+            "{links}"
+        );
+    }
+
+    #[test]
     fn pretty_links_wrap_roles_and_full_titles_in_their_own_columns() {
         let mut o = fields();
         let id = "longname-000002";
@@ -1317,9 +1458,10 @@ mod tests {
             canonical_id: id.into(),
             title: Some(title.into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-01T00:00:00Z".into()),
+            updated: Some("2026-01-01".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         };
         o.depends_on = vec![
             DepInfo {
@@ -1333,7 +1475,7 @@ mod tests {
         o.source_task = Some(row());
         o.related_to = vec![row()];
 
-        let text = render(&o, &plain(), Some(80));
+        let text = render(&o, &plain(), Some(100));
         assert_eq!(text.matches(id).count(), 1, "{text}");
         let links = text.split_once("── links ").unwrap().1;
         let rows: Vec<_> = links
@@ -1342,8 +1484,8 @@ mod tests {
             .take_while(|line| !line.is_empty())
             .collect();
         let title_start = rows[0].find("Alpha").unwrap();
-        assert!(title_start <= 60, "{links}");
-        assert!(rows.iter().all(|row| row.len() <= 80), "{links}");
+        assert!(title_start <= 80, "{links}");
+        assert!(rows.iter().all(|row| row.len() <= 100), "{links}");
         let roles = rows
             .iter()
             .map(|row| row[..20].trim_end())
@@ -1370,7 +1512,8 @@ mod tests {
                 id: "sci-000001".into(),
                 title: "Alpha beta gamma delta".into(),
                 status: Status::Todo,
-                updated: "2026-09-25T12:00:00Z".into(),
+                updated: "2026-09-25".into(),
+                weight: weighted(),
             });
             o.related_to = vec![
                 DepInfo {
@@ -1378,9 +1521,10 @@ mod tests {
                     canonical_id: "fam-000002".into(),
                     title: Some("Old target".into()),
                     status: Some(Status::Done),
-                    updated: Some("2020-01-01T00:00:00Z".into()),
+                    updated: Some("2020-01-01".into()),
                     resolved: true,
                     piece: false,
+                    weight: Some(unweighted()),
                 },
                 DepInfo {
                     id: "fam-000003".into(),
@@ -1390,6 +1534,7 @@ mod tests {
                     updated: None,
                     resolved: false,
                     piece: false,
+                    weight: None,
                 },
             ];
 
@@ -1397,8 +1542,9 @@ mod tests {
                 o.follows_tasks = std::mem::take(&mut o.related_to);
             }
             let label = if follows { "follows" } else { "related" };
-            // label_width = 7 ("related"), id_width = 10, status_width = 7, date_width = 10 -> lead_width = 42.
-            let text = render(&o, &plain(), Some(56));
+            // label_width = 7 ("related"), id_width = 10, status_width = 7, priority 2,
+            // size 1, complexity 3, process 6, date_width = 10 -> lead_width = 62.
+            let text = render(&o, &plain(), Some(76));
             let related_block = text.split_once("── links ").unwrap().1;
             let lines: Vec<&str> = related_block
                 .lines()
@@ -1408,10 +1554,16 @@ mod tests {
             assert_eq!(
                 lines,
                 vec![
-                    "parent   sci-000001  todo     2026-09-25  Alpha beta".to_string(),
-                    "                                          gamma delta".to_string(),
-                    format!("{label}  fam-000002  done     2020-01-01  Old target"),
-                    format!("{label}  fam-000003  ?                    (unresolved)"),
+                    "parent   sci-000001  todo     P2  m  low  direct  2026-09-25  Alpha beta"
+                        .to_string(),
+                    "                                                              gamma delta"
+                        .to_string(),
+                    format!(
+                        "{label}  fam-000002  done     P2  -  -    -       2020-01-01  Old target"
+                    ),
+                    format!(
+                        "{label}  fam-000003  ?                                        (unresolved)"
+                    ),
                 ],
                 "{related_block}"
             );
@@ -1448,7 +1600,7 @@ mod tests {
             );
             assert!(
                 painted.contains(
-                    "\x1b[2mfam-000003\x1b[0m  \x1b[2m?      \x1b[0m              (unresolved)"
+                    "\x1b[2mfam-000003\x1b[0m  \x1b[2m?      \x1b[0m                                  (unresolved)"
                 ),
                 "{painted:?}"
             );
@@ -1463,21 +1615,24 @@ mod tests {
             canonical_id: "sci-000001".into(),
             title: Some("Source".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-01T00:00:00Z".into()),
+            updated: Some("2026-01-01".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         });
         o.followed_by = vec![Related {
             id: "fam-000002".into(),
             title: "Alpha beta gamma delta epsilon".into(),
             status: Status::Done,
-            updated: "2020-01-01T00:00:00Z".into(),
+            updated: "2020-01-01".into(),
+            weight: weighted(),
         }];
         o.children = vec![Related {
             id: "sci-000003".into(),
             title: "Child".into(),
             status: Status::Todo,
-            updated: "2026-01-03T00:00:00Z".into(),
+            updated: "2026-01-03".into(),
+            weight: weighted(),
         }];
         o.project_colors.insert(
             "fam".into(),
@@ -1487,7 +1642,7 @@ mod tests {
                 b: 153,
             },
         );
-        let text = render(&o, &plain(), Some(56));
+        let text = render(&o, &plain(), Some(76));
         let block = text.split_once("── links ").unwrap().1;
         assert!(block.find("child").unwrap() < block.find("source").unwrap());
         assert!(block.find("followed by").unwrap() < block.find("child").unwrap());
@@ -1498,7 +1653,7 @@ mod tests {
             .collect();
         assert!(lines.len() >= 5, "{lines:?}");
         assert!(
-            lines.iter().all(|line| line.chars().count() <= 56),
+            lines.iter().all(|line| line.chars().count() <= 76),
             "{lines:?}"
         );
         assert!(block.contains("2020-01-01"));
@@ -1514,16 +1669,18 @@ mod tests {
             id: id.into(),
             title: title.into(),
             status: Status::Todo,
-            updated: "2026-01-02T00:00:00Z".into(),
+            updated: "2026-01-02".into(),
+            weight: weighted(),
         };
         o.source_task = Some(DepInfo {
             id: "sci-000001".into(),
             canonical_id: "sci-000001".into(),
             title: Some("Source".into()),
             status: Some(Status::Todo),
-            updated: Some("2026-01-01T00:00:00Z".into()),
+            updated: Some("2026-01-01".into()),
             resolved: true,
             piece: false,
+            weight: Some(weighted()),
         });
         o.dependents = vec![row("fam-000004", "Hub")];
         o.followed_by = vec![row("sci-000002", "Later")];

@@ -3,7 +3,7 @@ pub(super) mod summary;
 use super::Ctx;
 use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};
-use crate::output::{DepInfo, Related, ShowFields, ShowOut};
+use crate::output::{DepInfo, LinkWeight, Related, ShowFields, ShowOut};
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::resolve::{DocKind, DocRead, Fetch, Located, Resolver, UnavailableCause, has_heading};
@@ -331,6 +331,7 @@ pub fn describe(
         title: task.title.clone(),
         status: task.status,
         updated: task.updated.clone(),
+        weight: LinkWeight::of(task),
     };
     let (parent, unresolved_parent) = match &task.parent {
         Some(id) => {
@@ -521,15 +522,19 @@ fn resolve_row(
     };
     let canonical_id = canonical.to_string();
     match resolved {
-        Some(task) => Ok(DepInfo {
-            id: id.to_string(),
-            canonical_id,
-            title: Some(task.title),
-            status: Some(task.status),
-            updated: Some(task.updated),
-            resolved: true,
-            piece: false,
-        }),
+        Some(task) => {
+            let weight = LinkWeight::of(&task);
+            Ok(DepInfo {
+                id: id.to_string(),
+                canonical_id,
+                title: Some(task.title),
+                status: Some(task.status),
+                updated: Some(task.updated),
+                resolved: true,
+                piece: false,
+                weight: Some(weight),
+            })
+        }
         None => Ok(DepInfo {
             id: id.to_string(),
             canonical_id,
@@ -538,6 +543,7 @@ fn resolve_row(
             updated: None,
             resolved: false,
             piece: false,
+            weight: None,
         }),
     }
 }

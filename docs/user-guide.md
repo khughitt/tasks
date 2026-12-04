@@ -229,7 +229,10 @@ ids. It does not affect readiness, review, lanes or blocker ranking. Pretty
 prefix spellings group under the canonical ID even when the target is unreachable.
 A move tombstone and its successor keep separate rows.
 
-Each row shows its roles, ID, status, updated date, and full title. Roles and
+Each row shows its roles, ID, status, priority, size, complexity, process,
+updated date, and full title. The weight columns use the list table's spellings
+(`P2  m  low  direct`) with `-` for an unset field; an unresolved target's row
+leaves them blank. Roles and
 rows follow this order, with the highest-precedence role setting the row position
 and ties keeping the order within that role. The order is `parent`, `piece`,
 `depends on`, `dependent`, `wake on`, `follows`, `followed by`, `child`,
