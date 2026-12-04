@@ -8,6 +8,7 @@ pub struct RetainedEnv {
     pub dir: PathBuf,
     pub records: PathBuf,
     pub id: String,
+    pub layout: String,
     _root: TempDir,
 }
 fn repository(home: &Path, dir: &Path) {
@@ -74,6 +75,7 @@ impl RetainedEnv {
             dir,
             records,
             id: String::new(),
+            layout: layout.into(),
             _root: root,
         };
         f.id = f.json(&["add", "Retained fixture"])["id"]
@@ -355,7 +357,30 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn historical_basis(f: &RetainedEnv, id: &str) -> Value {
-    f.json(&["retained", "state", id])["basis"].clone()
+    fixture_basis(f, id)
+}
+
+/// The basis object `retained state` reports, built from one `git rev-parse HEAD`
+/// instead of a full proof-validation pass. Every field but the commit is fixed by
+/// the layout, and the closing `retained state` validation in
+/// `seed_historical_operation` still replays the seeded history end to end, so a
+/// drifted shape fails there rather than silently seeding a different fixture.
+fn fixture_basis(f: &RetainedEnv, id: &str) -> Value {
+    let prefix = id.split('-').next().unwrap();
+    let detached = f.layout == "detached";
+    let task_path = if detached {
+        format!("{prefix}/tasks/{id}.md")
+    } else {
+        format!("tasks/{id}.md")
+    };
+    json!({
+        "commit": f.basis(),
+        "layout": f.layout,
+        "project": prefix,
+        "records_subdir": if detached { prefix } else { "." },
+        "retained_ref": "refs/heads/main",
+        "task_path": task_path,
+    })
 }
 
 /// Portable data, using the phase templates in src/retained/{model,tests}.rs at
