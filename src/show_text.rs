@@ -683,9 +683,10 @@ fn link_rows(o: &ShowFields) -> Vec<(LinkTarget<'_>, Vec<&'static str>)> {
     rows
 }
 
-/// Render the row's columns (roles, id, status, weight, date, title) with independent
-/// hanging wraps for roles and titles.
+/// Render aligned columns where they fit, or wrap the whole row on narrow terminals.
 fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<String> {
+    const MIN_TEXT_WIDTH: usize = 10;
+
     let rows = link_rows(o);
     let id_width = rows.iter().map(|(target, _)| target.id.len()).max()?;
     let labels: Vec<_> = rows.iter().map(|(_, roles)| roles.join(", ")).collect();
@@ -701,21 +702,20 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
             .max()
             .unwrap_or(0)
     };
-    let priority_width = weight_width(|w| present::priority(w.priority));
-    let size_width = weight_width(|w| present::size(w.size));
-    let complexity_width = weight_width(|w| present::complexity(w.complexity));
-    let process_width = weight_width(|w| present::process(w.process, "-"));
-    let fixed_width = id_width
-        + status_width
-        + priority_width
-        + size_width
-        + complexity_width
-        + process_width
-        + date_width
-        + 16;
+    let widths = [
+        id_width,
+        status_width,
+        weight_width(|w| present::priority(w.priority)),
+        weight_width(|w| present::size(w.size)),
+        weight_width(|w| present::complexity(w.complexity)),
+        weight_width(|w| present::process(w.process, "-")),
+        date_width,
+    ];
+    let fixed_width = widths.iter().sum::<usize>() + 2 * (widths.len() + 1);
     let label_budget = width.map_or(20, |width| {
-        width.saturating_sub(fixed_width + 10).clamp(1, 20)
+        width.saturating_sub(fixed_width + MIN_TEXT_WIDTH).min(20)
     });
+    let narrow = width.filter(|_| label_budget < label_width.min(MIN_TEXT_WIDTH));
     let label_width = label_width.min(label_budget);
     let lead_width = label_width + fixed_width;
     let mut rendered = present::rule("links", painter, width.unwrap_or(MEASURE));
@@ -727,30 +727,41 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
             .map_or_else(|| Span::plain(""), |at| present::date(at, project));
         let weight =
             |pick: fn(LinkWeight) -> Span| target.weight.map_or_else(|| Span::plain(""), pick);
-        let identity = format!(
-            "{}  {}  {}  {}  {}  {}  {}  ",
-            present::id(target.id, project)
-                .left(id_width)
-                .paint(painter),
-            status.left(status_width).paint(painter),
-            weight(|w| present::priority(w.priority))
-                .left(priority_width)
-                .paint(painter),
-            weight(|w| present::size(w.size))
-                .left(size_width)
-                .paint(painter),
-            weight(|w| present::complexity(w.complexity))
-                .left(complexity_width)
-                .paint(painter),
-            weight(|w| present::process(w.process, "-"))
-                .left(process_width)
-                .paint(painter),
-            date.left(date_width).paint(painter),
-        );
+        let identity = [
+            present::id(target.id, project),
+            status,
+            weight(|w| present::priority(w.priority)),
+            weight(|w| present::size(w.size)),
+            weight(|w| present::complexity(w.complexity)),
+            weight(|w| present::process(w.process, "-")),
+            date,
+        ];
+        let mut title = present::title(target.title, project, None);
+        // Terminal tab stops depend on the column, so use breakable spaces when measuring.
+        if width.is_some() && title.text.contains('\t') {
+            title.text = title.text.replace('\t', " ");
+        }
+        if let Some(width) = narrow {
+            let mut pieces = vec![(labels.as_str(), Some(Style::Chrome))];
+            for cell in identity.iter().chain(std::iter::once(&title)) {
+                if !cell.text.is_empty() {
+                    pieces.push(("  ", None));
+                    pieces.push((cell.text.as_str(), cell.style));
+                }
+            }
+            let indent = 2.min(width.saturating_sub(1));
+            rendered.push_str(&block("", 0, &pieces, indent, painter, Some(width)));
+            continue;
+        }
+        let identity = identity
+            .into_iter()
+            .zip(widths)
+            .map(|(cell, width)| cell.left(width).paint(painter))
+            .collect::<Vec<_>>()
+            .join("  ");
         let labels: Vec<_> = labels.chars().map(|c| (c, Some(Style::Chrome))).collect();
         let label_lines = wrap_lines(&labels, label_width);
-        let title_style = present::title(target.title, project, None).style;
-        let title: Vec<_> = target.title.chars().map(|c| (c, title_style)).collect();
+        let title: Vec<_> = title.text.chars().map(|c| (c, title.style)).collect();
         let title_lines = match width {
             Some(width) => wrap_lines(&title, width.saturating_sub(lead_width).max(1)),
             None => vec![title],
@@ -767,6 +778,7 @@ fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<Stri
             if line == 0 {
                 rendered.push_str("  ");
                 rendered.push_str(&identity);
+                rendered.push_str("  ");
             } else if title_lines.get(line).is_some() {
                 rendered.push_str(&" ".repeat(fixed_width));
             }
@@ -1449,6 +1461,35 @@ mod tests {
     }
 
     #[test]
+    fn pretty_links_wrap_tab_separated_title_words() {
+        let mut o = fields();
+        o.parent = Some(Related {
+            id: "sci-000001".into(),
+            title: "Check\tproject\tlinks\tat\t56\tcolumns\twith\tlong\ttask\ttitles".into(),
+            status: Status::Todo,
+            updated: "2026-09-25".into(),
+            weight: weighted(),
+        });
+        for width in [56, 80] {
+            let text = render(&o, &plain(), Some(width));
+            let block = text.split_once("── links ").unwrap().1;
+            let rows = block.lines().skip(1).take_while(|line| !line.is_empty());
+            assert!(
+                rows.clone()
+                    .all(|row| row.len() <= width && !row.contains('\t')),
+                "{block}"
+            );
+            assert!(
+                rows.flat_map(str::split_whitespace)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .ends_with("Check project links at 56 columns with long task titles"),
+                "{block}"
+            );
+        }
+    }
+
+    #[test]
     fn pretty_links_wrap_roles_and_full_titles_in_their_own_columns() {
         let mut o = fields();
         let id = "longname-000002";
@@ -1567,6 +1608,24 @@ mod tests {
                 ],
                 "{related_block}"
             );
+
+            for width in [56, 64] {
+                let narrow = render(&o, &plain(), Some(width));
+                let block = narrow.split_once("── links ").unwrap().1;
+                let rows = block.lines().skip(1).take_while(|line| !line.is_empty());
+                assert!(rows.clone().all(|row| row.len() <= width), "{block}");
+                assert_eq!(
+                    rows.flat_map(str::split_whitespace)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    format!(
+                        "parent sci-000001 todo P2 m low direct 2026-09-25 Alpha beta gamma delta \
+                         {label} fam-000002 done P2 - - - 2020-01-01 Old target \
+                         {label} fam-000003 ? (unresolved)"
+                    ),
+                    "{block}"
+                );
+            }
 
             let palette = crate::palette::Palette {
                 fg: Rgb {
