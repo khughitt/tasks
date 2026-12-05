@@ -547,8 +547,13 @@ fn dispatch(
                 tree::run(ctx, id, all, format)
             }
         }
-        Command::Tags { statuses, scope } => {
-            tags::run(open_read_ctx(dir, &scope, host.clone())?, statuses)
+        Command::Tags(args) => {
+            let ctx = open_read_ctx(dir, &args.scope, host.clone())?;
+            if args.definitions {
+                tags::definitions(ctx)
+            } else {
+                tags::run(ctx, args.statuses)
+            }
         }
         Command::Claims { all_projects: _ } => claims::run(format == crate::output::Format::Pretty),
         Command::Quiet {

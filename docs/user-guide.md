@@ -130,15 +130,46 @@ session cannot meet. `--without` adds to it and must name a need declared in
 scope; unknown environment names have no effect. Reports include hidden counts.
 These are selection constraints, not permission to perform a host operation.
 
+Use `list`, `search`, `show`, `tree`, `dep`, `tags` and `sample` to inspect and
+organize records. `graph --format mermaid` or `dot` renders dependency edges in
+work order. Read commands do not acquire claims or perform lifecycle transitions.
+
+Use `tasks tags` to see how many selected tasks carry each tag. It counts open
+tasks by default.
+
 In a multi-project `tasks tags` usage row, a meaning appears when all projects
 contributing matching tasks agree on it. If those projects disagree, including
 when only some define the tag, the meaning is null and the row has a warning
 listing the contributor groups. When all contributors lack a definition, the
 meaning is null and there is no conflict warning.
 
-Use `list`, `search`, `show`, `tree`, `dep`, `tags` and `sample` to inspect and
-organize records. `graph --format mermaid` or `dot` renders dependency edges in
-work order. Read commands do not acquire claims or perform lifecycle transitions.
+To see the effective definitions for the current project,
+including unused tags, run `tasks tags --definitions`. An explicit
+`--project PREFIX` selects a registered project. Definitions mode accepts
+neither `--status` nor a multi-project scope.
+
+The pretty output identifies the project's checking mode. The JSON response
+includes `checked`, sorted `definitions`, and `warnings`. For example, a response
+abbreviated to one definition is:
+
+~~~json
+{
+  "checked": false,
+  "definitions": [
+    {
+      "tag": "question",
+      "meaning": "An open question to investigate or answer.",
+      "origin": "shared",
+      "color": null
+    }
+  ],
+  "warnings": []
+}
+~~~
+
+The origin is `shared` or `project`, according to where the meaning comes from.
+The effective color is a lowercase `#rrggbb` string when set. See
+[configuration](configuration.md#tag-definitions) for how local overrides are resolved.
 
 `tasks search` matches a literal, case-insensitive substring in the title, long
 title, tldr or body by default. Use `tasks search --word "new tab"` to require a

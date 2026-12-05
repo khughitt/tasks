@@ -1,8 +1,9 @@
 use super::ReadCtx;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::Status;
-use crate::output::{Output, TagRow, TagsOut};
+use crate::output::{Output, TagDefinitionRow, TagDefinitionsOut, TagRow, TagsOut};
 use crate::palette::Rgb;
+use crate::scope::Scope;
 use crate::tags::Dictionary;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,6 +89,27 @@ fn resolve_row(row: &mut TagRow, dictionaries: &BTreeMap<&str, &Dictionary>) -> 
         row.color = *first;
     }
     None
+}
+
+/// Report the dictionary independently of which tags are used on task records.
+pub fn definitions(ctx: ReadCtx) -> Result<Output> {
+    let Scope::Local(project) = ctx.scope else {
+        return Err(Error::Validation(
+            "tag definitions require one project".into(),
+        ));
+    };
+    Ok(Output::TagDefinitions(TagDefinitionsOut {
+        checked: project.tags.checked,
+        definitions: project
+            .tags
+            .iter()
+            .map(|(tag, definition)| TagDefinitionRow {
+                tag: tag.to_owned(),
+                definition: definition.clone(),
+            })
+            .collect(),
+        warnings: ctx.warnings,
+    }))
 }
 
 #[cfg(test)]

@@ -2199,6 +2199,137 @@ fn tag_dictionary_keeps_spellings_literal_on_list_and_ready() {
 }
 
 #[test]
+fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    std::fs::remove_file(env.home.path().join(".config/tasks/projects.toml")).unwrap();
+    let out = env
+        .cmd(&dir)
+        .args(["--color", "always", "tags", "--definitions", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.stdout.contains(&0x1b));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        result.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["checked", "definitions", "warnings"]
+    );
+    assert_eq!(result["checked"], false);
+    assert_eq!(result["warnings"], serde_json::json!([]));
+    let rows = result["definitions"].as_array().unwrap();
+    let tags: Vec<_> = rows
+        .iter()
+        .map(|row| row["tag"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            "cross-project",
+            "docs",
+            "feedback",
+            "friction",
+            "gap",
+            "idea",
+            "positive",
+            "question",
+            "quick-add"
+        ]
+    );
+    let question = rows.iter().find(|row| row["tag"] == "question").unwrap();
+    assert_eq!(
+        question,
+        &serde_json::json!({
+            "tag": "question", "meaning": "An open question to investigate or answer.",
+            "origin": "shared", "color": null,
+        })
+    );
+    let text = env.pretty(&dir, &["tags", "--definitions"]);
+    assert!(
+        text.contains("advisory") && text.contains("question"),
+        "{text}"
+    );
+    assert_eq!(env.json(&dir, &["tags"])["tags"], serde_json::json!([]));
+}
+
+#[test]
+fn tag_definitions_reads_detached_records_and_normalizes_colors() {
+    let env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let code = root.path().join("code");
+    let records = root.path().join("records");
+    std::fs::create_dir(&code).unwrap();
+    std::fs::create_dir(&records).unwrap();
+    git(&code, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(env.home.path(), &code);
+    git(&records, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(env.home.path(), &records);
+    env.json(
+        &code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            records.to_str().unwrap(),
+        ],
+    );
+    let config = records.join("det/tasks/.config.toml");
+    let existing = std::fs::read_to_string(&config).unwrap();
+    let tags = "\n[tags]\nquestion = { meaning = 'Local investigation.', color = '#Ab12Cd' }\nlocal = 'Local work.'\n";
+    std::fs::write(config, format!("{existing}{tags}")).unwrap();
+
+    let args = ["tags", "--definitions", "--project", "det"];
+    let result = env.json(root.path(), &args);
+    assert_eq!(result["checked"], true);
+    let rows = result["definitions"].as_array().unwrap();
+    let row = |tag| rows.iter().find(|row| row["tag"] == tag).unwrap();
+    assert_eq!(
+        row("question"),
+        &serde_json::json!({
+            "tag": "question", "meaning": "Local investigation.", "origin": "project", "color": "#ab12cd",
+        })
+    );
+    assert_eq!(
+        row("local"),
+        &serde_json::json!({
+            "tag": "local", "meaning": "Local work.", "origin": "project", "color": null,
+        })
+    );
+    let text = env.pretty(root.path(), &args);
+    assert!(
+        text.contains("checked") && text.contains("Local investigation."),
+        "{text}"
+    );
+}
+
+#[test]
+fn tag_definitions_rejects_usage_flags_before_reading_the_scope() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    for conflicts in [
+        &["--all-projects"][..],
+        &["--group", "team"],
+        &["--status", "todo"],
+    ] {
+        let mut args = vec!["tags", "--definitions"];
+        args.extend(conflicts);
+        let out = env.cmd(dir.path()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{conflicts:?}");
+        let detail = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            detail.contains("--definitions") && detail.contains(conflicts[0]),
+            "{detail}"
+        );
+        assert!(!detail.contains("unexpected"), "{detail}");
+    }
+}
+
+#[test]
 fn tags_counts_per_project_and_filters_by_status() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
