@@ -99,6 +99,16 @@ pub struct WriteRevisions {
     pub(crate) expect_task_children_revision: Option<String>,
 }
 
+/// A task note can additionally depend on its direct parent's record.
+#[derive(clap::Args, Debug)]
+pub struct NoteRevisions {
+    #[command(flatten)]
+    pub(crate) task: WriteRevisions,
+    /// Also require the same revision of the task's direct same-project parent.
+    #[arg(long, value_name = "SHA256", value_parser = parse_task_revision, requires = "expect_task_revision")]
+    pub(crate) expect_task_parent_revision: Option<String>,
+}
+
 /// The four read scopes: the current project (no flag), one named registered project,
 /// the members of a project group, or every reachable one. `--project` opens the registered root through the
 /// same path `add --project` uses, so a worktree of that prefix does not displace it.
@@ -1004,7 +1014,7 @@ pub enum Command {
         #[arg(long)]
         stdin: bool,
         #[command(flatten)]
-        revisions: WriteRevisions,
+        revisions: NoteRevisions,
         /// Stamp the note with this session's harness provenance, as lifecycle notes are.
         #[arg(long)]
         stamp: bool,

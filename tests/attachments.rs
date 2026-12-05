@@ -1902,6 +1902,82 @@ fn task_revision_guards_empty_and_changed_child_inputs() {
     assert_eq!(notes(&env, &dir, &parent), ["empty set verified"]);
 }
 
+#[test]
+fn task_revision_guards_the_current_same_project_parent() {
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let parent = id_of(env.json(&dir, &["add", "Plan"]));
+    let child = id_of(env.json(&dir, &["add", "Step", "--parent", &parent]));
+    let revision = |id: &str| {
+        env.json(&dir, &["show", id])["task_revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let target = revision(&child);
+    let before = std::fs::read(dir.join(format!("tasks/{child}.md"))).unwrap();
+    let prior = revision(&parent);
+    env.cmd(&dir)
+        .args([
+            "note",
+            &child,
+            "Missing child pin",
+            "--expect-task-parent-revision",
+            &prior,
+        ])
+        .assert()
+        .failure();
+    env.json(&dir, &["note", &parent, "Changed independently"]);
+
+    let guarded = |id: &str, task: &str, expected: &str| {
+        env.cmd(&dir)
+            .args([
+                "note",
+                id,
+                "Gate",
+                "--expect-task-revision",
+                task,
+                "--expect-task-parent-revision",
+                expected,
+            ])
+            .output()
+            .unwrap()
+    };
+    for (id, task) in [(&child, target.clone()), (&parent, revision(&parent))] {
+        let out = guarded(id, &task, &prior);
+        assert!(!out.status.success());
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "task_parent_revision_mismatch");
+    }
+    assert_eq!(
+        std::fs::read(dir.join(format!("tasks/{child}.md"))).unwrap(),
+        before
+    );
+    assert!(
+        guarded(&child, &target, &revision(&parent))
+            .status
+            .success()
+    );
+    assert_eq!(notes(&env, &dir, &child), ["Gate"]);
+
+    // Even matching bytes from the previous parent cannot authorize a dangling reference.
+    let expected = revision(&parent);
+    std::fs::remove_file(dir.join(format!("tasks/{parent}.md"))).unwrap();
+    let path = dir.join(format!("tasks/{child}.md"));
+    let local = std::fs::read_to_string(&path).unwrap();
+    let foreign = local.replace(&format!("parent: {parent}"), "parent: other-000001");
+    assert_ne!(local, foreign);
+    for raw in [&local, &foreign] {
+        std::fs::write(&path, raw).unwrap();
+        let digest = format!("{:x}", sha2::Sha256::digest(raw.as_bytes()));
+        let out = guarded(&child, &digest, &expected);
+        assert!(!out.status.success());
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "task_parent_revision_mismatch");
+        assert_eq!(&std::fs::read_to_string(&path).unwrap(), raw);
+    }
+}
+
 fn append_raw_note(dir: &Path, id: &str, text: &str) {
     let path = dir.join(format!("tasks/{id}.md"));
     let mut raw = std::fs::read_to_string(&path).unwrap();

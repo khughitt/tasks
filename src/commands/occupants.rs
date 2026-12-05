@@ -34,6 +34,29 @@ pub fn load_at_revision(
     Ok(task)
 }
 
+/// Check the parent in the same locked project that will publish the child's note.
+pub(super) fn check_parent_revision(ctx: &mut Ctx, child: &Task, expected: &str) -> Result<()> {
+    let mismatch = || Error::TaskParentRevisionMismatch(child.id.to_string());
+    let parent = child
+        .parent
+        .as_ref()
+        .map(|id| ctx.registry.canonical_id(id))
+        .filter(|id| id.prefix == ctx.project.prefix && *id != child.id)
+        .ok_or_else(mismatch)?;
+    let (task, raw) = ctx
+        .project
+        .read_task_with_raw(&parent)
+        .map_err(|e| match e {
+            Error::TaskNotFound(_) => mismatch(),
+            other => other,
+        })?;
+    if crate::multipart::content::sha256_hex(raw.as_bytes()) != expected {
+        return Err(mismatch());
+    }
+    refuse_stale_copy(ctx, &task, &raw, Writer::Command)?;
+    guard_write(&ctx.registry, &ctx.shorthand, &task)
+}
+
 /// The editor also needs the original bytes for its unlocked editing window.
 pub(super) fn load_with_raw(ctx: &mut Ctx, id: &TaskId) -> Result<(Task, String)> {
     load_with_raw_for(ctx, id, Writer::Command)

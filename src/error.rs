@@ -74,6 +74,10 @@ pub enum Error {
         "direct children of task {0} changed since they were read; refresh with tasks show --json"
     )]
     TaskChildrenRevisionMismatch(String),
+    #[error(
+        "task {0} has no matching direct parent in this project; refresh with tasks show --json"
+    )]
+    TaskParentRevisionMismatch(String),
     #[error("{0}")]
     ClaimFenceRefused(String),
     #[error("{0} has open dependencies: {1}")]
@@ -243,9 +247,9 @@ impl Error {
             Error::DecisionNotFound(detail) => Error::DecisionNotFound(detail + suffix),
             Error::ClaimFenceRefused(detail) => Error::ClaimFenceRefused(detail + suffix),
             Error::Validation(detail) => Error::Validation(detail + suffix),
-            error @ (Error::TaskRevisionMismatch(_) | Error::TaskChildrenRevisionMismatch(_)) => {
-                error
-            }
+            error @ (Error::TaskRevisionMismatch(_)
+            | Error::TaskChildrenRevisionMismatch(_)
+            | Error::TaskParentRevisionMismatch(_)) => error,
             Error::RetainedOwnership(detail) => Error::RetainedOwnership(detail + suffix),
             Error::RetainedInput(detail) => Error::RetainedInput(detail + suffix),
             Error::RetainedPublicationUnsupported(detail) => {
@@ -386,6 +390,7 @@ impl Error {
             Error::Validation(_) => "validation",
             Error::TaskRevisionMismatch(_) => "task_revision_mismatch",
             Error::TaskChildrenRevisionMismatch(_) => "task_children_revision_mismatch",
+            Error::TaskParentRevisionMismatch(_) => "task_parent_revision_mismatch",
             Error::RetainedOwnership(_) => "retained_ownership",
             Error::RetainedInput(_) => "retained_input",
             Error::RetainedPublicationUnsupported(_) => "retained_publication_unsupported",
