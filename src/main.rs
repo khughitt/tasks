@@ -78,6 +78,7 @@ mod style;
 #[cfg(test)]
 mod surface;
 mod table;
+mod tags;
 mod time;
 mod tombstone;
 mod whoami;

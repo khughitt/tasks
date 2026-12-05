@@ -12,9 +12,12 @@ fn meaning_of(scope: &Scope, tag: &str) -> Option<String> {
         Scope::Local(project) => vec![project.as_ref()],
         Scope::All { projects, .. } => projects.iter().collect(),
     };
-    projects
-        .into_iter()
-        .find_map(|project| project.tags.as_ref()?.get(tag).cloned())
+    projects.into_iter().find_map(|project| {
+        project
+            .tags
+            .get(tag)
+            .map(|definition| definition.meaning.clone())
+    })
 }
 
 /// Tag frequencies over open tasks, or over the given statuses: how many tasks carry

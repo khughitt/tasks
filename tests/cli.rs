@@ -1995,7 +1995,7 @@ fn check_holds_feedback_tags_defined_on_feedback_records_in_an_accepting_project
             "perf",
         ],
     );
-    //... and so is the feedback vocabulary on a record that is not feedback.
+    // Shared categories are known on any record. Origin exemptions still require feedback.
     env.json(
         &ai,
         &["add", "Plain", "--tag", "friction", "--tag", "from:ai"],
@@ -2007,8 +2007,8 @@ fn check_holds_feedback_tags_defined_on_feedback_records_in_an_accepting_project
         .iter()
         .map(|w| w["detail"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(details.len(), 3, "{details:?}");
-    for tag in ["\"perf\"", "\"friction\"", "\"from:ai\""] {
+    assert_eq!(details.len(), 2, "{details:?}");
+    for tag in ["\"perf\"", "\"from:ai\""] {
         assert!(
             details.iter().any(|d| d.contains(tag)),
             "{tag} in {details:?}"
@@ -2023,11 +2023,21 @@ fn tags_carry_the_dictionary_meaning_and_check_holds_open_work_to_it() {
     write_project_color(&sci, "sci", "#2f9fb1");
     let fam = env.init("fam");
     write_project_color(&fam, "fam", "#2f9fb1");
-    env.json(&sci, &["add", "A", "--tag", "testing", "--tag", "perf"]);
+    env.json(
+        &sci,
+        &[
+            "add", "A", "--tag", "testing", "--tag", "perf", "--tag", "question",
+        ],
+    );
     env.json(&fam, &["add", "C", "--tag", "testing"]);
 
-    // No dictionary: meanings are null and check says nothing about tags.
-    assert!(env.json(&sci, &["tags"])["tags"][0]["meaning"].is_null());
+    // With no local dictionary, the bundled meaning is still visible.
+    let advisory = env.json(&sci, &["tags"]);
+    assert!(advisory["tags"][0]["meaning"].is_null());
+    assert_eq!(
+        advisory["tags"][1]["meaning"],
+        "An open question to investigate or answer."
+    );
     assert!(env.check(&sci)["warnings"].as_array().unwrap().is_empty());
 
     write_dictionary(&sci, "sci", &[("testing", "Tests, gates, and CI.")]);
@@ -2080,6 +2090,112 @@ fn tags_carry_the_dictionary_meaning_and_check_holds_open_work_to_it() {
     .unwrap();
     let out = env.cmd(&sci).args(["tags"]).output().unwrap();
     assert_eq!(err_kind(&out), "config");
+}
+
+#[test]
+fn tag_dictionary_distinguishes_advisory_and_empty_local_table_offline() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    common::configure_color(&dir);
+    std::fs::remove_file(env.home.path().join(".config/tasks/projects.toml")).unwrap();
+    let id = id_of(env.json(
+        &dir,
+        &["add", "Plan", "--tag", "question", "--tag", "quarantine"],
+    ));
+    assert!(env.check(&dir)["warnings"].as_array().unwrap().is_empty());
+
+    let config = dir.join("tasks/.config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{original}\n[tags]\n")).unwrap();
+    let result = env.check(&dir);
+    let warnings = result["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{result}");
+    assert_eq!(warnings[0]["kind"], "undefined_tag");
+    assert_eq!(warnings[0]["id"], id);
+    assert!(
+        warnings[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("quarantine")
+    );
+
+    env.json(&dir, &["done", &id]);
+    assert!(env.check(&dir)["warnings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn tag_dictionary_rejects_invalid_project_entries_at_the_source() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let config = dir.join("tasks/.config.toml");
+    for (entries, fragments) in [
+        (
+            "example = { meaning = 'Local.', color = '#111' }",
+            ["example", "color"],
+        ),
+        ("example = { color = '#112233' }", ["example", "meaning"]),
+        (
+            "example = { meaning = 'Local.', extra = 1 }",
+            ["example", "extra"],
+        ),
+        ("example = { meaning = 1 }", ["example", "meaning"]),
+        (
+            "example = { meaning = 'Local.', color = true }",
+            ["example", "color"],
+        ),
+        ("example = 42", ["example", "string"]),
+        ("example = 'a'\nexample = 'b'", ["example", "duplicate"]),
+        (r#"example = "first\nsecond""#, ["example", "meaning"]),
+        (r#""first\nsecond" = "a""#, ["second", "single line"]),
+    ] {
+        std::fs::write(&config, format!("prefix = 'sci'\n[tags]\n{entries}\n")).unwrap();
+        let out = env.cmd(&dir).args(["tags"]).output().unwrap();
+        assert_eq!(err_kind(&out), "config", "{entries}");
+        let detail = err_detail(&out);
+        for fragment in [".config.toml", fragments[0], fragments[1]] {
+            assert!(detail.contains(fragment), "{entries}: {detail}");
+        }
+    }
+}
+
+#[test]
+fn tag_dictionary_keeps_spellings_literal_on_list_and_ready() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    write_dictionary(&dir, "sci", &[("ask", "Use question for new tasks.")]);
+    let add = |title: &str, tags: &[&str]| {
+        let mut args = vec!["add", title, "--process", "direct"];
+        for tag in tags {
+            args.extend(["--tag", tag]);
+        }
+        id_of(env.json(&dir, &args))
+    };
+    let old = add("Older spelling", &["ask"]);
+    let new = add("Current spelling", &["question"]);
+    let both = add("Both spellings", &["ask", "question"]);
+    for command in ["list", "ready"] {
+        for (filters, mut wanted) in [
+            (vec!["--tag", "ask"], vec![old.as_str(), both.as_str()]),
+            (vec!["--tag", "question"], vec![new.as_str(), both.as_str()]),
+            (
+                vec!["--tag", "ask", "--tag", "question"],
+                vec![both.as_str()],
+            ),
+        ] {
+            let mut args = vec![command];
+            args.extend(filters);
+            let result = env.json(&dir, &args);
+            let mut ids: Vec<_> = result["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect();
+            ids.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(ids, wanted, "{command}");
+        }
+    }
 }
 
 #[test]

@@ -224,9 +224,10 @@ as valid state while hand-edited semantic drift remains diagnosable:
   move counterparts, document existence/step drift on open work, and
   `parent`/`depends` cycles are accepted by `parse_physical` so `$EDITOR` saves
   can repair them and `tasks check` can report typed findings; CLI writers
-  refuse to create these violations, whereas optional `[tags]` dictionary checks
-  are advisory (`check` warns `undefined_tag` on open work without refusing
-  writes).
+  refuse to create these violations. A project with a `[tags]` table checks
+  open work against shared and local tag definitions, with an advisory
+  `undefined_tag` warning for unknown tags. See [tag definitions](configuration.md#tag-definitions)
+  for overrides, generated exceptions and the standalone default.
 
 ## Lifecycle
 

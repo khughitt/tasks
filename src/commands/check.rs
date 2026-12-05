@@ -680,18 +680,17 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         }
         // Only a project that keeps a dictionary is held to it, and only its open work:
         // a closed task's tags are history, not vocabulary.
-        if let Some(dictionary) = &ctx.project.tags
-            && task.status.is_open()
-        {
+        if ctx.project.tags.checked && task.status.is_open() {
             for tag in task.tags.iter().filter(|tag| {
-                !dictionary.contains_key(*tag) && !crate::commands::feedback::writes_tag(task, tag)
+                ctx.project.tags.get(tag).is_none()
+                    && !crate::commands::feedback::writes_tag(task, tag)
             }) {
                 warnings.push(finding(
                     Some(task),
                     file.clone(),
                     "undefined_tag",
                     format!(
-                        "tag {tag:?} has no entry in {}'s [tags]",
+                        "tag {tag:?} has no shared definition or entry in {}'s [tags]",
                         crate::repo::CONFIG_REL
                     ),
                 ));

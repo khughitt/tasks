@@ -2,7 +2,7 @@ use crate::error::{Error, Result};
 use crate::format::{parse_physical, serialize_physical, validate_doc_path};
 use crate::model::{Status, Task, TaskId, is_valid_prefix};
 use crate::registry::Registry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -165,10 +165,8 @@ pub struct Project {
     pub spec_dirs: Vec<String>,
     /// Roots a `plan` link may live under; also the search path for bare plan names.
     pub plan_dirs: Vec<String>,
-    /// The tag dictionary: tag -> one-line meaning, from the config's `[tags]` table.
-    /// `None` when the project keeps no dictionary; then `check` says nothing about
-    /// tags. See docs/task-model.md
-    pub tags: Option<BTreeMap<String, String>>,
+    /// Effective tag definitions and the project's check mode.
+    pub(crate) tags: crate::tags::Dictionary,
     /// The `[feedback]` table's scope: declares the shared tooling the project owns for
     /// feedback routing. See ops docs/specs/2026-09-26-ecosystem-feedback-design.md.
     pub feedback: Option<String>,
@@ -245,7 +243,7 @@ struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan_dirs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tags: Option<BTreeMap<String, String>>,
+    tags: Option<crate::tags::Entries>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feedback: Option<FeedbackConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,22 +534,6 @@ fn multipart_config(raw: Option<&AttachmentsConfig>) -> Result<crate::multipart:
         max_parts,
         validators: raw.and_then(|table| table.multipart_validators.clone()),
     })
-}
-
-/// A dictionary entry is a valid tag with a one-line, non-empty meaning; anything else
-/// is a config error naming the entry.
-fn tag_dictionary(
-    raw: Option<BTreeMap<String, String>>,
-) -> Result<Option<BTreeMap<String, String>>> {
-    let Some(entries) = raw else {
-        return Ok(None);
-    };
-    for (tag, meaning) in &entries {
-        crate::format::validate_line("tag", tag)
-            .and_then(|()| crate::format::validate_line("meaning", meaning))
-            .map_err(|error| Error::Config(format!("{CONFIG_REL}: [tags] {tag:?}: {error}")))?;
-    }
-    Ok(Some(entries))
 }
 
 /// Each `[needs]` name follows the tag grammar and each meaning is one non-empty line;
@@ -969,8 +951,9 @@ impl Project {
 
     /// Parse a configuration snapshot already read from a canonical records directory.
     pub(crate) fn from_config(records: PathBuf, text: &str) -> Result<Project> {
+        let config_path = records.join(CONFIG_REL);
         let config: Config = toml::from_str(text)
-            .map_err(|error| Error::Config(format!("{CONFIG_REL}: {error}")))?;
+            .map_err(|error| Error::Config(format!("{}: {error}", config_path.display())))?;
         if !is_valid_prefix(&config.prefix) {
             return Err(Error::Config(format!(
                 "{CONFIG_REL}: bad prefix {:?}",
@@ -1004,6 +987,7 @@ impl Project {
                 ));
             }
         }
+        let tags = crate::tags::Dictionary::load(config.tags, &config_path.display().to_string())?;
         Ok(Project {
             retention_reads: None,
             root,
@@ -1033,7 +1017,7 @@ impl Project {
                 .transpose()?,
             spec_dirs,
             plan_dirs,
-            tags: tag_dictionary(config.tags)?,
+            tags,
             feedback: feedback_scope(config.feedback)?,
             needs: need_vocabulary(config.needs)?,
             multipart: multipart_config(config.attachments.as_ref())?,
@@ -2453,7 +2437,7 @@ mod tests {
     #[test]
     fn tag_dictionary_is_optional_and_its_entries_are_validated() {
         let (dir, p) = temp_project();
-        assert_eq!(p.tags, None, "init writes no dictionary");
+        assert!(!p.tags.checked, "init enables no dictionary checks");
         let config = dir.path().join("tasks/.config.toml");
         std::fs::write(
             &config,
@@ -2461,9 +2445,11 @@ mod tests {
         )
         .unwrap();
         let p = Project::open(dir.path()).unwrap();
-        let dictionary = p.tags.unwrap();
-        assert_eq!(dictionary.len(), 2);
-        assert_eq!(dictionary["testing"], "Tests, gates, and CI.");
+        assert!(p.tags.checked);
+        assert_eq!(
+            p.tags.get("testing").unwrap().meaning,
+            "Tests, gates, and CI."
+        );
 
         std::fs::write(&config, "prefix = \"tst\"\n\n[tags]\ntesting = \"\"\n").unwrap();
         let error = Project::open(dir.path()).unwrap_err().to_string();

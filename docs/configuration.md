@@ -27,7 +27,7 @@ The supported top-level keys/tables are listed below.
 | `[identity]` | Optional snapshot of public identity, written only by tasks; fields described below. |
 | `spec_dirs` | Optional list; defaults to `docs/specs`, `docs/designs`, `docs/superpowers/specs`, `docs/superpowers/designs`. |
 | `plan_dirs` | Optional list; defaults to `docs/plans`, `docs/superpowers/plans`. |
-| `[tags]` | Optional label-to-single-line-meaning dictionary; unknown labels warn, vocabulary is advisory. |
+| `[tags]` | Optional tag overrides and local definitions. Declaring the table also enables advisory checks for unknown tags on open tasks. |
 | `[needs.<name>]` | Required nonblank single-line `meaning`, optional `exclusive = false`; unknown keys fail. Names use lowercase letters/digits/hyphens and no leading hyphen. |
 | `[feedback]` | Optional nonblank single-line `scope` declaring the shared tooling the project owns for feedback routing; every registered, reachable, unretired project accepts `tasks feedback` by default. |
 | `[attachments]` | Limits and multipart validator declarations described below. |
@@ -124,6 +124,29 @@ Record-growth warnings report active record size, archived notes, attachments an
 logical history, and suggest shortening the body only when `body_bytes` is at
 least half of `record_bytes`; they do not authorize truncation or raise
 attachment caps. `archive-notes` is a separate preview/apply protocol.
+
+### Tag definitions
+
+Every installation carries shared tag definitions, including offline projects
+with no registry. A local entry supplies its project's meaning and can set an RGB
+foreground:
+
+~~~toml
+[tags]
+docs = { meaning = "Documentation for the public CLI.", color = "#79B8FF" }
+hardware = "Work on the physical instrument."
+~~~
+
+A meaning is a nonempty single line. The table form accepts only the required
+string `meaning` and optional `color` in `#RRGGBB` form. A local entry with no
+color inherits the shared color when its meaning matches the shared text
+verbatim. Delete the local entry to restore the shared meaning and color.
+
+An empty `[tags]` table still enables checking. Omit the table for a standalone
+project that wants shared meanings and free-form tags without warnings. With
+checking enabled, all shared and local definitions count, and unknown tags on
+open tasks produce advisory `undefined_tag` warnings. Generated feedback
+origin tags keep their existing exemption.
 
 ## Registry and locations
 
