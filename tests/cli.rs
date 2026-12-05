@@ -16694,6 +16694,11 @@ fn deferred_object_rides_show_list_next_and_parked_rows() {
     let v = env.json(&sci, &["show", &id]);
     assert_eq!(v["deferred"]["until"], "2099-01-02");
     assert_eq!(v["deferred"]["due"], false);
+    let shown = env.pretty(&sci, &["show", &id]);
+    assert_eq!(
+        overview_value(&shown, "deferred").as_deref(),
+        Some("until 2099-01-02")
+    );
     assert!(env.json(&sci, &["show", &plain])["deferred"].is_null());
     let list = env.json(&sci, &["list"]);
     let row = list["tasks"]
