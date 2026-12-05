@@ -1595,6 +1595,20 @@ pub struct TagsOut {
     pub warnings: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub struct TagDefinitionRow {
+    pub(crate) tag: String,
+    #[serde(flatten)]
+    pub(crate) definition: crate::tags::Definition,
+}
+
+#[derive(Serialize)]
+pub struct TagDefinitionsOut {
+    pub(crate) checked: bool,
+    pub(crate) definitions: Vec<TagDefinitionRow>,
+    pub(crate) warnings: Vec<String>,
+}
+
 /// One task's link to a document: through its `spec`, its `plan`, or a `--ref` entry,
 /// which names its handle.
 #[derive(Serialize)]
@@ -1916,6 +1930,7 @@ pub enum Output {
     DependencyTree(DependencyTreeOut),
     Frontier(FrontierOut),
     Tags(TagsOut),
+    TagDefinitions(TagDefinitionsOut),
     Docs(DocsOut),
     Feedback(FeedbackOut),
     Attach(AttachOut),

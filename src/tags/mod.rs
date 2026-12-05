@@ -64,6 +64,12 @@ impl Dictionary {
         })
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Definition)> {
+        self.definitions
+            .iter()
+            .map(|(tag, definition)| (tag.as_str(), definition))
+    }
+
     pub(crate) fn get(&self, tag: &str) -> Option<&Definition> {
         self.definitions.get(tag)
     }

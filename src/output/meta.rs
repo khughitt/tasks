@@ -95,6 +95,7 @@ impl Output {
             Output::DependencyTree(o) => OutputMeta::themed(&o.warnings),
             Output::Frontier(o) => OutputMeta::themed(&o.warnings),
             Output::Tags(o) => OutputMeta::plain(&o.warnings),
+            Output::TagDefinitions(o) => OutputMeta::plain(&o.warnings),
             Output::Docs(o) => OutputMeta::plain(&o.warnings),
             Output::Feedback(o) => OutputMeta::plain(&o.warnings),
             Output::ArchivePreview(_) => OutputMeta::plain(&[]),
@@ -141,7 +142,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Prime { .. }
         | Command::Lanes { .. }
         | Command::Tree { .. }
-        | Command::Tags { .. }
+        | Command::Tags(_)
         | Command::Quiet { .. }
         | Command::Goals { .. }
         | Command::Claims { .. } => true,

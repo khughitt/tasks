@@ -135,6 +135,23 @@ pub struct ScopeArgs {
 }
 
 #[derive(Args, Debug)]
+pub(crate) struct TagsArgs {
+    /// Count over tasks of this status instead (repeatable).
+    #[arg(
+        long = "status",
+        add = ArgValueCandidates::new(crate::complete::statuses),
+        add = ValueSet,
+        value_parser = ValueSet
+    )]
+    pub(crate) statuses: Vec<String>,
+    /// List every effective definition in this project, including unused tags.
+    #[arg(long, conflicts_with_all = ["statuses", "all_projects", "group"])]
+    pub(crate) definitions: bool,
+    #[command(flatten)]
+    pub(crate) scope: ScopeArgs,
+}
+
+#[derive(Args, Debug)]
 pub(crate) struct RecentArgs {
     /// Look back this many days or weeks; 0d includes all recorded history.
     #[arg(long, value_name = "AGE", default_value = "14d", value_parser = crate::defer::parse_age)]
@@ -1327,19 +1344,8 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[command(flatten)]
         scope: ScopeArgs,
     },
-    /// Tag frequencies (open tasks unless --status), per project.
-    Tags {
-        /// Count over tasks of this status instead (repeatable).
-        #[arg(
-            long = "status",
-            add = ArgValueCandidates::new(crate::complete::statuses),
-            add = ValueSet,
-            value_parser = ValueSet
-        )]
-        statuses: Vec<String>,
-        #[command(flatten)]
-        scope: ScopeArgs,
-    },
+    /// Tag usage by project or effective definitions for one project.
+    Tags(TagsArgs),
     /// Work parked waiting for an idle host, as resume briefs.
     Quiet {
         /// At most this many briefs.

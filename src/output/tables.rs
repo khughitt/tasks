@@ -1356,6 +1356,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             }
             rendered
         }
+        Output::TagDefinitions(o) => {
+            let mode = if o.checked { "checked" } else { "advisory" };
+            let mut rendered = format!("Tag definitions ({mode})\n");
+            for row in &o.definitions {
+                rendered.push_str(&format!("{}  {}\n", row.tag, row.definition.meaning));
+            }
+            rendered
+        }
         Output::Tags(o) => {
             let mut rendered = String::new();
             for row in &o.tags {

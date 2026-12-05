@@ -1,7 +1,7 @@
 use super::ReadCtx;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::Status;
-use crate::output::{Output, TagRow, TagsOut};
+use crate::output::{Output, TagDefinitionRow, TagDefinitionsOut, TagRow, TagsOut};
 use crate::scope::Scope;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,6 +54,27 @@ pub fn run(mut ctx: ReadCtx, statuses: Vec<String>) -> Result<Output> {
     tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
     Ok(Output::Tags(TagsOut {
         tags,
+        warnings: ctx.warnings,
+    }))
+}
+
+/// Report the dictionary independently of which tags are used on task records.
+pub fn definitions(ctx: ReadCtx) -> Result<Output> {
+    let Scope::Local(project) = ctx.scope else {
+        return Err(Error::Validation(
+            "tag definitions require one project".into(),
+        ));
+    };
+    Ok(Output::TagDefinitions(TagDefinitionsOut {
+        checked: project.tags.checked,
+        definitions: project
+            .tags
+            .iter()
+            .map(|(tag, definition)| TagDefinitionRow {
+                tag: tag.to_owned(),
+                definition: definition.clone(),
+            })
+            .collect(),
         warnings: ctx.warnings,
     }))
 }
