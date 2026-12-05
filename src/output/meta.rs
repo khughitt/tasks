@@ -68,6 +68,7 @@ impl Output {
             Output::RawStream(o) => OutputMeta::plain(&o.warnings),
             Output::Export(o) => OutputMeta::plain(&o.warnings),
             Output::Next(o) => OutputMeta::priority(&o.warnings),
+            Output::Recent(o) => OutputMeta::themed(&o.warnings),
             Output::List(o) => OutputMeta::priority(&o.warnings),
             Output::Pending(o) => OutputMeta::plain(&o.warnings),
             Output::Decision(o) => OutputMeta::plain(&o.warnings),
@@ -131,6 +132,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Search { .. }
         | Command::Ready { .. }
         | Command::Next { .. }
+        | Command::Recent(_)
         | Command::Sample { .. }
         | Command::Blockers(_)
         | Command::Graph { .. }

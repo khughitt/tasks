@@ -99,6 +99,17 @@ eligible choice the result is `next: null`. Priority, size and creation/id tie
 breakers keep ordinary ready selection deterministic.
 `prime` combines actionable work, claims, parks, review state, lanes and roadmap.
 
+Use `tasks recent` to see what happened before choosing work. It returns up to
+ten tasks with recorded activity in the past 14 days, newest event first. For
+example, `tasks --pretty recent --since 2w -n 5` shows up to five rows. Use
+`--since 0d` to include all recorded dates through now. The current
+project is the default; `--project`, `--group` and `--all-projects` select the
+same scopes as other reads. Each JSON row includes its task ID, status, title,
+tags, first body sentence, parent, latest activity time and counts by event
+kind. The log uses lifecycle timestamps and retained notes. Generated
+bookkeeping and a changed `updated` timestamp alone contribute no activity.
+Historical reopens without a recorded event have no date to display.
+
 Repeated values of one filter widen selection; different filters narrow it.
 Repeated `--tag` and `--need` require all named values. An explicit status filter
 replaces a read command's default pool. `none` selects an absent size, complexity,

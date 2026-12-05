@@ -10,6 +10,61 @@ use super::contract::{
 };
 use super::project::count_columns;
 
+fn recent_lines(out: &super::RecentOut, painter: &Painter, width: Option<usize>) -> String {
+    use crate::ellipsis::{Measure, clip, display_cells};
+
+    if out.tasks.is_empty() {
+        return "no recent activity".into();
+    }
+    let mut lines = Vec::with_capacity(out.tasks.len());
+    for task in &out.tasks {
+        let color = out.colors.get(&task.id.prefix).copied();
+        let events = task
+            .events
+            .iter()
+            .map(|(kind, count)| match (*kind, count) {
+                ("notes", 1) => "1 note".to_owned(),
+                ("notes", n) => format!("{n} notes"),
+                (kind, 1) => kind.to_string(),
+                (kind, n) => format!("{kind} ×{n}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let prefix = [
+            present::date(&task.last_activity, color),
+            present::id(&task.id.to_string(), color),
+            present::status(task.status),
+        ];
+        let mut remaining = width.unwrap_or(usize::MAX);
+        let prefix_width = prefix
+            .iter()
+            .map(|field| display_cells(&field.text))
+            .sum::<usize>();
+        // Leave at least half the space after the fixed fields and four gaps for the title.
+        let events_room = remaining.saturating_sub(prefix_width + 8) / 2;
+        let activity = out.activity.as_ref().and_then(|index| index.get(&task.id));
+        let detail = [
+            present::Span::plain(clip(&events, events_room, Measure::DisplayCells)),
+            present::title(&task.title, color, activity),
+        ];
+        let mut line = String::new();
+        for mut field in prefix.into_iter().chain(detail) {
+            if !line.is_empty() {
+                if remaining <= 2 {
+                    break;
+                }
+                line.push_str("  ");
+                remaining -= 2;
+            }
+            field.text = clip(&field.text, remaining, Measure::DisplayCells);
+            remaining -= display_cells(&field.text);
+            line.push_str(&field.paint(painter));
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 fn frontier_pretty(
     report: &FrontierOut,
     painter: &Painter,
@@ -788,6 +843,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 None => "nothing ready".into(),
             }
         ),
+        Output::Recent(o) => recent_lines(o, painter, layout.width),
         Output::List(o) => {
             let mut rendered = format!(
                 "{}{}",

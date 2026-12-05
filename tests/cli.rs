@@ -6029,6 +6029,10 @@ fn done_stamps_completed_and_reopening_clears_it() {
     env.json(&sci, &["edit", &id, "--status", "todo"]);
     let v = env.json(&sci, &["show", &id]);
     assert!(v["task"]["completed"].is_null());
+    assert_eq!(
+        v["task"]["notes"].as_array().unwrap().last().unwrap()["text"],
+        "reopened"
+    );
     assert_eq!(v["task"]["started"], started);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     env.json(&sci, &["start", &id]);

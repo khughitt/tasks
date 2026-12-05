@@ -616,6 +616,7 @@ pub fn transition(ctx: &mut Ctx, task: &mut Task, to: Status, force: bool) -> Re
         }
     }
     let first_start = task.started.is_none();
+    let reopened = matches!(task.status, Status::Done | Status::Dropped) && to.is_open();
     // One instant for everything this transition stamps, so a recurring completion's
     // `completed` and `last_done` agree to the second (docs/task-model.md).
     let now = crate::time::now();
@@ -625,6 +626,10 @@ pub fn transition(ctx: &mut Ctx, task: &mut Task, to: Status, force: bool) -> Re
         None
     };
     apply_status_effects(&ctx.registry, task, to, &now, model)?;
+    if reopened {
+        let owner = owner_name(&ctx.project)?;
+        append_stamped_note(ctx, task, &owner, "reopened")?;
+    }
     if completing && let Some(every) = task.every {
         let next = next_due(&now, every)?;
         let owner = owner_name(&ctx.project)?;

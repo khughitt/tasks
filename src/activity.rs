@@ -212,13 +212,14 @@ impl DayBucket {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoteKind {
-    Zero,
-    Transition,
+pub(crate) enum NoteKind {
+    Bookkeeping,
+    Lifecycle(&'static str),
+    Transition(&'static str),
     Authored,
 }
 
-fn classify_note(text: &str) -> NoteKind {
+pub(crate) fn classify_note(text: &str) -> NoteKind {
     if text.starts_with("origin backfill")
         || text.starts_with("retained: ")
         || text.starts_with("retention operation: ")
@@ -227,28 +228,38 @@ fn classify_note(text: &str) -> NoteKind {
         || text.starts_with("moved from ")
         || text.starts_with("moved to ")
         || text.starts_with("curate:")
-        || text == "created"
-        || text == "started"
-        || text == "done"
-        || text == "dropped"
-        || text
-            .strip_prefix("completed; next due ")
-            .is_some_and(|day| crate::time::calendar_day(day).is_ok())
         || crate::attachments::parse_ledger_note(text).is_some()
         || crate::multipart::declaration::parse_declaration_note(text).is_some()
     {
-        return NoteKind::Zero;
+        return NoteKind::Bookkeeping;
     }
-    if text == "resumed"
-        || text == "unshelved"
-        || text.starts_with("parked (waiting on ")
-        || text.starts_with("shelved: ")
-        || text.starts_with("released (")
-        || text.starts_with("takeover: ")
-        || text.starts_with("halt override: ")
-        || text.starts_with("need override: ")
+    match text {
+        "created" => return NoteKind::Lifecycle("created"),
+        "started" => return NoteKind::Lifecycle("started"),
+        "done" => return NoteKind::Lifecycle("done"),
+        "dropped" => return NoteKind::Lifecycle("dropped"),
+        "resumed" => return NoteKind::Transition("resumed"),
+        "unshelved" => return NoteKind::Transition("unshelved"),
+        "reopened" => return NoteKind::Transition("reopened"),
+        _ => {}
+    }
+    if text
+        .strip_prefix("completed; next due ")
+        .is_some_and(|day| crate::time::calendar_day(day).is_ok())
     {
-        return NoteKind::Transition;
+        return NoteKind::Lifecycle("done");
+    }
+    for (prefix, kind) in [
+        ("parked (waiting on ", "parked"),
+        ("shelved: ", "shelved"),
+        ("released (", "released"),
+        ("takeover: ", "takeover"),
+        ("halt override: ", "halt_override"),
+        ("need override: ", "need_override"),
+    ] {
+        if text.starts_with(prefix) {
+            return NoteKind::Transition(kind);
+        }
     }
     NoteKind::Authored
 }
@@ -290,8 +301,8 @@ pub fn direct_score(task: &Task, now: OffsetDateTime) -> f64 {
         let text = &note.text;
         let timestamp = &note.at;
         match classify_note(text) {
-            NoteKind::Zero => {}
-            NoteKind::Transition => record_event(timestamp, 0.15, true),
+            NoteKind::Bookkeeping | NoteKind::Lifecycle(_) => {}
+            NoteKind::Transition(_) => record_event(timestamp, 0.15, true),
             NoteKind::Authored => record_event(timestamp, 0.35, false),
         }
     }

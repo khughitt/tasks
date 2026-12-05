@@ -34,6 +34,7 @@ pub mod park;
 pub mod parked;
 pub mod projects;
 pub mod quiet;
+mod recent;
 mod recovery;
 pub mod register;
 pub mod release;
@@ -300,6 +301,12 @@ fn dispatch(
             without.without,
             under,
             fetch(no_fetch),
+        ),
+        Command::Recent(args) => recent::run(
+            open_read_ctx(dir, &args.scope, host.clone())?,
+            args.since,
+            args.limit,
+            format,
         ),
         Command::Sample {
             limit,

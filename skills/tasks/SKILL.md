@@ -92,7 +92,10 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    `└─ `, `│  `), and bold goal IDs. Pretty task tables mark goals `◆` (lanes `≡`,
    recurring records `p`) in their type column. `tree` puts these marks in an unlabeled
    column at the far left. JSON shapes and `prime --summary` are unchanged.
-2. Pick from `tasks ready` (sorted by priority, then size). Never pick an `idea`; scope it first.
+2. When asked what to tackle next, or when recent project context matters, read
+   `tasks recent` alongside `tasks ready` or `tasks next`. The log shows what
+   happened in the last 14 days; the pickers determine what can be taken now.
+   Pick from `tasks ready` (sorted by priority, then size). Never pick an `idea`; scope it first.
    Use the `scope` skill for a deliberate idea review.
    Read picker warnings for omitted work; see `tasks ready --help` and the
    [selection contract](../../docs/user-guide.md#select-work-without-losing-context) for hiding and filter rules.

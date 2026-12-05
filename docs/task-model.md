@@ -261,6 +261,8 @@ future UTC date.
 Open states transition to other open states or close subject to command guards.
 Closed nonrecurring tasks reopen only to `todo`. `start` can take a `done`
 recurrence directly to `doing` for a new occurrence, including an early run.
+Reopening a done or dropped task appends a dated `reopened` note, preserving
+that transition after the closure timestamp is cleared.
 `done` checks direct dependencies, required local/attachment `output` refs
 (`ref_output_missing`, not waivable by `--force`), and, for goals,
 [effective membership](#goal-completion). Status transitions clear `defer`;

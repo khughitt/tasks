@@ -52,6 +52,7 @@ mod prime_summary;
 mod proposal;
 mod provenance;
 mod query;
+mod recent;
 mod recipe;
 mod record_commit;
 mod recovery;

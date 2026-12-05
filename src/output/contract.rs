@@ -1386,6 +1386,16 @@ pub enum DateColumn {
 }
 
 #[derive(Serialize)]
+pub(crate) struct RecentOut {
+    pub(crate) tasks: Vec<crate::recent::RecentRow>,
+    pub(crate) warnings: Vec<String>,
+    #[serde(skip)]
+    pub(crate) colors: ProjectColors,
+    #[serde(skip)]
+    pub(crate) activity: Option<crate::activity::ActivityIndex>,
+}
+
+#[derive(Serialize)]
 pub struct ListOut {
     pub tasks: Vec<TaskSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1888,6 +1898,7 @@ pub enum Output {
     RawStream(RawStreamOut),
     Export(ExportOut),
     Next(Box<NextOut>),
+    Recent(RecentOut),
     List(ListOut),
     Pending(PendingOut),
     Decision(Box<DecisionOut>),

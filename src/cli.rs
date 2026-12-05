@@ -134,6 +134,18 @@ pub struct ScopeArgs {
     pub group: Option<String>,
 }
 
+#[derive(Args, Debug)]
+pub(crate) struct RecentArgs {
+    /// Look back this many days or weeks; 0d includes all recorded history.
+    #[arg(long, value_name = "AGE", default_value = "14d", value_parser = crate::defer::parse_age)]
+    pub(crate) since: i64,
+    /// At most this many tasks.
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 10)]
+    pub(crate) limit: usize,
+    #[command(flatten)]
+    pub(crate) scope: ScopeArgs,
+}
+
 /// `park`: set a task down with its next step, waiting party, reason, and optional linked decision.
 #[derive(Args, Debug)]
 pub struct ParkArgs {
@@ -976,6 +988,8 @@ pub enum Command {
         #[command(flatten)]
         scope: ScopeArgs,
     },
+    /// Show recent task activity, newest first.
+    Recent(RecentArgs),
     /// Random open tasks for a curation pass: idea, todo, or blocked; not live-claimed;
     /// not updated within the --older-than age. Rows are list rows.
     Sample {
