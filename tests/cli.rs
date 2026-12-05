@@ -2067,7 +2067,7 @@ fn tags_carry_the_dictionary_meaning_and_check_holds_open_work_to_it() {
     env.json(&sci, &["done", &id, "landed"]);
     assert!(env.check(&sci)["warnings"].as_array().unwrap().is_empty());
 
-    // Across projects the first registered dictionary that defines the tag wins.
+    // Once the science task closes, only the remaining contributor supplies a meaning.
     write_dictionary(&fam, "fam", &[("testing", "fam's reading.")]);
     let nowhere = tempfile::tempdir().unwrap();
     let wide = env.json(nowhere.path(), &["tags", "--all-projects"]);
@@ -2079,7 +2079,7 @@ fn tags_carry_the_dictionary_meaning_and_check_holds_open_work_to_it() {
         .unwrap();
     assert_eq!(
         testing["meaning"], "fam's reading.",
-        "fam registers before sci"
+        "the closed task is outside the open usage scope"
     );
 
     // A malformed entry is a config error, not a silent skip.
@@ -2251,6 +2251,133 @@ fn tags_counts_per_project_and_filters_by_status() {
     assert!(
         text.contains("testing") && text.contains("fam 1, sci 2"),
         "{text}"
+    );
+}
+
+#[test]
+fn tag_usage_conflicts_consider_only_selected_contributors() {
+    let mut env = TestEnv::new();
+    let (sci, fam, ops) = grouped_projects(&mut env);
+    std::fs::write(
+        sci.join("tasks/.config.toml"),
+        r##"
+prefix = "sci"
+[tags]
+agree = "Shared interpretation."
+split = "Science meaning."
+mixed = "Defined in science."
+styled = { meaning = "Style differs.", color = "#abcdef" }
+one = "Only live use."
+"##,
+    )
+    .unwrap();
+    std::fs::write(
+        fam.join("tasks/.config.toml"),
+        r##"
+prefix = "fam"
+[tags]
+agree = "Shared interpretation."
+split = "Familiar meaning."
+styled = { meaning = "Style differs.", color = "#123456" }
+one = "Closed use."
+"##,
+    )
+    .unwrap();
+    write_dictionary(
+        &ops,
+        "ops",
+        &[("one", "Unused definition."), ("agree", "Unused too.")],
+    );
+
+    env.json(
+        &sci,
+        &[
+            "add", "First", "--tag", "agree", "--tag", "split", "--tag", "split", "--tag", "mixed",
+            "--tag", "missing", "--tag", "styled", "--tag", "one",
+        ],
+    );
+    env.json(
+        &fam,
+        &[
+            "add", "Second", "--tag", "agree", "--tag", "split", "--tag", "mixed", "--tag",
+            "missing", "--tag", "styled",
+        ],
+    );
+    let closed = id_of(env.json(&fam, &["add", "Historical", "--tag", "one"]));
+    env.json(&fam, &["done", &closed]);
+    let work = tempfile::tempdir().unwrap();
+    let args = ["tags", "--all-projects"];
+    let scan = || env.cmd(work.path()).args(args).output().unwrap();
+    let before = scan();
+    assert!(before.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
+    let row = |tag| {
+        value["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["tag"] == tag)
+            .unwrap()
+    };
+    assert_eq!(row("agree")["meaning"], "Shared interpretation.");
+    assert_eq!(row("styled")["meaning"], "Style differs.");
+    assert_eq!(row("missing")["meaning"], serde_json::Value::Null);
+    assert_eq!(row("mixed")["meaning"], serde_json::Value::Null);
+    assert_eq!(row("one")["meaning"], "Only live use.");
+    assert_eq!(
+        row("split"),
+        &serde_json::json!({
+            "tag": "split", "meaning": null, "count": 2, "projects": {"fam": 1, "sci": 1}
+        })
+    );
+
+    let warnings = value["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    let mixed = warnings[0].as_str().unwrap();
+    for expected in ["mixed", "unknown", "fam", "Defined in science.", "sci"] {
+        assert!(mixed.contains(expected), "{mixed}");
+    }
+    let split = warnings[1].as_str().unwrap();
+    for expected in [
+        "split",
+        "Familiar meaning.",
+        "fam",
+        "Science meaning.",
+        "sci",
+    ] {
+        assert!(split.contains(expected), "{split}");
+    }
+
+    let registry = env.home.path().join(".config/tasks/projects.toml");
+    let registry_text = std::fs::read_to_string(&registry).unwrap();
+    let mut sections: Vec<_> = registry_text.split("\n\n").map(str::to_owned).collect();
+    let projects = sections
+        .iter_mut()
+        .find(|section| section.starts_with("[projects]\n"))
+        .unwrap();
+    let entries = projects
+        .strip_prefix("[projects]\n")
+        .unwrap()
+        .lines()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    *projects = format!("[projects]\n{entries}");
+    std::fs::write(&registry, sections.join("\n\n")).unwrap();
+    let after = scan();
+    assert!(after.status.success());
+    assert_eq!(before.stdout, after.stdout);
+    assert_eq!(before.stderr, after.stderr);
+
+    let group = env.json(work.path(), &["tags", "--group", "vf"]);
+    assert_eq!(group, value);
+    let historical = env.json(work.path(), &["tags", "--group", "vf", "--status", "done"]);
+    assert_eq!(historical["warnings"], serde_json::json!([]));
+    assert_eq!(
+        historical["tags"],
+        serde_json::json!([
+            {"tag": "one", "meaning": "Closed use.", "count": 1, "projects": {"fam": 1}}
+        ])
     );
 }
 

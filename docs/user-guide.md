@@ -130,6 +130,12 @@ session cannot meet. `--without` adds to it and must name a need declared in
 scope; unknown environment names have no effect. Reports include hidden counts.
 These are selection constraints, not permission to perform a host operation.
 
+In a multi-project `tasks tags` usage row, a meaning appears when all projects
+contributing matching tasks agree on it. If those projects disagree, including
+when only some define the tag, the meaning is null and the row has a warning
+listing the contributor groups. When all contributors lack a definition, the
+meaning is null and there is no conflict warning.
+
 Use `list`, `search`, `show`, `tree`, `dep`, `tags` and `sample` to inspect and
 organize records. `graph --format mermaid` or `dot` renders dependency edges in
 work order. Read commands do not acquire claims or perform lifecycle transitions.

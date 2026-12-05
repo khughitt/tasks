@@ -1581,9 +1581,10 @@ pub struct FrontierOut {
 #[derive(Serialize)]
 pub struct TagRow {
     pub tag: String,
-    /// From the dictionary of the project in scope, or of the first registered project
-    /// that defines the tag under `--all-projects`; `null` when no dictionary has it.
+    /// An agreed meaning among contributors, or null when absent or disputed.
     pub meaning: Option<String>,
+    #[serde(skip)]
+    pub(crate) color: Option<crate::palette::Rgb>,
     pub count: usize,
     /// Count per project; one key in local scope.
     pub projects: std::collections::BTreeMap<String, usize>,

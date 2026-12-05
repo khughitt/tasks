@@ -1370,10 +1370,11 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     .as_deref()
                     .map(|meaning| format!("  {meaning}"))
                     .unwrap_or_default();
-                rendered.push_str(&format!(
-                    "{:>4}  {}{meaning}{breakdown}\n",
-                    row.count, row.tag
-                ));
+                let label = row.color.map_or_else(
+                    || row.tag.clone(),
+                    |color| painter.paint(Style::Identity(color), &row.tag),
+                );
+                rendered.push_str(&format!("{:>4}  {label}{meaning}{breakdown}\n", row.count));
             }
             rendered
         }
