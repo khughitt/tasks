@@ -199,7 +199,7 @@ fn progress_metadata_json_shapes() {
         prime_keys,
         BTreeSet::from([
             "closeout", "counts", "deferred", "doing", "lanes", "parked", "periodic", "prefix",
-            "projects", "ready", "roadmap", "warnings",
+            "projects", "ready", "recent", "roadmap", "warnings",
         ])
     );
     for section in ["ready", "doing", "closeout"] {
