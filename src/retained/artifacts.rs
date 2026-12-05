@@ -809,6 +809,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut cmd = std::process::Command::new(exe);
         cmd.env_clear()
+            .env("RUST_MIN_STACK", crate::cli::CLI_TEST_STACK_BYTES)
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join("config"))

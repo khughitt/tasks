@@ -27225,42 +27225,46 @@ fn headers_label_each_table_view_and_leave_json_alone() {
 }
 
 #[test]
-fn claims_is_a_table_and_never_coloured() {
+fn claims_table_paints_the_project_id_and_named_session() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
-    env.json(&sci, &["start", &id]);
+    as_agent(&env, &sci, "codex:fixture")
+        .args(["start", &id])
+        .assert()
+        .success();
     write_project_color(&sci, "sci", "#123456");
-    let out = env
-        .cmd(&sci)
-        .args(["--pretty", "--color", "always", "claims"])
-        .output()
-        .unwrap();
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains(&id) && !text.contains("38;2;"), "{text}");
+    let text = env.pretty(&sci, &["--color=always", "claims"]);
+    assert!(
+        text.starts_with(&format!("{SCI_ID}{id}\x1b[0m")),
+        "{text:?}"
+    );
+    assert!(
+        text.contains("\x1b[38;2;75;153;215mcodex:fixture\x1b[0m"),
+        "{text:?}"
+    );
+    assert_eq!(strip_ansi(&text), env.pretty(&sci, &["claims"]));
 }
 
 #[test]
-fn claims_headers_use_chrome_without_painting_claims() {
+fn claims_headers_use_chrome_and_preserve_the_row() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
-    env.json(&sci, &["start", &id]);
+    as_agent(&env, &sci, "fixture-session")
+        .args(["start", &id])
+        .assert()
+        .success();
     write_project_color(&sci, "sci", "#123456");
-    let out = env
-        .cmd(&sci)
-        .args(["--pretty", "--headers", "--color", "always", "claims"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let mut lines = text.lines();
-    assert!(
-        lines.next().unwrap().starts_with("\x1b[2mid\x1b[0m"),
-        "{text:?}"
-    );
-    let row = lines.next().unwrap();
-    assert!(row.starts_with(&id) && !row.contains('\x1b'), "{row:?}");
+    let text = env.pretty(&sci, &["--headers", "--color=always", "claims"]);
+    let (header, rows) = text.split_once('\n').unwrap();
+    for field in ["id", "session", "live", "worktree"] {
+        assert!(
+            header.contains(&format!("\x1b[2m{field}\x1b[0m")),
+            "{header:?}"
+        );
+    }
+    assert_eq!(rows, env.pretty(&sci, &["--color=always", "claims"]));
     assert_eq!(
         env.json(&sci, &["claims"]),
         env.json(&sci, &["--headers", "claims"])

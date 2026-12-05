@@ -747,7 +747,7 @@ fn front_door_ci_workflow_structure_and_pins() {
         "if-no-files-found: error",
         "rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy",
         "rustup default 1.99.1",
-        "apt-get install --no-install-recommends -y zsh",
+        "apt-get install --no-install-recommends -y zsh rclone",
     ] {
         assert!(
             source.contains(required),
@@ -759,7 +759,7 @@ fn front_door_ci_workflow_structure_and_pins() {
     for step in [
         "Prepare isolated Git config and evidence directory",
         "Checkout",
-        "Install zsh and Rust toolchain",
+        "Install zsh, rclone and Rust toolchain",
         "Install just",
         "Record tool versions",
         "Run setup",
@@ -827,6 +827,7 @@ fn front_door_ci_prepare_seeds_evidence_before_later_steps_and_record_appends() 
     fixture.script("rustfmt", "#!/bin/sh\necho 'rustfmt 1.99.1-stub'\n");
     fixture.script("just", "#!/bin/sh\necho 'just 1.59.0-stub'\n");
     fixture.script("zsh", "#!/bin/sh\necho 'zsh 5.9-stub'\n");
+    fixture.script("rclone", "#!/bin/sh\necho 'rclone v1.60.1-stub'\n");
 
     let out = fixture
         .command("bash")
@@ -847,6 +848,7 @@ fn front_door_ci_prepare_seeds_evidence_before_later_steps_and_record_appends() 
         "clippy 0.1.99-stub\n",
         "just 1.59.0-stub\n",
         "zsh 5.9-stub\n",
+        "rclone v1.60.1-stub\n",
     ] {
         assert!(full.contains(expected), "missing {expected:?} in:\n{full}");
     }
@@ -854,7 +856,7 @@ fn front_door_ci_prepare_seeds_evidence_before_later_steps_and_record_appends() 
 
 #[test]
 fn front_door_ci_toolchain_step_configures_apt_fallbacks_retries_and_logs_failures() {
-    let install = workflow_run(&workflow(), "Install zsh and Rust toolchain");
+    let install = workflow_run(&workflow(), "Install zsh, rclone and Rust toolchain");
     let fixture = FrontDoorFixture::new(None);
     let root = fixture.dir.path();
     let evidence = root.join("evidence");
@@ -967,7 +969,14 @@ raise SystemExit(f'unexpected sudo invocation: {args!r}')
             vec!["apt-get", "update", "--error-on=any"],
             vec!["sleep", "5"],
             vec!["apt-get", "update", "--error-on=any"],
-            vec!["apt-get", "install", "--no-install-recommends", "-y", "zsh"],
+            vec![
+                "apt-get",
+                "install",
+                "--no-install-recommends",
+                "-y",
+                "zsh",
+                "rclone"
+            ],
             vec![
                 "rustup",
                 "toolchain",
@@ -1032,7 +1041,14 @@ raise SystemExit(f'unexpected sudo invocation: {args!r}')
         read_calls(),
         vec![
             vec!["apt-get", "update", "--error-on=any"],
-            vec!["apt-get", "install", "--no-install-recommends", "-y", "zsh"],
+            vec![
+                "apt-get",
+                "install",
+                "--no-install-recommends",
+                "-y",
+                "zsh",
+                "rclone"
+            ],
             vec![
                 "rustup",
                 "toolchain",

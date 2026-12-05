@@ -90,6 +90,7 @@ fn run_child(case: &Calendar, home: &Path, project: &Path) -> String {
     command
         .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
         .env_clear()
+        .env("RUST_MIN_STACK", crate::cli::CLI_TEST_STACK_BYTES)
         .current_dir(project)
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", home)
@@ -183,8 +184,10 @@ fn local_days_label_and_shade_dates_through_show() {
             format!("updated:  {}", case.event),
             "the exact stamp keeps its spelling: {context}"
         );
+        // The due marker follows the live task clock; the date label uses the render clock.
+        let deferred = row(plain, "deferred");
         assert_eq!(
-            row(plain, "deferred"),
+            deferred.strip_suffix(" (due)").unwrap_or(deferred),
             format!("deferred: until {DEFER}"),
             "a date-only value is a calendar day already: {context}"
         );

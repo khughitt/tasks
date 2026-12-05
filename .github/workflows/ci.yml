@@ -50,7 +50,7 @@ jobs:
       - name: Record Node version
         run: node --version >> "$RUNNER_TEMP/ci-evidence/setup-report.txt"
 
-      - name: Install zsh and Rust toolchain
+      - name: Install zsh, rclone and Rust toolchain
         # Python is recorded in setup-report; Node only by the frozen hook replay and relay tests.
         run: |
           set -euo pipefail
@@ -73,7 +73,7 @@ jobs:
           fi
           for attempt in 1 2; do
             if sudo apt-get update --error-on=any &&
-               sudo apt-get install --no-install-recommends -y zsh; then
+               sudo apt-get install --no-install-recommends -y zsh rclone; then
               break
             else
               rc=$?
@@ -102,6 +102,7 @@ jobs:
             cargo clippy --version
             just --version
             zsh --version
+            rclone version
           } >> "$EVIDENCE_DIR/setup-report.txt"
 
       - name: Run setup

@@ -595,8 +595,10 @@ mod tests {
     fn goals_closed_only_headers_and_shared_widths() {
         let mut out = report_fixture();
         out.include_closed = true;
+        let closed_at = "2026-11-07T00:00:00Z";
+        let closed_day = crate::time::display_day(closed_at);
         for row in &mut out.goals {
-            row.closed = Some("2026-11-07T00:00:00Z".into());
+            row.closed = Some(closed_at.into());
             row.status = Status::Done;
             row.attention = None;
         }
@@ -610,17 +612,15 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("closure"), "{text}");
-        assert!(text.contains("2026-11-07"));
+        assert!(text.contains(&closed_day));
         // Categories found only in closed rows still belong in the legend.
         out.goals[0].closed = None;
         out.goals[0].pieces.ideas = 0;
         out.goals[0].dependencies = None;
         let text = render(&out, &painter(false), &at(80, false));
+        let (rows, key) = text.split_once("\n\nKey\n").unwrap();
         assert!(
-            text.split("material-6062fd")
-                .next()
-                .unwrap()
-                .contains("+ideas"),
+            rows.contains("material-5d6b2c") && key.contains("+ideas"),
             "{text}"
         );
         // Mixed open and closed rows where closed work/dependency counters are wider:
@@ -640,7 +640,7 @@ mod tests {
             unresolved: 1,
         });
         out.goals[1].status = Status::Done;
-        out.goals[1].closed = Some("2026-11-07T00:00:00Z".into());
+        out.goals[1].closed = Some(closed_at.into());
         out.goals[1].title = "Closed goal".into();
         out.goals[1].pieces = Pieces {
             done: 1234,
@@ -657,6 +657,7 @@ mod tests {
         check_width(&plain, 140);
         check_width(&colored, 140);
         assert_eq!(strip(&colored), plain);
+        let active_day = crate::time::display_day(&out.goals[0].last_activity);
         for visible in [&plain, &strip(&colored)] {
             let headers: Vec<_> = visible
                 .lines()
@@ -682,7 +683,7 @@ mod tests {
                 ("id", "material-6062fd", "material-5d6b2c"),
                 ("status", "doing", "done"),
                 ("P", "P1", "P1"),
-                ("active", "2026-11-08", "2026-11-07"),
+                ("active", active_day.as_str(), closed_day.as_str()),
                 ("title", "Open goal", "Closed goal"),
             ] {
                 assert_eq!(span(header, h).0, span(open_line, o).0, "{h}: {visible}");
@@ -749,12 +750,19 @@ mod tests {
             assert!(plain.contains('…'));
         }
         let plain = render(&out, &painter(false), &Layout::default());
-        let line = plain
+        assert_eq!(plain, render(&out, &painter(false), &at(100, false)));
+        check_width(&plain, 100);
+        let mut goal = plain
             .lines()
-            .find(|l| l.starts_with("material-6062fd"))
-            .unwrap();
+            .skip_while(|l| !l.starts_with("material-6062fd"));
+        let line = goal.next().unwrap();
+        assert!(line.contains("+24") && line.contains("11/17"), "{plain}");
+        let details = goal
+            .take_while(|l| l.starts_with(' '))
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            line.contains("+24") && line.contains("11/17") && line.contains("material-2502a2"),
+            details.contains("attention:") && details.contains("material-2502a2"),
             "{plain}"
         );
         assert!(line.contains('…'));
@@ -804,7 +812,7 @@ mod tests {
     #[test]
     fn goals_attention_flags_make_you_visually_primary() {
         let out = report_fixture();
-        let inline = render(&out, &painter(true), &Layout::default());
+        let inline = render(&out, &painter(true), &at(240, false));
         assert!(
             inline.contains("\x1b[33m1 stalled (material-6062fd, 3d)\x1b[0m"),
             "{inline:?}"

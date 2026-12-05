@@ -4,6 +4,11 @@ use std::path::PathBuf;
 
 use crate::complete::ValueSet;
 
+/// Isolated libtest children that parse the full CLI need room for clap's debug-build
+/// command construction. Give their test threads the usual 8 MiB Linux main-thread stack.
+#[cfg(test)]
+pub(crate) const CLI_TEST_STACK_BYTES: &str = "8388608";
+
 /// Whether `arg` names a task or project: its value name is `ID` or `REF`, the CLI
 /// surface's `ref` kind. A tombstone's retry hint rewrites only these.
 pub fn takes_ref(arg: &clap::Arg) -> bool {

@@ -2496,6 +2496,7 @@ mod tests {
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
             c.env_clear()
                 .envs(isolated_env(home.path()))
+                .env("RUST_MIN_STACK", crate::cli::CLI_TEST_STACK_BYTES)
                 .env("TASKS_SESSION", "retained-fixture")
                 .env("TASKS_PUBLICATION_FIXTURE", &dir)
                 .env("TASKS_PUBLICATION_ID", &id)
