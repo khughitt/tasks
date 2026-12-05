@@ -46,9 +46,12 @@ pub fn run(mut ctx: ReadCtx, statuses: Vec<String>, paint: bool) -> Result<Outpu
         .collect();
     let mut colors = paint.then(|| ColorLookup::new(&ctx.registry));
     for row in rows.values_mut() {
-        if let Some(warning) = resolve_row(row, &dictionaries, colors.as_mut())? {
+        if let Some(warning) = resolve_row(row, &dictionaries, colors.as_mut()) {
             ctx.warnings.push(warning);
         }
+    }
+    if let Some(lookup) = colors {
+        ctx.warnings.extend(lookup.into_warnings());
     }
     let mut tags: Vec<TagRow> = rows.into_values().collect();
     tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
@@ -63,7 +66,7 @@ fn resolve_row(
     row: &mut TagRow,
     dictionaries: &BTreeMap<&str, &Dictionary>,
     lookup: Option<&mut ColorLookup<'_>>,
-) -> Result<Option<String>> {
+) -> Option<String> {
     let mut meanings: BTreeMap<Option<&str>, Vec<&str>> = BTreeMap::new();
     let mut colors: Vec<Option<Rgb>> = Vec::with_capacity(row.projects.len());
     for prefix in row.projects.keys() {
@@ -84,15 +87,15 @@ fn resolve_row(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        return Ok(Some(format!(
+        return Some(format!(
             "tag {:?} has conflicting meanings: {groups}",
             row.tag
-        )));
+        ));
     }
     if let Some(lookup) = lookup
         && colors.contains(&None)
     {
-        let origin = lookup.color(&row.tag, None)?;
+        let origin = lookup.color(&row.tag, None);
         for color in &mut colors {
             *color = color.or(origin);
         }
@@ -103,7 +106,7 @@ fn resolve_row(
     {
         row.color = *first;
     }
-    Ok(None)
+    None
 }
 
 /// Report the dictionary independently of which tags are used on task records.
@@ -131,6 +134,7 @@ pub fn definitions(ctx: ReadCtx) -> Result<Output> {
 pub(super) struct ColorLookup<'a> {
     registry: &'a Registry,
     origins: BTreeMap<String, Option<Rgb>>,
+    warnings: Vec<String>,
 }
 
 impl<'a> ColorLookup<'a> {
@@ -138,37 +142,39 @@ impl<'a> ColorLookup<'a> {
         Self {
             registry,
             origins: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 
-    fn color(&mut self, tag: &str, defined: Option<Rgb>) -> Result<Option<Rgb>> {
+    fn color(&mut self, tag: &str, defined: Option<Rgb>) -> Option<Rgb> {
         if defined.is_some() {
-            return Ok(defined);
+            return defined;
         }
-        let Some(prefix) = tag
+        let prefix = tag
             .strip_prefix("from:")
-            .filter(|prefix| crate::model::is_valid_prefix(prefix))
-        else {
-            return Ok(None);
-        };
+            .filter(|prefix| crate::model::is_valid_prefix(prefix))?;
         if let Some(color) = self.origins.get(prefix) {
-            return Ok(*color);
+            return *color;
         }
-        let color =
-            crate::resolve::registered_color(self.registry, prefix)?.map(crate::style::id_color);
+        let color = crate::resolve::color_or_warning(self.registry, prefix, &mut self.warnings)
+            .map(crate::style::id_color);
         self.origins.insert(prefix.to_owned(), color);
-        Ok(color)
+        color
     }
 
-    pub(super) fn for_tags(&mut self, tags: &[String], dictionary: &Dictionary) -> Result<Colors> {
+    pub(super) fn for_tags(&mut self, tags: &[String], dictionary: &Dictionary) -> Colors {
         let mut colors = Colors::new();
         for tag in tags {
             let defined = dictionary.get(tag).and_then(|definition| definition.color);
-            if let Some(color) = self.color(tag, defined)? {
+            if let Some(color) = self.color(tag, defined) {
                 colors.insert(tag.clone(), color);
             }
         }
-        Ok(colors)
+        colors
+    }
+
+    pub(super) fn into_warnings(self) -> Vec<String> {
+        self.warnings
     }
 }
 
@@ -193,9 +199,15 @@ pub(super) fn paint_rows(
             .get(&row.id)
             .or_else(|| dictionaries.get(id.prefix.as_str()))
             .ok_or_else(|| Error::Validation(format!("no tag dictionary for {}", row.id)))?;
-        row.tag_colors = lookup.for_tags(&row.tags, dictionary)?;
+        row.tag_colors = lookup.for_tags(&row.tags, dictionary);
         Ok(())
-    })
+    })?;
+    match output {
+        Output::List(out) => out.warnings.extend(lookup.into_warnings()),
+        Output::Prime(out) => out.warnings.extend(lookup.into_warnings()),
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -223,7 +235,6 @@ mod tests {
                 &BTreeMap::from([("fam", &fam), ("sci", &sci)]),
                 None
             )
-            .unwrap()
             .is_none()
         );
         assert_eq!(row.meaning.as_deref(), Some("Agreed."));
@@ -234,7 +245,6 @@ mod tests {
                 &BTreeMap::from([("fam", &sci), ("sci", &sci)]),
                 None
             )
-            .unwrap()
             .is_none()
         );
         assert_eq!(row.color, Rgb::parse_hex("#abcdef"));

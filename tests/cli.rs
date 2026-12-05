@@ -2702,6 +2702,63 @@ fn tag_palette_conflicts_keep_known_origins_in_chrome() {
 }
 
 #[test]
+fn tag_palette_warns_and_uses_chrome_for_a_broken_origin() {
+    let mut env = TestEnv::new();
+    let hq = env.init("hq");
+    let sci = env.init("sci");
+    common::configure_color(&hq);
+    let id = id_of(env.json(
+        &hq,
+        &[
+            "add",
+            "Review science",
+            "--process",
+            "direct",
+            "--tag",
+            "from:sci",
+        ],
+    ));
+    std::fs::write(
+        sci.join("tasks/.config.toml"),
+        "prefix = 'sci'\n[tags]\nbroken = { meaning = 42 }\n",
+    )
+    .unwrap();
+
+    for args in [&["list"][..], &["show", id.as_str()], &["prime"], &["tags"]] {
+        let run = |color| {
+            env.cmd(&hq)
+                .args(["--pretty", "--color", color])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let colored = run("always");
+        let warning = String::from_utf8_lossy(&colored.stderr);
+        assert!(colored.status.success(), "{args:?}: {warning}");
+        assert!(
+            warning.contains("project sci") && warning.contains("its color is not shown"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("broken") && warning.contains("meaning"),
+            "{warning}"
+        );
+        let colored = String::from_utf8(colored.stdout).unwrap();
+        assert!(
+            colored.contains("\x1b[2mfrom:sci\x1b[0m"),
+            "{args:?}: {colored}"
+        );
+        let plain = run("never");
+        assert!(plain.status.success());
+        assert_eq!(
+            strip_ansi(&colored),
+            String::from_utf8(plain.stdout).unwrap()
+        );
+    }
+    assert_eq!(env.fail(&sci, &["tags", "--definitions"]), "config");
+}
+
+#[test]
 fn tasks_format_env_must_be_valid() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");

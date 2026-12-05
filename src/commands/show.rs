@@ -59,8 +59,9 @@ pub(super) fn run(
     );
     fields.actions = Some(actions.explain(&fields.task, fields.review_reason));
     if paint_tags {
-        fields.tag_colors = super::tags::ColorLookup::new(&ctx.registry)
-            .for_tags(&fields.task.tags, &project.tags)?;
+        let mut lookup = super::tags::ColorLookup::new(&ctx.registry);
+        fields.tag_colors = lookup.for_tags(&fields.task.tags, &project.tags);
+        ctx.warnings.extend(lookup.into_warnings());
     }
     Ok(ShowOut {
         fields,
