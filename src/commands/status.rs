@@ -334,11 +334,14 @@ pub fn note(
     id: String,
     read_texts: impl FnOnce() -> Result<Vec<String>>,
     stamp: bool,
-    revisions: &crate::cli::WriteRevisions,
+    revisions: &crate::cli::NoteRevisions,
     review: crate::review::Review,
     awaiting: crate::review::Awaiting,
 ) -> Result<Output> {
-    let mut task = super::load_at_revision(&mut ctx, &id, super::Writer::Note, revisions)?;
+    let mut task = super::load_at_revision(&mut ctx, &id, super::Writer::Note, &revisions.task)?;
+    if let Some(expected) = &revisions.expect_task_parent_revision {
+        super::check_parent_revision(&mut ctx, &task, expected)?;
+    }
     let texts = read_texts()?;
     crate::review::apply(&mut task, review, awaiting, &mut ctx.warnings)?;
     let owner = owner_name(&ctx.project)?;

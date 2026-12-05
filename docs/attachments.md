@@ -243,6 +243,13 @@ direct children from the same project. Each revision comes from that child's
 The command checks membership and revisions under the same mutation lock.
 It returns `task_children_revision_mismatch` before writing if either changed.
 
+A guarded `tasks note` can also take `--expect-task-parent-revision SHA256`.
+Use the direct parent's `task_revision` from `tasks show --json` and the child's
+own `--expect-task-revision`. Both comparisons run under the same project
+mutation lock. An absent, foreign, or changed parent refuses the write with
+`task_parent_revision_mismatch`. The ordinary record guards also apply to the
+parent. The direct-child guard can be used in the same invocation.
+
 ## Blob attachment tier
 
 Projects with `[attachments] store = "<store-id>"` in `tasks/.config.toml` route regular files and named stdin above `[attachments] max_bytes` into a content-addressed blob store while keeping files at or below `max_bytes` in Git. Clipboard images, explicit `--multipart` text attachments, and machine-generated retained manifests remain on their existing Git paths.
