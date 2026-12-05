@@ -97,7 +97,14 @@ falls back to ready order, under the applicable picker gates. A parked idea can
 be returned to resume scoping; it is not scoped implementation work. With no
 eligible choice the result is `next: null`. Priority, size and creation/id tie
 breakers keep ordinary ready selection deterministic.
-`prime` combines actionable work, claims, parks, review state, lanes and roadmap.
+`prime` also shows where the project has been active. Its `recent` array
+contains up to three distinct goals or standalone tasks with dated activity in
+the past 14 days. Each task contributes to its outermost local parent below its
+enclosing lane, or to itself when it stands alone. The row names that goal or
+task. If a descendant supplied the latest event, `latest_task` names it.
+`last_activity` and the event counts describe the contributing task. Use
+`tasks recent` for individual task rows and `tasks goals` for goal progress,
+including declared work in other projects.
 
 Use `tasks recent` to see what happened before choosing work. It returns up to
 ten tasks with recorded activity in the past 14 days, newest event first. For
@@ -465,8 +472,10 @@ Inspect warnings even on success. See [task model](task-model.md#json-and-errors
 
 `prime --summary` returns complete halt/warning evidence, counts and bounded
 rows in at most 12,288 UTF-8 bytes. Initial row caps are five each for ready,
-doing, lanes and roadmap, and three each for parks and goal closeout. To fit,
-whole rows are shed in roadmap, lanes, closeout, ready, parked, doing order.
+doing, lanes and roadmap, and three each for parks, goal closeout and recent
+activity. To fit, whole rows are shed in roadmap, lanes, closeout, ready,
+parked, recent, doing order. For `recent`, the omission counts compare the
+summary with the three-row sample available in full `prime`.
 Omission metadata includes counts and the first omitted item; rows are not
 silently clipped. If required metadata alone exceeds the bound, the command
 fails explicitly. For full detail execute the returned argv as an argument

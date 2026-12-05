@@ -1,11 +1,13 @@
 //! Windowed activity for each task in a captured project scan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use time::OffsetDateTime;
 
+use crate::hierarchy::HierarchyView;
 use crate::model::{Status, Task, TaskId};
+use crate::registry::Registry;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RecentRow {
@@ -19,8 +21,113 @@ pub(crate) struct RecentRow {
     pub(crate) events: BTreeMap<&'static str, usize>,
 }
 
-/// A zero-day window has no lower bound. Captured timestamps have whole-second precision.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PrimeRecentRow {
+    pub(crate) id: TaskId,
+    pub(crate) title: String,
+    pub(crate) last_activity: String,
+    pub(crate) events: BTreeMap<&'static str, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) latest_task: Option<PrimeRecentTask>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PrimeRecentTask {
+    pub(crate) id: TaskId,
+    pub(crate) title: String,
+}
+
+pub(crate) fn prime_rows(
+    all: &[Task],
+    hierarchy: &HierarchyView<'_>,
+    registry: &Registry,
+    now: OffsetDateTime,
+) -> Vec<PrimeRecentRow> {
+    let mut groups = HashSet::new();
+    ranked(all, now, 14)
+        .into_iter()
+        .filter_map(|event| {
+            let task = event.task;
+            let task_id = registry.canonical_id(&task.id);
+            let group = enclosing_goal(task, &task_id.prefix, hierarchy, registry);
+            let id = registry.canonical_id(&group.id);
+            if !groups.insert(id.clone()) {
+                return None;
+            }
+            let latest_task = (task_id != id).then(|| PrimeRecentTask {
+                id: task_id,
+                title: task.title.clone(),
+            });
+            Some(PrimeRecentRow {
+                id,
+                title: group.title.clone(),
+                last_activity: crate::time::format(event.at),
+                events: event.counts,
+                latest_task,
+            })
+        })
+        .take(3)
+        .collect()
+}
+
+// A lane separates goals. A lane's own activity belongs to that lane alone.
+fn enclosing_goal<'a>(
+    task: &'a Task,
+    project: &str,
+    hierarchy: &HierarchyView<'a>,
+    registry: &Registry,
+) -> &'a Task {
+    let mut seen = HashSet::new();
+    let mut group = task;
+    while !group.lane
+        && let Some(parent_id) = &group.parent
+    {
+        let id = registry.canonical_id(parent_id);
+        if id.prefix != project {
+            break;
+        }
+        let Some(parent) = hierarchy.get(&id) else {
+            break;
+        };
+        if parent.lane || parent.status == Status::Moved {
+            break;
+        }
+        if !seen.insert(&parent.id) {
+            return task; // A cycle has no outermost goal.
+        }
+        group = parent;
+    }
+    group
+}
+
 pub(crate) fn rows(all: &[Task], now: OffsetDateTime, days: i64, limit: usize) -> Vec<RecentRow> {
+    ranked(all, now, days)
+        .into_iter()
+        .take(limit)
+        .map(|event| {
+            let task = event.task;
+            RecentRow {
+                id: task.id.clone(),
+                title: task.title.clone(),
+                status: task.status,
+                tags: task.tags.clone(),
+                parent: task.parent.clone(),
+                first_sentence: first_sentence(&task.body),
+                last_activity: crate::time::format(event.at),
+                events: event.counts,
+            }
+        })
+        .collect()
+}
+
+struct TaskActivity<'a> {
+    at: OffsetDateTime,
+    task: &'a Task,
+    counts: BTreeMap<&'static str, usize>,
+}
+
+/// A zero-day window has no lower bound. Captured timestamps have whole-second precision.
+fn ranked(all: &[Task], now: OffsetDateTime, days: i64) -> Vec<TaskActivity<'_>> {
     let since = (days > 0)
         .then(|| now.checked_sub(time::Duration::days(days)))
         .flatten();
@@ -39,24 +146,11 @@ pub(crate) fn rows(all: &[Task], now: OffsetDateTime, days: i64, limit: usize) -
     let mut active = Vec::new();
     for task in all.iter().filter(|task| task.status != Status::Moved) {
         if let Some((at, counts)) = activity(task, &in_window) {
-            active.push((at, task, counts));
+            active.push(TaskActivity { at, task, counts });
         }
     }
-    active.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    active.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.task.id.cmp(&b.task.id)));
     active
-        .into_iter()
-        .take(limit)
-        .map(|(at, task, events)| RecentRow {
-            id: task.id.clone(),
-            title: task.title.clone(),
-            status: task.status,
-            tags: task.tags.clone(),
-            parent: task.parent.clone(),
-            first_sentence: first_sentence(&task.body),
-            last_activity: crate::time::format(at),
-            events,
-        })
-        .collect()
 }
 
 fn activity(
@@ -297,6 +391,81 @@ mod tests {
             result[0].events,
             BTreeMap::from([("started", 1), ("dropped", 1)])
         );
+    }
+
+    #[test]
+    fn prime_reports_three_distinct_groups_using_the_latest_member_in_each() {
+        let mut outer_lane = task("app-000001", None, Status::Todo);
+        outer_lane.lane = true;
+        let mut lane = task("app-000002", Some("app-000001"), Status::Todo);
+        lane.lane = true;
+        lane.notes = vec![note(EDGE, "Lane update")];
+        let mut goal = task("app-000003", Some("app-000002"), Status::Todo);
+        goal.title = "Ship the release".into();
+        let subgoal = task("app-000004", Some("app-000003"), Status::Done);
+        let mut latest = task("app-000005", Some("app-000004"), Status::Done);
+        latest.notes = vec![note(EDGE, "Checked"), note(NOW, "Finished")];
+        latest.title = "Release notes".into();
+        let mut tie = task("app-000006", Some("app-000003"), Status::Todo);
+        tie.notes = vec![note(NOW, "Also checked")];
+        let mut standalone = task("app-000007", None, Status::Todo);
+        standalone.created = EDGE.into();
+        let mut fourth = task("app-000008", None, Status::Todo);
+        fourth.created = EDGE.into();
+        let mut quiet = task("app-000000", None, Status::Todo);
+        quiet.title = "Just renamed".into();
+        quiet.updated = NOW.into();
+        let all = [
+            quiet, fourth, tie, standalone, goal, lane, subgoal, latest, outer_lane,
+        ];
+        let registry = crate::registry::Registry::default();
+        let hierarchy = crate::hierarchy::view_of(&all, &[], &registry);
+        let rows = prime_rows(
+            &all,
+            &hierarchy,
+            &registry,
+            crate::time::parse(NOW).unwrap(),
+        );
+        let groups: Vec<_> = rows.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(groups, ["app-000003", "app-000002", "app-000007"]);
+        assert_eq!(rows[0].title, "Ship the release");
+        assert_eq!(rows[0].last_activity, NOW);
+        assert_eq!(rows[0].events, BTreeMap::from([("notes", 2)]));
+        let latest = rows[0].latest_task.as_ref().unwrap();
+        assert_eq!(latest.id.to_string(), "app-000005");
+        assert_eq!(latest.title, "Release notes");
+        assert!(rows[1..].iter().all(|row| row.latest_task.is_none()));
+    }
+
+    #[test]
+    fn prime_resolves_local_aliases_and_handles_absent_foreign_and_cyclic_parents() {
+        let mut registry = crate::registry::Registry::default();
+        registry.aliases.insert("old".into(), "app".into());
+        for parent in ["old-000001", "app-000099", "ext-000003", "app-000002"] {
+            let ancestor = task("app-000001", None, Status::Todo);
+            let foreign = task("ext-000003", None, Status::Todo);
+            let mut working = task("old-000002", Some(parent), Status::Doing);
+            working.notes.push(note(NOW, "Progress"));
+            let all = [ancestor, foreign, working];
+            let hierarchy = crate::hierarchy::view_of(&all, &[], &registry);
+            let rows = prime_rows(
+                &all,
+                &hierarchy,
+                &registry,
+                crate::time::parse(NOW).unwrap(),
+            );
+            assert_eq!(rows.len(), 1, "{parent}");
+            if parent.starts_with("old") {
+                assert_eq!(rows[0].id.to_string(), "app-000001");
+                assert_eq!(
+                    rows[0].latest_task.as_ref().unwrap().id.to_string(),
+                    "app-000002"
+                );
+            } else {
+                assert_eq!(rows[0].id.to_string(), "app-000002", "{parent}");
+                assert!(rows[0].latest_task.is_none());
+            }
+        }
     }
 
     #[test]

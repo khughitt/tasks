@@ -1460,6 +1460,7 @@ pub fn prime(
         counts,
         periodic,
         deferred,
+        recent: crate::recent::prime_rows(&all, &hierarchy, &registry, now),
         closed,
         ready: ready_rows,
         parked,

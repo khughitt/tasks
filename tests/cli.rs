@@ -386,7 +386,9 @@ fn prime_summary_empty_project() {
     let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(summary["summary"]["byte_limit"], 12_288);
     assert_eq!(summary["summary"]["complete"], true);
-    for section in ["parked", "doing", "ready", "closeout", "lanes", "roadmap"] {
+    for section in [
+        "parked", "doing", "ready", "closeout", "lanes", "roadmap", "recent",
+    ] {
         assert_eq!(summary[section], serde_json::json!([]));
         let meta = &summary["summary"]["sections"][section];
         assert_eq!(meta["total"], 0);

@@ -19,23 +19,13 @@ fn recent_lines(out: &super::RecentOut, painter: &Painter, width: Option<usize>)
     let mut lines = Vec::with_capacity(out.tasks.len());
     for task in &out.tasks {
         let color = out.colors.get(&task.id.prefix).copied();
-        let events = task
-            .events
-            .iter()
-            .map(|(kind, count)| match (*kind, count) {
-                ("notes", 1) => "1 note".to_owned(),
-                ("notes", n) => format!("{n} notes"),
-                (kind, 1) => kind.to_string(),
-                (kind, n) => format!("{kind} ×{n}"),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let events = event_counts(&task.events);
         let prefix = [
             present::date(&task.last_activity, color),
             present::id(&task.id.to_string(), color),
             present::status(task.status),
         ];
-        let mut remaining = width.unwrap_or(usize::MAX);
+        let remaining = width.unwrap_or(usize::MAX);
         let prefix_width = prefix
             .iter()
             .map(|field| display_cells(&field.text))
@@ -47,22 +37,92 @@ fn recent_lines(out: &super::RecentOut, painter: &Painter, width: Option<usize>)
             present::Span::plain(clip(&events, events_room, Measure::DisplayCells)),
             present::title(&task.title, color, activity),
         ];
-        let mut line = String::new();
-        for mut field in prefix.into_iter().chain(detail) {
-            if !line.is_empty() {
-                if remaining <= 2 {
-                    break;
-                }
-                line.push_str("  ");
-                remaining -= 2;
-            }
-            field.text = clip(&field.text, remaining, Measure::DisplayCells);
-            remaining -= display_cells(&field.text);
-            line.push_str(&field.paint(painter));
-        }
-        lines.push(line);
+        lines.push(recent_line(
+            prefix.into_iter().chain(detail),
+            painter,
+            remaining,
+        ));
     }
     lines.join("\n")
+}
+
+fn event_counts(events: &std::collections::BTreeMap<&str, usize>) -> String {
+    events
+        .iter()
+        .map(|(kind, count)| match (*kind, count) {
+            ("notes", 1) => "1 note".to_owned(),
+            ("notes", n) => format!("{n} notes"),
+            (kind, 1) => kind.to_string(),
+            (kind, n) => format!("{kind} ×{n}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn recent_line(
+    fields: impl IntoIterator<Item = present::Span>,
+    painter: &Painter,
+    width: usize,
+) -> String {
+    use crate::ellipsis::{Measure, clip, display_cells};
+    let mut remaining = width;
+    let mut line = String::new();
+    for mut field in fields {
+        if !line.is_empty() {
+            if remaining <= 2 {
+                break;
+            }
+            line.push_str("  ");
+            remaining -= 2;
+        }
+        field.text = clip(&field.text, remaining, Measure::DisplayCells);
+        remaining -= display_cells(&field.text);
+        line.push_str(&field.paint(painter));
+    }
+    line
+}
+
+fn prime_recent_line(
+    row: &crate::recent::PrimeRecentRow,
+    colors: &super::ProjectColors,
+    painter: &Painter,
+    width: usize,
+) -> String {
+    use crate::ellipsis::{Measure, clip, display_cells};
+
+    let color = colors.get(&row.id.prefix).copied();
+    let date = present::date(&row.last_activity, color);
+    let id = present::id(&row.id.to_string(), color);
+    let child = row.latest_task.as_ref().map(|task| {
+        let color = colors.get(&task.id.prefix).copied();
+        (present::id(&task.id.to_string(), color), color, &task.title)
+    });
+    let child_space = child
+        .as_ref()
+        .map_or(0, |(id, _, _)| display_cells(&id.text) + 9);
+    let room =
+        width.saturating_sub(display_cells(&date.text) + display_cells(&id.text) + 6 + child_space);
+    let events = clip(&event_counts(&row.events), room / 3, Measure::DisplayCells);
+    let title_room = room - display_cells(&events);
+    let group_room = if child.is_some() {
+        title_room / 2
+    } else {
+        title_room
+    };
+    let group_title = clip(&row.title, group_room, Measure::DisplayCells);
+    let child_room = title_room - display_cells(&group_title);
+    let mut fields = vec![date, id, present::title(&group_title, color, None)];
+    if let Some((child_id, color, title)) = child {
+        fields.push(present::Span::plain("via"));
+        fields.push(child_id);
+        fields.push(present::title(
+            &clip(title, child_room, Measure::DisplayCells),
+            color,
+            None,
+        ));
+    }
+    fields.push(present::Span::plain(events));
+    recent_line(fields, painter, width)
 }
 
 fn frontier_pretty(
@@ -1176,6 +1236,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             rendered.push_str(&section(&ready));
             rendered.push_str(&format!("\n{}\n", painter.paint(Style::Emphasis, "doing:")));
             rendered.push_str(&section(&doing));
+            if !o.recent.is_empty() {
+                rendered.push_str(&format!("\n{}\n", painter.paint(Style::Emphasis, "recent:")));
+                for row in &o.recent {
+                    rendered.push_str(&prime_recent_line(row, &o.project_colors, painter,
+                        layout.width.unwrap_or(crate::show_text::MEASURE)));
+                    rendered.push('\n');
+                }
+            }
             if let Some(legend) = render_goal_legend(&displayed_works, true, painter, layout) {
                 rendered.push('\n');
                 rendered.push_str(&legend);
@@ -2796,6 +2864,7 @@ mod tests {
             counts: Counts::default(),
             periodic: crate::output::PeriodicSummary::default(),
             deferred: crate::output::DeferredSummary::default(),
+            recent: vec![],
             closed: false,
             ready: vec![],
             parked: vec![],

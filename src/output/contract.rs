@@ -1700,6 +1700,7 @@ pub struct PrimeOut {
     pub counts: Counts,
     pub periodic: PeriodicSummary,
     pub deferred: DeferredSummary,
+    pub(crate) recent: Vec<crate::recent::PrimeRecentRow>,
     /// Pretty-only, like `ProjectsOut`: JSON always carries every count.
     #[serde(skip)]
     pub closed: bool,

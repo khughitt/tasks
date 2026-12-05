@@ -98,3 +98,81 @@ fn recent_reports_scoped_activity_in_json_and_one_line_per_task() {
     );
     assert!(line.chars().count() <= 64 && line.ends_with('…'), "{line}");
 }
+
+#[test]
+fn prime_summary_recent_efforts_and_byte_eviction() {
+    use time::format_description::well_known::Rfc3339;
+
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let now = time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .unwrap();
+    let write = |id: &str, title: &str, parent: Option<&str>, days: i64| {
+        let at = (now - time::Duration::days(days)).format(&Rfc3339).unwrap();
+        let parent = parent
+            .map(|id| format!("parent: {id}\n"))
+            .unwrap_or_default();
+        let text = format!(
+            "---\nid: {id}\ntitle: {title}\nstatus: todo\npriority: 2\ncreated: {at}\nupdated: {at}\n{parent}depends: []\ntags: []\n---\n"
+        );
+        std::fs::write(dir.join(format!("tasks/{id}.md")), text).unwrap();
+    };
+    write("aa-000001", "Grouped work", None, 30);
+    write("aa-000002", "First observation", Some("aa-000001"), 1);
+    write("aa-000003", "Second effort", None, 2);
+    write("aa-000004", "Third effort", None, 3);
+    write("aa-000005", "Fourth effort", None, 4);
+
+    let full = env.json(&dir, &["prime"]);
+    let rows = full["recent"]
+        .as_array()
+        .expect("full prime recent section");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "aa-000001");
+    assert_eq!(rows[0]["title"], "Grouped work");
+    assert_eq!(
+        rows[0]["latest_task"],
+        json!({"id":"aa-000002","title":"First observation"})
+    );
+    assert_eq!(rows[0]["events"], json!({"created":1}));
+    assert_eq!(rows[1]["id"], "aa-000003");
+    assert_eq!(rows[2]["id"], "aa-000004");
+    let pretty = env.pretty(&dir, &["prime"]);
+    let section = pretty
+        .split_once("recent:\n")
+        .expect("pretty recent section")
+        .1;
+    for needle in [
+        "aa-000001",
+        "Grouped work",
+        "aa-000002",
+        "First observation",
+        "created",
+    ] {
+        assert!(
+            section.lines().next().unwrap().contains(needle),
+            "{section}"
+        );
+    }
+    let summary = env.json(&dir, &["prime", "--summary"]);
+    assert_eq!(summary["recent"], full["recent"]);
+    assert_eq!(
+        summary["summary"]["sections"]["recent"],
+        json!({"total":3,"shown":3,"omitted":0})
+    );
+
+    write("aa-000004", &"Oversized".repeat(1800), None, 3);
+    let out = env.cmd(&dir).args(["prime", "--summary"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.len() <= 12_288);
+    let bounded: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(bounded["recent"].as_array().unwrap().as_slice(), &rows[..2]);
+    assert_eq!(
+        bounded["summary"]["sections"]["recent"],
+        json!({"total":3,"shown":2,"omitted":1,"first_omitted":"aa-000004"})
+    );
+    assert_eq!(bounded["summary"]["complete"], false);
+    assert_eq!(bounded["warnings"], full["warnings"]);
+    assert_eq!(bounded["summary"]["full"], summary["summary"]["full"]);
+}

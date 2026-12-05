@@ -57,6 +57,10 @@ fn descendants(nodes: &[TreeNode]) -> usize {
 pub fn bound(out: &mut PrimeOut, full: Vec<String>) -> Result<()> {
     let original: BTreeMap<&str, Vec<String>> = [
         (
+            "recent",
+            out.recent.iter().map(|row| row.id.to_string()).collect(),
+        ),
+        (
             "parked",
             out.parked.iter().map(|row| row.id.clone()).collect(),
         ),
@@ -109,6 +113,7 @@ pub fn bound(out: &mut PrimeOut, full: Vec<String>) -> Result<()> {
             && out.closeout.pop().is_none()
             && out.ready.pop().is_none()
             && out.parked.pop().is_none()
+            && out.recent.pop().is_none()
             && out.doing.pop().is_none()
         {
             return Err(Error::SummaryTooLarge);
@@ -149,6 +154,7 @@ fn drop_titles(out: &mut PrimeOut) {
 
 fn refresh(out: &mut PrimeOut, original: &BTreeMap<&'static str, Vec<String>>, descendants: usize) {
     let sizes = [
+        ("recent", out.recent.len()),
         ("parked", out.parked.len()),
         ("doing", out.doing.len()),
         ("ready", out.ready.len()),
@@ -189,6 +195,7 @@ mod tests {
             counts: Counts::default(),
             periodic: PeriodicSummary::default(),
             deferred: DeferredSummary::default(),
+            recent: vec![],
             closed: false,
             ready: vec![],
             parked: vec![],
@@ -425,6 +432,13 @@ mod tests {
             let mut out = empty();
             let mut large = row("000001");
             large.title = "x".repeat(2000);
+            out.recent.push(crate::recent::PrimeRecentRow {
+                id: crate::model::TaskId::parse(&large.id).unwrap(),
+                title: large.title.clone(),
+                last_activity: large.updated.clone(),
+                events: BTreeMap::from([("created", 1)]),
+                latest_task: None,
+            });
             out.ready.push(large.clone());
             out.doing.push(large.clone());
             out.closeout.push(large.clone());
@@ -445,7 +459,9 @@ mod tests {
             assert!(size(&out) <= 12_288);
             let after = serde_json::to_value(&out).unwrap();
             let mut lengths = Vec::new();
-            for name in ["roadmap", "lanes", "closeout", "ready", "parked", "doing"] {
+            for name in [
+                "roadmap", "lanes", "closeout", "ready", "parked", "recent", "doing",
+            ] {
                 let rows = after[name].as_array().unwrap();
                 lengths.push(rows.len());
                 if !rows.is_empty() {
