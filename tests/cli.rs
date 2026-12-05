@@ -2479,6 +2479,21 @@ one = "Closed use."
         assert!(split.contains(expected), "{split}");
     }
 
+    let colored = env
+        .cmd(work.path())
+        .args(["--pretty", "--color", "always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(colored.status.success());
+    let colored = String::from_utf8(colored.stdout).unwrap();
+    for tag in ["split", "mixed", "styled"] {
+        assert!(
+            colored.contains(&format!("\x1b[2m{tag}\x1b[0m")),
+            "{tag} must use Chrome: {colored:?}"
+        );
+    }
+
     let registry = env.home.path().join(".config/tasks/projects.toml");
     let registry_text = std::fs::read_to_string(&registry).unwrap();
     let mut sections: Vec<_> = registry_text.split("\n\n").map(str::to_owned).collect();
