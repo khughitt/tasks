@@ -11,10 +11,11 @@ Member of the guild family (https://github.com/khughitt/tasks/blob/main/INSTALL.
 Code follows `tools/code-organization.md`.
 <!-- ops:family end -->
 
-This repo tracks itself with the tool it builds. The session protocol is
-`skills/tasks/SKILL.md`, shipped from here. This repo adopts that skill's process and
-workspace policy: the task's `process` field, not a generic Superpowers trigger, decides
-whether brainstorming runs.
+This repo tracks itself with the tool it builds. Start with
+`tasks --json prime --summary` and follow the [session protocol](skills/tasks/SKILL.md#session-protocol)
+for selection, claims, and recovery when startup data is omitted or exceeds the limit.
+This repo adopts the skill's process and workspace policy. The task's `process`
+field decides whether brainstorming runs.
 
 ## Gates
 

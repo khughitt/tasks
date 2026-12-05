@@ -64,12 +64,28 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
 
 ## Session protocol
 
-1. `tasks prime` — lanes (the efforts meant to run side by side, each with its guidance
-   and the step it could take now), roadmap (the open goal tree), closeout (goals whose
-   work is all done), the ready list, and who is working on what. In `--pretty` (or
-   `TASKS_FORMAT=pretty`), `prime` and `tree` show a compact `work` column for goals of
-   every origin (`done/total` local descendants and declared pieces, `-` when committed
-   work is zero, `+N` ideas, and `?N` unresolved declared pieces; leaves are blank), a
+1. Start with `tasks --json prime --summary`. Read all warnings and halts. The first
+   read samples lanes, roadmap, closeout, ready work, active work and parks. Check
+   `summary.sections` for omissions. Use `tasks ready` or `tasks next` for eligible
+   work, `tasks show <id>` for a known task, or `tasks tree <id>` for one goal's subtree.
+   If doing or park rows were omitted, read those complete sections before scheduling
+   parallel work or concluding there is nothing to resume. Recover omitted closeout
+   invitations from full prime.
+
+   To recover complete sections, run `summary.full` as an argument array in the same
+   environment and capture stdout to a persistent file. Parse the file locally and
+   read the needed sections in bounded pieces. This fetches current data.
+
+   On `summary_too_large`, report the failure and replay the original invocation
+   without `--summary`, keeping its executable, directory, scope and environment.
+   Capture stdout to a persistent file, name its path, and read all warnings, halts
+   and needed sections in bounded pieces. If full capture fails, report the error and
+   keep the operation failed. Report other summary errors directly.
+
+   In `--pretty` (or `TASKS_FORMAT=pretty`), `prime` and `tree` show a compact `work`
+   column for goals of every origin (`done/total` local descendants and declared pieces,
+   `-` when committed work is zero, `+N` ideas, and `?N` unresolved declared pieces;
+   leaves are blank), a
    conditional wrapping legend when goals are shown, local-only tree connectors (`├─ `,
    `└─ `, `│  `), and bold goal IDs. Pretty task tables mark goals `◆` (lanes `≡`,
    recurring records `p`) in their type column. `tree` puts these marks in an unlabeled

@@ -82,7 +82,8 @@ Add to the project's `AGENTS.md` or `CLAUDE.md`:
 
 ```text
 Work is tracked with tasks; follow the tasks skill (skills/tasks/SKILL.md in
-its installed location). Adopt its process and workspace policy: the task's
+its installed location). Start with tasks --json prime --summary and follow
+the skill's recovery instructions when you need omitted data. The task's
 process field decides whether design and planning run.
 ```
 
@@ -90,7 +91,7 @@ process field decides whether design and planning run.
 
 ```sh
 tasks add "Emit rows" -p 1 --size s --complexity low --process direct
-tasks prime                      # session context and available work
+tasks --json prime --summary     # bounded session context
 tasks list --sort updated -n 10  # the ten most recently touched open tasks
 tasks ready                      # actionable todo leaves
 tasks tree                       # containment hierarchy
@@ -104,9 +105,10 @@ tasks check
 
 Use returned ids. Prefer CLI writes to editing records. JSON is the automation
 contract; add `--pretty` for human output, and inspect warnings on success.
-`tasks --help` and `tasks <command> --help` list all flags. The
-[user guide](docs/user-guide.md) explains statuses, goals, review, shelves,
-recurrence, filters, blockers and bounded summaries. The
+The [session protocol](skills/tasks/SKILL.md#session-protocol) covers startup,
+omissions and overflow recovery. `tasks --help` and `tasks <command> --help`
+list all flags. The [user guide](docs/user-guide.md) explains statuses, goals,
+review, shelves, recurrence, filters, blockers and bounded summaries. The
 [ownership protocol](docs/ownership.md) defines claims, identity and safe release.
 
 The shipped [tasks](skills/tasks/SKILL.md), [curate](skills/curate/SKILL.md) and
