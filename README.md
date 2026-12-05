@@ -108,8 +108,10 @@ contract; add `--pretty` for human output, and inspect warnings on success.
 The [session protocol](skills/tasks/SKILL.md#session-protocol) covers startup,
 omissions and overflow recovery. `tasks --help` and `tasks <command> --help`
 list all flags. The [user guide](docs/user-guide.md) explains statuses, goals,
-review, shelves, recurrence, filters, blockers and bounded summaries. The
-[ownership protocol](docs/ownership.md) defines claims, identity and safe release.
+review, shelves, recurrence, filters and blockers. See its
+[bounded summaries section](docs/user-guide.md#output-errors-and-bounded-summaries)
+for the byte limit and omissions. The [ownership protocol](docs/ownership.md)
+defines claims, identity and safe release.
 
 The shipped [tasks](skills/tasks/SKILL.md), [curate](skills/curate/SKILL.md) and
 [scope](skills/scope/SKILL.md) skills cover session work, bounded maintenance and

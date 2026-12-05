@@ -68,6 +68,8 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    read samples lanes, roadmap, closeout, ready work, active work and parks. Check
    `summary.sections` for omissions. Use `tasks ready` or `tasks next` for eligible
    work, `tasks show <id>` for a known task, or `tasks tree <id>` for one goal's subtree.
+   Keep the original effective `-C` directory and environment for focused reads and
+   pass the original scope arguments where the command accepts them.
    If doing or park rows were omitted, read those complete sections before scheduling
    parallel work or concluding there is nothing to resume. Recover omitted closeout
    invitations from full prime.
