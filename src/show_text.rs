@@ -338,7 +338,7 @@ fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
         rows.push(("claim", vec![present::claim(claim)]));
     }
     if !t.tags.is_empty() {
-        rows.push(("tags", vec![present::tags(&t.tags)]));
+        rows.push(("tags", present::tags(&t.tags, &o.tag_colors)));
     }
     rows.push(("created", vec![present::date(&t.created, project)]));
     rows.push(("updated", vec![present::stamp(&t.updated, project)]));
@@ -1091,6 +1091,7 @@ mod tests {
             needs_review: false,
             review_reason: None,
             project_colors: Default::default(),
+            tag_colors: Default::default(),
             moved_to_color: None,
             moved_from_color: None,
             spec_path: None,

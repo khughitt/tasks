@@ -160,7 +160,7 @@ abbreviated to one definition is:
       "tag": "question",
       "meaning": "An open question to investigate or answer.",
       "origin": "shared",
-      "color": null
+      "color": "#ffe08c"
     }
   ],
   "warnings": []

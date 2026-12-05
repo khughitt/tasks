@@ -823,6 +823,8 @@ pub struct ShowFields {
     pub needs_review: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_reason: Option<crate::review::ReviewReason>,
+    #[serde(skip)]
+    pub(crate) tag_colors: crate::tags::Colors,
     /// Pretty-only project colors by canonical prefix.
     #[serde(skip)]
     pub project_colors: ProjectColors,
@@ -992,6 +994,8 @@ pub struct TaskSummary {
     pub closed: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(skip)]
+    pub(crate) tag_colors: crate::tags::Colors,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

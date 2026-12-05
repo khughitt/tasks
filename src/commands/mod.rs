@@ -78,6 +78,7 @@ fn dispatch(
     cli: Cli,
     host: Option<Arc<HostConfig>>,
     format: crate::output::Format,
+    paint_tags: bool,
 ) -> Result<Output> {
     if let Command::Attachments { paths } = cli.command {
         return attachments::run(cli.dir.as_deref(), paths);
@@ -183,6 +184,7 @@ fn dispatch(
                 &id,
                 fetch(no_fetch),
                 all_projects,
+                paint_tags,
             )?;
             if summary {
                 show::summary::apply(&mut out, dir, &id, no_fetch, all_projects)?;
@@ -244,6 +246,7 @@ fn dispatch(
             )?,
             args,
             None,
+            paint_tags,
         ),
         Command::Search {
             query,
@@ -268,7 +271,7 @@ fn dispatch(
                     host.clone(),
                 ),
             }?;
-            list::list(ctx, args, Some(text))
+            list::list(ctx, args, Some(text), paint_tags)
         }
         Command::Ready {
             filter,
@@ -288,6 +291,7 @@ fn dispatch(
             limit,
             max_complexity,
             without.without,
+            paint_tags,
         ),
         Command::Next {
             max_complexity,
@@ -345,6 +349,7 @@ fn dispatch(
                 without.without,
                 full,
                 format,
+                paint_tags,
             )
         }
         Command::Lanes {
@@ -552,7 +557,7 @@ fn dispatch(
             if args.definitions {
                 tags::definitions(ctx)
             } else {
-                tags::run(ctx, args.statuses)
+                tags::run(ctx, args.statuses, paint_tags)
             }
         }
         Command::Claims { all_projects: _ } => claims::run(format == crate::output::Format::Pretty),
@@ -623,11 +628,12 @@ pub fn run(
     cli: Cli,
     host: Option<Arc<HostConfig>>,
     format: crate::output::Format,
+    paint_tags: bool,
 ) -> Result<Output> {
     crate::history::begin_metrics();
     let started = std::time::Instant::now();
     crate::written::begin(cli.command.commit_verb());
-    let result = dispatch(cli, host, format);
+    let result = dispatch(cli, host, format, paint_tags);
     // A command that failed after writing leaves its files uncommitted; `prime` lists
     // them. A successful one must have reached `finish`: anything left is a write path
     // that skipped it, which the debug build refuses so the test suite catches it.

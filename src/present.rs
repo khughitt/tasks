@@ -151,9 +151,20 @@ pub fn owner(owner: &str) -> Span {
     Span::styled(owner, Style::Chrome)
 }
 
-/// Tags comma-separated, without brackets; a caller that wants brackets adds them.
-pub fn tags(tags: &[String]) -> Span {
-    Span::styled(tags.join(", "), Style::Chrome)
+pub fn tag(name: &str, color: Option<Rgb>) -> Span {
+    Span::styled(name, color.map_or(Style::Chrome, Style::Identity))
+}
+
+/// Comma-separated label spans. Delimiters retain their ordinary Chrome style.
+pub fn tags(names: &[String], colors: &crate::tags::Colors) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(", ", Style::Chrome));
+        }
+        spans.push(tag(name, colors.get(name).copied()));
+    }
+    spans
 }
 
 /// A validated timestamp or `YYYY-MM-DD` day, shown as the viewer's local calendar day
@@ -318,8 +329,12 @@ mod tests {
         assert_eq!(process(None, "unassessed"), Span::plain("unassessed"));
         assert_eq!(process(Some(Process::Direct), "-"), Span::plain("direct"));
         assert_eq!(
-            tags(&["a".into(), "b".into()]),
-            Span::styled("a, b", Style::Chrome)
+            tags(&["a".into(), "b".into()], &crate::tags::Colors::new()),
+            vec![
+                Span::styled("a", Style::Chrome),
+                Span::styled(", ", Style::Chrome),
+                Span::styled("b", Style::Chrome),
+            ]
         );
         assert_eq!(
             today(None),

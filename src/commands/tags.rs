@@ -3,12 +3,14 @@ use crate::error::{Error, Result};
 use crate::model::Status;
 use crate::output::{Output, TagDefinitionRow, TagDefinitionsOut, TagRow, TagsOut};
 use crate::palette::Rgb;
+use crate::registry::Registry;
+use crate::repo::Project;
 use crate::scope::Scope;
-use crate::tags::Dictionary;
+use crate::tags::{Colors, Dictionary};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Tag frequencies over the selection, with meanings from the projects that use each tag.
-pub fn run(mut ctx: ReadCtx, statuses: Vec<String>) -> Result<Output> {
+pub fn run(mut ctx: ReadCtx, statuses: Vec<String>, paint: bool) -> Result<Output> {
     let statuses = statuses
         .iter()
         .map(|status| Status::parse(status))
@@ -42,8 +44,9 @@ pub fn run(mut ctx: ReadCtx, statuses: Vec<String>) -> Result<Output> {
         .iter()
         .map(|project| (project.prefix.as_str(), &project.tags))
         .collect();
+    let mut colors = paint.then(|| ColorLookup::new(&ctx.registry));
     for row in rows.values_mut() {
-        if let Some(warning) = resolve_row(row, &dictionaries) {
+        if let Some(warning) = resolve_row(row, &dictionaries, colors.as_mut())? {
             ctx.warnings.push(warning);
         }
     }
@@ -56,7 +59,11 @@ pub fn run(mut ctx: ReadCtx, statuses: Vec<String>) -> Result<Output> {
 }
 
 /// A row's counts are already final. Every count came from a project in scope.
-fn resolve_row(row: &mut TagRow, dictionaries: &BTreeMap<&str, &Dictionary>) -> Option<String> {
+fn resolve_row(
+    row: &mut TagRow,
+    dictionaries: &BTreeMap<&str, &Dictionary>,
+    lookup: Option<&mut ColorLookup<'_>>,
+) -> Result<Option<String>> {
     let mut meanings: BTreeMap<Option<&str>, Vec<&str>> = BTreeMap::new();
     let mut colors: Vec<Option<Rgb>> = Vec::with_capacity(row.projects.len());
     for prefix in row.projects.keys() {
@@ -77,10 +84,18 @@ fn resolve_row(row: &mut TagRow, dictionaries: &BTreeMap<&str, &Dictionary>) -> 
             })
             .collect::<Vec<_>>()
             .join(", ");
-        return Some(format!(
+        return Ok(Some(format!(
             "tag {:?} has conflicting meanings: {groups}",
             row.tag
-        ));
+        )));
+    }
+    if let Some(lookup) = lookup
+        && colors.contains(&None)
+    {
+        let origin = lookup.color(&row.tag, None)?;
+        for color in &mut colors {
+            *color = color.or(origin);
+        }
     }
     row.meaning = meanings.into_keys().next().flatten().map(str::to_owned);
     if let Some((first, rest)) = colors.split_first()
@@ -88,7 +103,7 @@ fn resolve_row(row: &mut TagRow, dictionaries: &BTreeMap<&str, &Dictionary>) -> 
     {
         row.color = *first;
     }
-    None
+    Ok(None)
 }
 
 /// Report the dictionary independently of which tags are used on task records.
@@ -112,6 +127,77 @@ pub fn definitions(ctx: ReadCtx) -> Result<Output> {
     }))
 }
 
+/// Use the tag definition's exact RGB or the readable ID color of a registered origin.
+pub(super) struct ColorLookup<'a> {
+    registry: &'a Registry,
+    origins: BTreeMap<String, Option<Rgb>>,
+}
+
+impl<'a> ColorLookup<'a> {
+    pub(super) fn new(registry: &'a Registry) -> Self {
+        Self {
+            registry,
+            origins: BTreeMap::new(),
+        }
+    }
+
+    fn color(&mut self, tag: &str, defined: Option<Rgb>) -> Result<Option<Rgb>> {
+        if defined.is_some() {
+            return Ok(defined);
+        }
+        let Some(prefix) = tag
+            .strip_prefix("from:")
+            .filter(|prefix| crate::model::is_valid_prefix(prefix))
+        else {
+            return Ok(None);
+        };
+        if let Some(color) = self.origins.get(prefix) {
+            return Ok(*color);
+        }
+        let color =
+            crate::resolve::registered_color(self.registry, prefix)?.map(crate::style::id_color);
+        self.origins.insert(prefix.to_owned(), color);
+        Ok(color)
+    }
+
+    pub(super) fn for_tags(&mut self, tags: &[String], dictionary: &Dictionary) -> Result<Colors> {
+        let mut colors = Colors::new();
+        for tag in tags {
+            let defined = dictionary.get(tag).and_then(|definition| definition.color);
+            if let Some(color) = self.color(tag, defined)? {
+                colors.insert(tag.clone(), color);
+            }
+        }
+        Ok(colors)
+    }
+}
+
+/// Project and foreign-claim dictionaries are still the copies opened for this read.
+pub(super) fn paint_rows(
+    output: &mut Output,
+    projects: &[Project],
+    registry: &Registry,
+    overrides: &BTreeMap<String, &Dictionary>,
+) -> Result<()> {
+    let dictionaries: BTreeMap<_, _> = projects
+        .iter()
+        .map(|project| (project.prefix.as_str(), &project.tags))
+        .collect();
+    let mut lookup = ColorLookup::new(registry);
+    output.try_for_tagged_rows(|row| {
+        if row.tags.is_empty() {
+            return Ok(());
+        }
+        let id = crate::model::TaskId::parse(&row.id)?;
+        let dictionary = overrides
+            .get(&row.id)
+            .or_else(|| dictionaries.get(id.prefix.as_str()))
+            .ok_or_else(|| Error::Validation(format!("no tag dictionary for {}", row.id)))?;
+        row.tag_colors = lookup.for_tags(&row.tags, dictionary)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,10 +217,26 @@ mod tests {
             count: 2,
             projects: BTreeMap::from([("fam".into(), 1), ("sci".into(), 1)]),
         };
-        assert!(resolve_row(&mut row, &BTreeMap::from([("fam", &fam), ("sci", &sci)])).is_none());
+        assert!(
+            resolve_row(
+                &mut row,
+                &BTreeMap::from([("fam", &fam), ("sci", &sci)]),
+                None
+            )
+            .unwrap()
+            .is_none()
+        );
         assert_eq!(row.meaning.as_deref(), Some("Agreed."));
         assert_eq!(row.color, None);
-        assert!(resolve_row(&mut row, &BTreeMap::from([("fam", &sci), ("sci", &sci)])).is_none());
+        assert!(
+            resolve_row(
+                &mut row,
+                &BTreeMap::from([("fam", &sci), ("sci", &sci)]),
+                None
+            )
+            .unwrap()
+            .is_none()
+        );
         assert_eq!(row.color, Rgb::parse_hex("#abcdef"));
     }
 }

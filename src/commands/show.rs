@@ -11,7 +11,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use time::OffsetDateTime;
 
-pub(super) fn run(mut ctx: Ctx, id: &str, fetch: Fetch, all_projects: bool) -> Result<ShowOut> {
+pub(super) fn run(
+    mut ctx: Ctx,
+    id: &str,
+    fetch: Fetch,
+    all_projects: bool,
+    paint_tags: bool,
+) -> Result<ShowOut> {
     let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
     let now = crate::time::parse(&crate::time::now())?;
     let mut claims =
@@ -52,6 +58,10 @@ pub(super) fn run(mut ctx: Ctx, id: &str, fetch: Fetch, all_projects: bool) -> R
         &hierarchy,
     );
     fields.actions = Some(actions.explain(&fields.task, fields.review_reason));
+    if paint_tags {
+        fields.tag_colors = super::tags::ColorLookup::new(&ctx.registry)
+            .for_tags(&fields.task.tags, &project.tags)?;
+    }
     Ok(ShowOut {
         fields,
         warnings: ctx.warnings,
@@ -467,6 +477,7 @@ pub fn describe(
         actions: None,
         decisions,
         task_revision,
+        tag_colors: Default::default(),
         needs_review: review_reason.is_some(),
         review_reason,
         project_colors,

@@ -95,6 +95,42 @@ fn paint_lane_activity(
 }
 
 impl Output {
+    pub(crate) fn try_for_tagged_rows(
+        &mut self,
+        mut visit: impl FnMut(&mut TaskSummary) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()> {
+        fn visit_tree(
+            nodes: &mut [TreeNode],
+            visit: &mut impl FnMut(&mut TaskSummary) -> crate::error::Result<()>,
+        ) -> crate::error::Result<()> {
+            for node in nodes {
+                visit(&mut node.summary)?;
+                visit_tree(&mut node.children, visit)?;
+            }
+            Ok(())
+        }
+
+        match self {
+            Output::List(out) => out.tasks.iter_mut().try_for_each(visit),
+            Output::Prime(out) => {
+                out.closeout
+                    .iter_mut()
+                    .chain(&mut out.ready)
+                    .chain(&mut out.doing)
+                    .try_for_each(&mut visit)?;
+                for lane in &mut out.lanes {
+                    visit(&mut lane.lane)?;
+                    lane.active
+                        .iter_mut()
+                        .chain(&mut lane.pick)
+                        .try_for_each(&mut visit)?;
+                }
+                visit_tree(&mut out.roadmap, &mut visit)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Fill `activity` on every task row a pretty view of this output shows.
     pub fn paint_activity(&mut self, activity: &crate::activity::ActivityIndex) {
         match self {
@@ -328,6 +364,7 @@ impl TaskSummary {
             completed: task.completed.clone(),
             closed: task.closed.clone(),
             tags: task.tags.clone(),
+            tag_colors: Default::default(),
             source: task.source.clone(),
             step: task.step.clone(),
             model: task.model.clone(),

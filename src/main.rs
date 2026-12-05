@@ -383,7 +383,7 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
         to_stderr(&format!("{}\n", output::render_error(error)));
         std::process::exit(1);
     }
-    match commands::run(cli, host, format) {
+    match commands::run(cli, host, format, stdout_painter.enabled()) {
         Ok(out) => {
             if let output::Output::RawStream(mut stream) = out {
                 let warnings = output::pretty_warnings(&stream.warnings, &stderr_painter, None);

@@ -1378,8 +1378,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     .as_deref()
                     .map(|meaning| format!("  {meaning}"))
                     .unwrap_or_default();
-                let style = row.color.map_or(Style::Chrome, Style::Identity);
-                let label = painter.paint(style, &row.tag);
+                let label = present::tag(&row.tag, row.color).paint(painter);
                 rendered.push_str(&format!("{:>4}  {label}{meaning}{breakdown}\n", row.count));
             }
             rendered
@@ -1835,15 +1834,12 @@ fn title_cell(row: &TaskSummary, painter: &Painter, title: bool) -> String {
         String::new()
     };
     if !row.tags.is_empty() {
-        let tags = present::tags(&row.tags);
         cell.push(' ');
-        cell.push_str(
-            &present::Span {
-                text: format!("[{}]", tags.text),
-                ..tags
-            }
-            .paint(painter),
-        );
+        cell.push_str(&painter.paint(Style::Chrome, "["));
+        for span in present::tags(&row.tags, &row.tag_colors) {
+            cell.push_str(&span.paint(painter));
+        }
+        cell.push_str(&painter.paint(Style::Chrome, "]"));
     }
     if let Some(periodic) = row.periodic.as_ref().filter(|periodic| periodic.due_now) {
         let when = periodic
@@ -2136,6 +2132,7 @@ mod tests {
             started: None,
             completed: None,
             tags: vec![],
+            tag_colors: Default::default(),
             source: None,
             step: None,
             model: None,

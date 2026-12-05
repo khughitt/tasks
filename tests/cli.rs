@@ -2245,7 +2245,7 @@ fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
         question,
         &serde_json::json!({
             "tag": "question", "meaning": "An open question to investigate or answer.",
-            "origin": "shared", "color": null,
+            "origin": "shared", "color": "#ffe08c",
         })
     );
     let text = env.pretty(&dir, &["tags", "--definitions"]);
@@ -2525,6 +2525,180 @@ one = "Closed use."
             {"tag": "one", "meaning": "Closed use.", "count": 1, "projects": {"fam": 1}}
         ])
     );
+}
+
+#[test]
+fn tag_palette_paints_the_same_labels_in_all_four_views() {
+    let mut env = TestEnv::new();
+    let hq = env.init("hq");
+    let sci = env.init("sci");
+    write_project_color(&hq, "hq", "#a77b50");
+    write_project_color(&sci, "sci", "#2f9fb1");
+    let config = hq.join("tasks/.config.toml");
+    let old = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        format!("{old}\n[tags]\nfeedback = {{ meaning = 'Local feedback.', color = '#D59CCB' }}\n"),
+    )
+    .unwrap();
+    let first = id_of(env.json(
+        &hq,
+        &[
+            "add",
+            "Review notes",
+            "--process",
+            "direct",
+            "--tag",
+            "feedback",
+            "--tag",
+            "gap",
+            "--tag",
+            "from:sci",
+            "--tag",
+            "hooks",
+        ],
+    ));
+    env.json(
+        &hq,
+        &[
+            "add",
+            "Session report",
+            "--process",
+            "direct",
+            "--tag",
+            "feedback",
+            "--tag",
+            "gap",
+            "--tag",
+            "from:hq",
+            "--tag",
+            "session-logs",
+        ],
+    );
+    let origin = env.json(&sci, &["where"]);
+    let id_color = origin["project"]["id_color"].as_str().unwrap();
+    let rgb = [1, 3, 5].map(|i| u8::from_str_radix(&id_color[i..i + 2], 16).unwrap());
+    let origin_span = format!("\x1b[38;2;{};{};{}mfrom:sci\x1b[0m", rgb[0], rgb[1], rgb[2]);
+
+    for args in [
+        &["list"][..],
+        &["show", first.as_str()],
+        &["prime"],
+        &["tags"],
+    ] {
+        for palette in [
+            common::TEST_PALETTE,
+            "fg=#13140d bg=#e5e3d7 cyan=#087a8e magenta=#84387e",
+        ] {
+            let render = |mode| {
+                let out = env
+                    .cmd(&hq)
+                    .env("COLUMNS", "78")
+                    .env("TASKS_PALETTE", palette)
+                    .args(["--pretty", "--color", mode])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let colored = render("always");
+            for span in [
+                "\x1b[38;2;213;156;203mfeedback\x1b[0m",
+                "\x1b[38;2;248;188;103mgap\x1b[0m",
+                &origin_span,
+                if args[0] == "show" {
+                    "\x1b[2m, hooks\x1b[0m"
+                } else {
+                    "\x1b[2mhooks\x1b[0m"
+                },
+            ] {
+                assert!(
+                    colored.contains(span),
+                    "{args:?}: missing {span:?} in {colored:?}"
+                );
+            }
+            assert_eq!(strip_ansi(&colored), render("never"), "{args:?}");
+        }
+    }
+    let data = env.json(&hq, &["--color", "always", "tags"]);
+    let row = data["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["tag"] == "feedback")
+        .unwrap();
+    assert_eq!(
+        row,
+        &serde_json::json!({
+            "tag": "feedback", "meaning": "Local feedback.", "count": 2, "projects": {"hq":2}
+        })
+    );
+}
+
+#[test]
+fn tag_palette_conflicts_keep_known_origins_in_chrome() {
+    let mut env = TestEnv::new();
+    let hq = env.init("hq");
+    let fam = env.init("fam");
+    let sci = env.init("sci");
+    write_project_color(&sci, "sci", "#2f9fb1");
+    for (project, prefix, settings) in [
+        (
+            &hq,
+            "hq",
+            "{ meaning = 'Source science.', color = '#d59ccb' }",
+        ),
+        (&fam, "fam", "'Source science.'"),
+    ] {
+        std::fs::write(
+            project.join("tasks/.config.toml"),
+            format!("prefix = '{prefix}'\n[tags]\n'from:sci' = {settings}\n"),
+        )
+        .unwrap();
+        env.json(
+            project,
+            &["add", "Report", "--tag", "from:sci", "--tag", "from:gone"],
+        );
+    }
+    let source = env.json(&sci, &["where"]);
+    let color = source["project"]["id_color"].as_str().unwrap();
+    let rgb = [1, 3, 5].map(|at| u8::from_str_radix(&color[at..at + 2], 16).unwrap());
+    let origin = format!("\x1b[38;2;{};{};{}mfrom:sci\x1b[0m", rgb[0], rgb[1], rgb[2]);
+    let local = env
+        .cmd(&fam)
+        .args(["--pretty", "--color", "always", "tags"])
+        .output()
+        .unwrap();
+    assert!(local.status.success());
+    let local = String::from_utf8(local.stdout).unwrap();
+    assert!(
+        local.contains(&origin),
+        "local origin should use its ID color: {local:?}"
+    );
+    let out = env
+        .cmd(&hq)
+        .args(["--pretty", "--color", "always", "tags", "--all-projects"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for tag in ["from:sci", "from:gone"] {
+        assert!(text.contains(&format!("\x1b[2m{tag}\x1b[0m")), "{text}");
+    }
+    let data = env.json(&hq, &["tags", "--all-projects"]);
+    assert_eq!(data["warnings"], serde_json::json!([]));
+    let known = data["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["tag"] == "from:sci")
+        .unwrap();
+    assert_eq!(known["meaning"], "Source science.");
 }
 
 #[test]

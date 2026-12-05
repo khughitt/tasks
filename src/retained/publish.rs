@@ -2339,7 +2339,7 @@ mod tests {
         argv.extend(args);
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
         let host = std::sync::Arc::new(crate::config::HostConfig::default());
-        let out = match crate::commands::run(cli, Some(host), crate::output::Format::Json) {
+        let out = match crate::commands::run(cli, Some(host), crate::output::Format::Json, false) {
             Ok(out) => out,
             Err(err) => {
                 eprintln!("{err}");
@@ -2760,6 +2760,7 @@ mod tests {
                 cli,
                 Some(Arc::new(HostConfig::default())),
                 crate::output::Format::Json,
+                false,
             );
             if case == "unrelated" {
                 let crate::output::Output::RetainedState(out) = result.unwrap() else {
@@ -2897,6 +2898,7 @@ mod tests {
                 cli,
                 Some(Arc::new(HostConfig::default())),
                 crate::output::Format::Json,
+                false,
             )
         };
 
@@ -3129,6 +3131,7 @@ mod tests {
                 cli,
                 Some(Arc::new(HostConfig::default())),
                 crate::output::Format::Json,
+                false,
             )
         };
 

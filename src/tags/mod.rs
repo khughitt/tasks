@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 const SHARED_SOURCE: &str = "bundled tags/shared.toml";
 const SHARED: &str = include_str!("shared.toml");
 
+pub(crate) type Colors = BTreeMap<String, Rgb>;
+
 pub(crate) type Entries = BTreeMap<String, toml::Value>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

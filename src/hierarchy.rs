@@ -1516,6 +1516,7 @@ pub(crate) mod tests {
             Vec::new(),
             None,
             crate::output::Format::Pretty,
+            false,
         )
         .unwrap();
         let prime_json: serde_json::Value = serde_json::from_str(&crate::output::render(

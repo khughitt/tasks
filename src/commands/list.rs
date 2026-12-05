@@ -98,7 +98,12 @@ pub(super) fn recorded_review_deps(
 
 /// `list`, and `search` when `text` is given: the text predicate narrows the same
 /// selection, pools, order, and output.
-pub fn list(mut ctx: ReadCtx, args: ListArgs, text: Option<TextQuery>) -> Result<Output> {
+pub fn list(
+    mut ctx: ReadCtx,
+    args: ListArgs,
+    text: Option<TextQuery>,
+    paint_tags: bool,
+) -> Result<Output> {
     let ListArgs {
         actions,
         pending,
@@ -227,6 +232,14 @@ pub fn list(mut ctx: ReadCtx, args: ListArgs, text: Option<TextQuery>) -> Result
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);
     out.paint_activity(&activity);
+    if paint_tags {
+        super::tags::paint_rows(
+            &mut out,
+            ctx.scope.projects(),
+            &ctx.registry,
+            &BTreeMap::new(),
+        )?;
+    }
     Ok(out)
 }
 
@@ -863,6 +876,7 @@ pub fn ready(
     limit: Option<usize>,
     max_complexity: Option<String>,
     without: Vec<String>,
+    paint_tags: bool,
 ) -> Result<Output> {
     let cutoff = crate::complexity::cutoff(max_complexity.as_deref())?;
     let without = Without::from_env(&without, &vocabularies(&ctx.scope))?;
@@ -923,6 +937,14 @@ pub fn ready(
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);
     out.paint_activity(&activity);
+    if paint_tags {
+        super::tags::paint_rows(
+            &mut out,
+            ctx.scope.projects(),
+            &ctx.registry,
+            &BTreeMap::new(),
+        )?;
+    }
     Ok(out)
 }
 
@@ -1166,6 +1188,7 @@ pub fn prime(
     without: Vec<String>,
     full: Option<Vec<String>>,
     format: crate::output::Format,
+    paint_tags: bool,
 ) -> Result<Output> {
     let cutoff = crate::complexity::cutoff(None)?;
     let without = Without::from_env(&without, &vocabularies(&ctx.scope))?;
@@ -1479,6 +1502,15 @@ pub fn prime(
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);
     out.paint_activity(&activity);
+    if paint_tags {
+        let overrides = doing
+            .iter()
+            .filter_map(|(source, task)| {
+                source.map(|at| (task.id.to_string(), &elsewhere_scans[at].0.tags))
+            })
+            .collect();
+        super::tags::paint_rows(&mut out, ctx.scope.projects(), &ctx.registry, &overrides)?;
+    }
     Ok(out)
 }
 
