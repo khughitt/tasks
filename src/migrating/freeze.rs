@@ -35,6 +35,7 @@ const REOPEN_FIELDS: &[Field] = &[
     Field::Closed,
     Field::Defer,
     Field::Review,
+    Field::ReopenNote,
 ];
 
 #[derive(Clone, Copy)]
@@ -48,6 +49,7 @@ enum Field {
     Review,
     /// `every` and its anchor `last_done`, which `--no-every` clears together.
     Every,
+    ReopenNote,
     Lane,
     Depends,
 }
@@ -70,6 +72,15 @@ fn same_except(before: &Task, after: &Task, fields: &[Field]) -> bool {
             Field::Every => {
                 moved.every = after.every;
                 moved.last_done.clone_from(&after.last_done);
+            }
+            Field::ReopenNote => {
+                let Some(note) = after.notes.get(before.notes.len()) else {
+                    return false;
+                };
+                if note.text != "reopened" {
+                    return false;
+                }
+                moved.notes.push(note.clone());
             }
             Field::Lane => moved.lane = after.lane,
             Field::Depends => moved.depends.clone_from(&after.depends),

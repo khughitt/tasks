@@ -3192,6 +3192,29 @@ fn a_successor_dependent_is_repaired_inside_the_frozen_successor() {
 }
 
 #[test]
+fn a_successor_parent_closed_elsewhere_is_reopened() {
+    let mut env = TestEnv::new();
+    let f = frozen(&mut env);
+    hand_edit(&f.forge2, &f.s, "status: todo", "status: dropped");
+    refuses(
+        &env,
+        &f.forge2,
+        &["edit", &f.s, "--status", "todo", "--title", "Unrelated"],
+    );
+    env.json(&f.forge2, &["edit", &f.s, "--status", "todo"]);
+    assert_eq!(
+        shown(&env, &f.forge2, &f.s)["notes"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["text"],
+        "reopened"
+    );
+    let out = env.json(&f.forge, &["migrate", f.list.to_str().unwrap()]);
+    assert_eq!(out["recovery"], "resumed", "{out}");
+}
+
+#[test]
 fn a_parent_target_made_recurring_is_repaired() {
     // docs/task-model.md , parent target half.
     let mut env = TestEnv::new();
