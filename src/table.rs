@@ -521,7 +521,7 @@ fn compact_tree(
     rendered
 }
 
-fn wrap_with_prefix(text: &str, first: &str, rest: &str, width: usize) -> String {
+pub(crate) fn wrap_with_prefix(text: &str, first: &str, rest: &str, width: usize) -> String {
     let mut cell = Table::new();
     cell.load_style(NOTHING)
         .force_no_tty()

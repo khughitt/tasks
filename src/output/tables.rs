@@ -281,28 +281,40 @@ fn frontier_evaluator_detail(fact: &crate::output::ActionEvidence) -> Option<Str
 
 fn dependency_tree_lines(
     node: &DependencyTreeNode,
-    depth: usize,
+    rails: &mut Vec<(bool, Option<Rgb>)>,
+    parent_rail: Option<Rgb>,
+    has_more: bool,
     painter: &Painter,
+    width: Option<usize>,
     rendered: &mut String,
 ) {
     use std::fmt::Write;
 
-    rendered.push_str(&"  ".repeat(depth));
+    let id_text = node.id.to_string();
+    let key_width = id_text
+        .len()
+        .max(node.edge.map_or(0, |edge| edge.as_str().len()));
+    let TreeGuides {
+        branch,
+        continuation,
+    } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
+
+    let mut body = String::new();
     if let Some(edge) = node.edge {
-        rendered.push_str(edge.as_str());
-        rendered.push(' ');
+        body.push_str(edge.as_str());
+        body.push(' ');
     }
-    rendered.push_str(&present::id(&node.id.to_string(), node.project_color).paint(painter));
+    body.push_str(&present::id(&id_text, node.project_color).paint(painter));
     match &node.state {
         DependencyTreeState::Expanded { title, status, .. }
         | DependencyTreeState::Reference { title, status } => {
             let status = present::status(*status).paint(painter);
-            write!(rendered, " {status} {title}").expect("write to String");
+            write!(body, " {status} {title}").expect("write to String");
             if matches!(node.state, DependencyTreeState::Reference { .. }) {
-                rendered.push_str(" (reference)");
+                body.push_str(" (reference)");
             }
             if node.execution.is_empty() {
-                rendered.push_str("  [pick_up inactive]");
+                body.push_str("  [pick_up inactive]");
             }
             for action in &node.execution {
                 match action.action {
@@ -312,33 +324,57 @@ fn dependency_tree_lines(
                         } else {
                             "held"
                         };
-                        write!(rendered, "  [pick_up {availability} on this host")
+                        write!(body, "  [pick_up {availability} on this host")
                             .expect("write to String");
                         for reason in &action.reasons {
-                            crate::show_text::append_action_reason(rendered, reason);
+                            crate::show_text::append_action_reason(&mut body, reason);
                         }
-                        rendered.push(']');
+                        body.push(']');
                     }
                     ActionKind::Resume => {
                         if let Some(reason) = action.reasons.iter().find(|reason| {
                             reason.code == "evidence_unknown" && reason.evidence["source"] == "park"
                         }) {
-                            rendered.push_str("  [resume park unknown on this host");
-                            crate::show_text::append_action_reason(rendered, reason);
-                            rendered.push(']');
+                            body.push_str("  [resume park unknown on this host");
+                            crate::show_text::append_action_reason(&mut body, reason);
+                            body.push(']');
                         }
                     }
                     _ => {}
                 }
             }
         }
-        DependencyTreeState::Unresolved => rendered.push_str(" unresolved"),
+        DependencyTreeState::Unresolved => body.push_str(" unresolved"),
     }
-    rendered.push('\n');
-    if let DependencyTreeState::Expanded { children, .. } = &node.state {
-        for child in children {
-            dependency_tree_lines(child, depth + 1, painter, rendered);
+    match width {
+        Some(width) => rendered.push_str(&crate::table::wrap_with_prefix(
+            &body,
+            &branch,
+            &continuation,
+            width.max(key_width),
+        )),
+        None => {
+            rendered.push_str(&branch);
+            rendered.push_str(&body);
+            rendered.push('\n');
         }
+    }
+    if let DependencyTreeState::Expanded { children, .. } = &node.state {
+        rails.push((has_more, parent_rail));
+        let own_rail = node.project_color;
+        for (index, child) in children.iter().enumerate() {
+            let child_has_more = index + 1 < children.len();
+            dependency_tree_lines(
+                child,
+                rails,
+                own_rail,
+                child_has_more,
+                painter,
+                width,
+                rendered,
+            );
+        }
+        rails.pop();
     }
 }
 
@@ -1308,7 +1344,15 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::DependencyTree(o) => {
             let mut rendered = String::new();
             if let Some(root) = &o.root {
-                dependency_tree_lines(root, 0, painter, &mut rendered);
+                dependency_tree_lines(
+                    root,
+                    &mut Vec::new(),
+                    None,
+                    false,
+                    painter,
+                    layout.width,
+                    &mut rendered,
+                );
             }
             rendered
         }
@@ -1918,6 +1962,45 @@ fn heading_hue(row: &TaskSummary, role: Role) -> Option<Rgb> {
     }
 }
 
+struct TreeGuides {
+    branch: String,
+    continuation: String,
+}
+
+fn tree_guides(
+    rails: &[(bool, Option<Rgb>)],
+    parent_rail: Option<Rgb>,
+    has_more: bool,
+    key_width: usize,
+    width: Option<usize>,
+    painter: &Painter,
+) -> TreeGuides {
+    let depth = rails.len();
+    let visible_depth = width.map_or(depth, |width| {
+        depth.min(width.saturating_sub(key_width) / 3)
+    });
+    let mut guides = String::new();
+    for (col_idx, &(ancestor_has_more, color)) in rails
+        .iter()
+        .enumerate()
+        .skip((depth + 1).saturating_sub(visible_depth))
+    {
+        let seg = if ancestor_has_more { "│  " } else { "   " };
+        guides.push_str(&present::tree_guide(seg, color, col_idx).paint(painter));
+    }
+    let guide = |segment: &str| {
+        if visible_depth == 0 {
+            String::new()
+        } else {
+            present::tree_guide(segment, parent_rail, depth).paint(painter)
+        }
+    };
+    TreeGuides {
+        branch: format!("{guides}{}", guide(if has_more { "├─ " } else { "└─ " })),
+        continuation: format!("{guides}{}", guide(if has_more { "│  " } else { "   " })),
+    }
+}
+
 /// `rails` holds, per ancestor depth, whether that ancestor has later siblings and the
 /// colour of the rail connecting them (its parent's): a lane's rails take the project
 /// colour, rails inside a top-level goal's subtree that goal's hue.
@@ -1939,27 +2022,10 @@ fn tree_rows(
         let has_more = index + 1 < nodes.len();
         let summary = &node.summary;
         let key_width = lead + pad.len() + summary.id.len();
-        let visible_depth = width.map_or(depth, |width| {
-            depth.min(width.saturating_sub(key_width) / 3)
-        });
-        let mut guides = String::new();
-        for (col_idx, &(ancestor_has_more, color)) in rails
-            .iter()
-            .enumerate()
-            .skip((depth + 1).saturating_sub(visible_depth))
-        {
-            let seg = if ancestor_has_more { "│  " } else { "   " };
-            guides.push_str(&present::tree_guide(seg, color, col_idx).paint(painter));
-        }
-        let guide = |segment: &str| {
-            if visible_depth == 0 {
-                String::new()
-            } else {
-                present::tree_guide(segment, parent_rail, depth).paint(painter)
-            }
-        };
-        let branch = format!("{guides}{}", guide(if has_more { "├─ " } else { "└─ " }));
-        let continuation = format!("{guides}{}", guide(if has_more { "│  " } else { "   " }));
+        let TreeGuides {
+            branch,
+            continuation,
+        } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
         let role = heading_role(summary);
         let own_rail = match role {
             Some(Role::GoalHeading) => summary
@@ -3794,5 +3860,354 @@ mod tests {
             assert!(!heading_line.contains("xx-00000a"), "{heading_line}");
             assert!(row_line.contains("empty"), "{row_line}");
         }
+    }
+
+    #[test]
+    fn dependency_tree_renders_multi_depth_branch_guides_and_colors() {
+        use crate::model::{Status, TaskId};
+        use crate::output::{
+            ActionActor, ActionEvidence, ActionExplanation, ActionKind, DependencyTreeNode,
+            DependencyTreeOut, DependencyTreeState, TreeEdge,
+        };
+        use serde_json::json;
+
+        let id = |s: &str| TaskId::parse(s).unwrap();
+        let held = |dep: &str| {
+            vec![ActionExplanation {
+                action: ActionKind::PickUp,
+                actor: ActionActor::Agent,
+                available: false,
+                reasons: vec![ActionEvidence {
+                    code: "dependency_open",
+                    evidence: json!({ "task": dep }),
+                }],
+                signals: vec![],
+                subject: None,
+                window: None,
+            }]
+        };
+        let available = || {
+            vec![ActionExplanation {
+                action: ActionKind::PickUp,
+                actor: ActionActor::Agent,
+                available: true,
+                reasons: vec![],
+                signals: vec![],
+                subject: None,
+                window: None,
+            }]
+        };
+
+        let sci = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let fam = crate::palette::Rgb::parse_hex("#d19a66").unwrap();
+
+        let tree = Output::DependencyTree(DependencyTreeOut {
+            root: Some(DependencyTreeNode {
+                id: id("sci-000001"),
+                edge: None,
+                project_color: Some(sci),
+                execution: held("sci-000003"),
+                state: DependencyTreeState::Expanded {
+                    title: "Root".into(),
+                    status: Status::Todo,
+                    children: vec![
+                        DependencyTreeNode {
+                            id: id("sci-000002"),
+                            edge: Some(TreeEdge::Child),
+                            project_color: Some(sci),
+                            execution: held("fam-000001"),
+                            state: DependencyTreeState::Expanded {
+                                title: "Child".into(),
+                                status: Status::Todo,
+                                children: vec![
+                                    DependencyTreeNode {
+                                        id: id("fam-000001"),
+                                        edge: Some(TreeEdge::Dependency),
+                                        project_color: Some(fam),
+                                        execution: held("sci-000003"),
+                                        state: DependencyTreeState::Expanded {
+                                            title: "Foreign piece".into(),
+                                            status: Status::Todo,
+                                            children: vec![
+                                                DependencyTreeNode {
+                                                    id: id("sci-000003"),
+                                                    edge: Some(TreeEdge::Dependency),
+                                                    project_color: Some(sci),
+                                                    execution: held("sci-000005"),
+                                                    state: DependencyTreeState::Expanded {
+                                                        title: "Shared prerequisite".into(),
+                                                        status: Status::Blocked,
+                                                        children: vec![DependencyTreeNode {
+                                                            id: id("sci-000005"),
+                                                            edge: Some(TreeEdge::Dependency),
+                                                            project_color: Some(sci),
+                                                            execution: available(),
+                                                            state: DependencyTreeState::Expanded {
+                                                                title: "Deep leaf".into(),
+                                                                status: Status::Todo,
+                                                                children: vec![],
+                                                            },
+                                                        }],
+                                                    },
+                                                },
+                                                DependencyTreeNode {
+                                                    id: id("fam-000002"),
+                                                    edge: Some(TreeEdge::Dependency),
+                                                    project_color: Some(fam),
+                                                    execution: available(),
+                                                    state: DependencyTreeState::Expanded {
+                                                        title: "Fork sibling".into(),
+                                                        status: Status::Todo,
+                                                        children: vec![],
+                                                    },
+                                                },
+                                            ],
+                                        },
+                                    },
+                                    DependencyTreeNode {
+                                        id: id("sci-000006"),
+                                        edge: Some(TreeEdge::Dependency),
+                                        project_color: Some(sci),
+                                        execution: available(),
+                                        state: DependencyTreeState::Expanded {
+                                            title: "Second dep of child".into(),
+                                            status: Status::Todo,
+                                            children: vec![],
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                        DependencyTreeNode {
+                            id: id("sci-000003"),
+                            edge: Some(TreeEdge::Dependency),
+                            project_color: Some(sci),
+                            execution: held("sci-000005"),
+                            state: DependencyTreeState::Reference {
+                                title: "Shared prerequisite".into(),
+                                status: Status::Blocked,
+                            },
+                        },
+                        DependencyTreeNode {
+                            id: id("zzz-000001"),
+                            edge: Some(TreeEdge::Dependency),
+                            project_color: None,
+                            execution: vec![],
+                            state: DependencyTreeState::Unresolved,
+                        },
+                    ],
+                },
+            }),
+            warnings: vec![],
+        });
+
+        let rendered = pretty(&tree, &plain(), &crate::table::Layout::default());
+        let expected = "\
+sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
+├─ child sci-000002 todo Child  [pick_up held on this host  dependency_open fam-000001]
+│  ├─ dependency fam-000001 todo Foreign piece  [pick_up held on this host  dependency_open sci-000003]
+│  │  ├─ dependency sci-000003 blocked Shared prerequisite  [pick_up held on this host  dependency_open sci-000005]
+│  │  │  └─ dependency sci-000005 todo Deep leaf  [pick_up available on this host]
+│  │  └─ dependency fam-000002 todo Fork sibling  [pick_up available on this host]
+│  └─ dependency sci-000006 todo Second dep of child  [pick_up available on this host]
+├─ dependency sci-000003 blocked Shared prerequisite (reference)  [pick_up held on this host  dependency_open sci-000005]
+└─ dependency zzz-000001 unresolved
+";
+        assert_eq!(rendered, expected);
+
+        let palette = crate::palette::Palette::parse("fg=#e5e3d7 bg=#13140d cyan=#00d7ff").unwrap();
+        let scale = crate::style::TreeScale::new(&palette);
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false).with_tree_scale(scale);
+        let colored = pretty(&tree, &painter, &crate::table::Layout::default());
+        let (_, deep_line) = line_with(&colored, "Deep leaf");
+        let c1 = scale.color(Some(sci), 1);
+        let c2 = scale.color(Some(sci), 2);
+        let c3 = scale.color(Some(fam), 3);
+        let c4 = scale.color(Some(sci), 4);
+        let expected_prefix = format!(
+            "\x1b[38;2;{};{};{}m│  \x1b[0m\x1b[38;2;{};{};{}m│  \x1b[0m\x1b[38;2;{};{};{}m│  \x1b[0m\x1b[38;2;{};{};{}m└─ \x1b[0m",
+            c1.r, c1.g, c1.b, c2.r, c2.g, c2.b, c3.r, c3.g, c3.b, c4.r, c4.g, c4.b
+        );
+        assert!(deep_line.starts_with(&expected_prefix), "{deep_line:?}");
+    }
+
+    #[test]
+    fn dependency_tree_wraps_long_rows_with_aligned_continuations() {
+        use crate::model::{Status, TaskId};
+        use crate::output::{
+            ActionActor, ActionEvidence, ActionExplanation, ActionKind, DependencyTreeNode,
+            DependencyTreeOut, DependencyTreeState, TreeEdge,
+        };
+        use serde_json::json;
+
+        let id = |s: &str| TaskId::parse(s).unwrap();
+        let held = |dep: &str| {
+            vec![ActionExplanation {
+                action: ActionKind::PickUp,
+                actor: ActionActor::Agent,
+                available: false,
+                reasons: vec![ActionEvidence {
+                    code: "dependency_open",
+                    evidence: json!({ "task": dep }),
+                }],
+                signals: vec![],
+                subject: None,
+                window: None,
+            }]
+        };
+        let strip_ansi = |text: &str| -> String {
+            let mut out = String::new();
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    for t in chars.by_ref() {
+                        if t.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let sci = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let tree = Output::DependencyTree(DependencyTreeOut {
+            root: Some(DependencyTreeNode {
+                id: id("sci-000001"),
+                edge: None,
+                project_color: Some(sci),
+                execution: held("sci-000003"),
+                state: DependencyTreeState::Expanded {
+                    title: "Root alpha beta gamma delta epsilon zeta eta theta".into(),
+                    status: Status::Todo,
+                    children: vec![
+                        DependencyTreeNode {
+                            id: id("sci-000002"),
+                            edge: Some(TreeEdge::Child),
+                            project_color: Some(sci),
+                            execution: held("fam-000001"),
+                            state: DependencyTreeState::Expanded {
+                                title: "First child alpha beta gamma delta epsilon zeta".into(),
+                                status: Status::Todo,
+                                children: vec![DependencyTreeNode {
+                                    id: id("fam-000001"),
+                                    edge: Some(TreeEdge::Dependency),
+                                    project_color: Some(sci),
+                                    execution: held("sci-000003"),
+                                    state: DependencyTreeState::Expanded {
+                                        title: "Nested dependency iota kappa lambda mu nu xi"
+                                            .into(),
+                                        status: Status::Todo,
+                                        children: vec![],
+                                    },
+                                }],
+                            },
+                        },
+                        DependencyTreeNode {
+                            id: id("sci-000003"),
+                            edge: Some(TreeEdge::Dependency),
+                            project_color: Some(sci),
+                            execution: held("sci-000005"),
+                            state: DependencyTreeState::Reference {
+                                title: "Last sibling omicron pi rho sigma tau upsilon".into(),
+                                status: Status::Blocked,
+                            },
+                        },
+                    ],
+                },
+            }),
+            warnings: vec![],
+        });
+
+        let layout = crate::table::Layout {
+            width: Some(52),
+            headers: false,
+        };
+        let palette = crate::palette::Palette::parse("fg=#e5e3d7 bg=#13140d cyan=#00d7ff").unwrap();
+        let scale = crate::style::TreeScale::new(&palette);
+        let colored = Painter::new(ColorMode::Always, Format::Pretty, false).with_tree_scale(scale);
+
+        for painter in [plain(), colored] {
+            let rendered = pretty(&tree, &painter, &layout);
+            for line in rendered.lines() {
+                assert!(
+                    crate::table::visible_width(line) <= 52,
+                    "line exceeds width 52:\n{line:?}\nfull:\n{rendered}"
+                );
+            }
+            let visible = strip_ansi(&rendered);
+            let lines: Vec<&str> = visible.lines().collect();
+            for line in &lines {
+                assert_eq!(*line, line.trim_end(), "trailing whitespace: {line:?}");
+            }
+            let first_child = lines
+                .iter()
+                .position(|line| line.starts_with("├─ child sci-000002"))
+                .expect("first child row");
+            let nested = lines
+                .iter()
+                .position(|line| line.starts_with("│  └─ dependency fam-000001"))
+                .expect("nested dependency row");
+            let last_sibling = lines
+                .iter()
+                .position(|line| line.starts_with("└─ dependency sci-000003"))
+                .expect("last sibling row");
+
+            assert!(first_child > 1, "root should wrap:\n{visible}");
+            for line in &lines[1..first_child] {
+                assert!(
+                    !line.starts_with(' ') && !line.starts_with('│'),
+                    "root continuation should align at column 0: {line:?}\n{visible}"
+                );
+            }
+            assert!(
+                nested > first_child + 1,
+                "first child should wrap:\n{visible}"
+            );
+            for line in &lines[first_child + 1..nested] {
+                let rest = line.strip_prefix("│  ").unwrap_or_else(|| {
+                    panic!(
+                        "non-last child continuation should carry `│  ` rail: {line:?}\n{visible}"
+                    )
+                });
+                assert!(
+                    !rest.starts_with(' '),
+                    "non-last child continuation should align after `│  `: {line:?}\n{visible}"
+                );
+            }
+            assert!(
+                last_sibling > nested + 1,
+                "nested row should wrap:\n{visible}"
+            );
+            for line in &lines[nested + 1..last_sibling] {
+                let rest = line.strip_prefix("│     ").unwrap_or_else(|| {
+                    panic!(
+                        "nested last-child continuation should carry `│     `: {line:?}\n{visible}"
+                    )
+                });
+                assert!(
+                    !rest.starts_with(' '),
+                    "nested last-child continuation should align after `│     `: {line:?}\n{visible}"
+                );
+            }
+            assert!(
+                lines.len() > last_sibling + 1,
+                "last sibling should wrap:\n{visible}"
+            );
+            for line in &lines[last_sibling + 1..] {
+                let rest = line.strip_prefix("   ").unwrap_or_else(|| {
+                    panic!("last sibling continuation should carry `   `: {line:?}\n{visible}")
+                });
+                assert!(
+                    !rest.starts_with(' '),
+                    "last sibling continuation should align with spaces, no rail: {line:?}\n{visible}"
+                );
+            }
+        }
+
+        // Unwrapped (piped) output keeps one line per node.
+        let piped = pretty(&tree, &plain(), &crate::table::Layout::default());
+        assert_eq!(piped.lines().count(), 4, "{piped}");
     }
 }

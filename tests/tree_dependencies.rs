@@ -119,18 +119,26 @@ fn crosses_projects_and_preserves_each_path_to_a_shared_prerequisite() {
     assert!(pretty.status.success(), "{pretty:?}");
     let pretty = String::from_utf8(pretty.stdout).unwrap();
     assert!(
-        pretty.contains("\n  child sci-000002 todo Child  [pick_up held on this host")
+        pretty.contains("\n├─ child sci-000006 todo Urgent child  [pick_up available on this host]\n")
+            && pretty.contains("\n├─ child sci-000002 todo Child  [pick_up held on this host")
             && pretty.contains(
-                "\n    dependency fam-000001 todo Foreign piece  [pick_up held on this host"
+                "\n│  └─ dependency fam-000001 todo Foreign piece  [pick_up held on this host"
+            )
+            && pretty.contains(
+                "\n│     └─ dependency sci-000003 blocked Local prerequisite  [pick_up held on this host"
+            )
+            && pretty.contains(
+                "\n│        └─ dependency sci-000005 todo Leaf  [pick_up available on this host]\n"
             ),
         "{pretty}"
     );
     assert!(
-        pretty.contains("\n  dependency sci-000003 blocked Local prerequisite (reference)  [pick_up held on this host"),
+        pretty.contains("\n├─ dependency sci-000003 blocked Local prerequisite (reference)  [pick_up held on this host"),
         "{pretty}"
     );
     assert!(
-        pretty.contains("\n  dependency zzz-000001 unresolved\n"),
+        pretty.contains("\n├─ dependency zzz-000001 unresolved\n")
+            && pretty.contains("\n└─ dependency fam-000099 unresolved\n"),
         "{pretty}"
     );
 
@@ -274,7 +282,12 @@ fn pretty_rows_show_pickup_reasons_and_unknown_resume_evidence() {
         };
         let rows: Vec<_> = pretty
             .lines()
-            .filter(|line| line.split_whitespace().nth(1) == Some(id))
+            .filter(|line| {
+                line.split_whitespace()
+                    .skip_while(|token| matches!(*token, "│" | "├─" | "└─"))
+                    .nth(1)
+                    == Some(id)
+            })
             .collect();
         assert_eq!(rows.len(), visits, "{pretty}");
         for row in rows {
@@ -337,6 +350,236 @@ fn validates_the_root_and_keeps_the_ordinary_tree_contract() {
     assert_eq!(root["child_count"], 1);
     assert_eq!(root["open_descendant_count"], 1);
     assert_eq!(root["children"][0]["id"], "sci-000002");
+}
+
+#[test]
+fn pretty_dependency_tree_guides_multi_depth_fork_and_narrow_width() {
+    let mut env = TestEnv::new();
+    let local = env.init("sci");
+    let foreign = env.init("fam");
+    record(
+        &local,
+        "sci-000001",
+        "Root goal with a long descriptive title for wrapping",
+        "status: todo\ndepends: [sci-000003, zzz-000001]\n",
+    );
+    record(
+        &local,
+        "sci-000002",
+        "Child branch with a long title that wraps at narrow width",
+        "status: todo\nparent: sci-000001\ndepends: [fam-000001, sci-000006]\n",
+    );
+    record(
+        &foreign,
+        "fam-000001",
+        "Foreign fork prerequisite with enough words to wrap cleanly",
+        "status: todo\ndepends: [sci-000003, fam-000002]\n",
+    );
+    record(
+        &local,
+        "sci-000003",
+        "Shared prerequisite shown expanded first then as a reference",
+        "status: blocked\ndepends: [sci-000005]\n",
+    );
+    record(
+        &local,
+        "sci-000005",
+        "Deep leaf",
+        "status: todo\ndepends: []\n",
+    );
+    record(
+        &foreign,
+        "fam-000002",
+        "Fork sibling",
+        "status: todo\ndepends: []\n",
+    );
+    record(
+        &local,
+        "sci-000006",
+        "Second dependency of child",
+        "status: todo\ndepends: []\n",
+    );
+
+    let json_out = env.json(&local, &["tree", "sci-000001", "--deps"]);
+    assert_eq!(
+        json_out["root"],
+        json!({
+            "id": "sci-000001",
+            "state": "expanded",
+            "title": "Root goal with a long descriptive title for wrapping",
+            "status": "todo",
+            "children": [
+                {
+                    "id": "sci-000002",
+                    "edge": "child",
+                    "state": "expanded",
+                    "title": "Child branch with a long title that wraps at narrow width",
+                    "status": "todo",
+                    "children": [
+                        {
+                            "id": "fam-000001",
+                            "edge": "dependency",
+                            "state": "expanded",
+                            "title": "Foreign fork prerequisite with enough words to wrap cleanly",
+                            "status": "todo",
+                            "children": [
+                                {
+                                    "id": "sci-000003",
+                                    "edge": "dependency",
+                                    "state": "expanded",
+                                    "title": "Shared prerequisite shown expanded first then as a reference",
+                                    "status": "blocked",
+                                    "children": [
+                                        {
+                                            "id": "sci-000005",
+                                            "edge": "dependency",
+                                            "state": "expanded",
+                                            "title": "Deep leaf",
+                                            "status": "todo",
+                                            "children": []
+                                        }
+                                    ]
+                                },
+                                {
+                                    "id": "fam-000002",
+                                    "edge": "dependency",
+                                    "state": "expanded",
+                                    "title": "Fork sibling",
+                                    "status": "todo",
+                                    "children": []
+                                }
+                            ]
+                        },
+                        {
+                            "id": "sci-000006",
+                            "edge": "dependency",
+                            "state": "expanded",
+                            "title": "Second dependency of child",
+                            "status": "todo",
+                            "children": []
+                        }
+                    ]
+                },
+                {
+                    "id": "sci-000003",
+                    "edge": "dependency",
+                    "state": "reference",
+                    "title": "Shared prerequisite shown expanded first then as a reference",
+                    "status": "blocked"
+                },
+                {
+                    "id": "zzz-000001",
+                    "edge": "dependency",
+                    "state": "unresolved"
+                }
+            ]
+        })
+    );
+
+    let piped = env
+        .cmd(&local)
+        .args([
+            "tree",
+            "sci-000001",
+            "--deps",
+            "--pretty",
+            "--color",
+            "never",
+        ])
+        .output()
+        .unwrap();
+    assert!(piped.status.success(), "{piped:?}");
+    let piped = String::from_utf8(piped.stdout).unwrap();
+    let piped_lines: Vec<&str> = piped.trim_end().lines().collect();
+    assert_eq!(piped_lines.len(), 9, "{piped}");
+    assert!(piped_lines[0].starts_with("sci-000001 todo "));
+    assert!(piped_lines[1].starts_with("├─ child sci-000002 todo "));
+    assert!(piped_lines[2].starts_with("│  ├─ dependency fam-000001 todo "));
+    assert!(piped_lines[3].starts_with("│  │  ├─ dependency sci-000003 blocked "));
+    assert!(piped_lines[4].starts_with("│  │  │  └─ dependency sci-000005 todo Deep leaf"));
+    assert!(piped_lines[5].starts_with("│  │  └─ dependency fam-000002 todo Fork sibling"));
+    assert!(
+        piped_lines[6].starts_with("│  └─ dependency sci-000006 todo Second dependency of child")
+    );
+    assert!(
+        piped_lines[7].starts_with("├─ dependency sci-000003 blocked ")
+            && piped_lines[7].contains("(reference)")
+    );
+    assert_eq!(piped_lines[8], "└─ dependency zzz-000001 unresolved");
+
+    let narrow = env
+        .cmd(&local)
+        .env("COLUMNS", "52")
+        .args([
+            "tree",
+            "sci-000001",
+            "--deps",
+            "--pretty",
+            "--color",
+            "never",
+        ])
+        .output()
+        .unwrap();
+    assert!(narrow.status.success(), "{narrow:?}");
+    let narrow = String::from_utf8(narrow.stdout).unwrap();
+    let lines: Vec<&str> = narrow.trim_end().lines().collect();
+    assert!(lines.len() > 9, "narrow output should wrap:\n{narrow}");
+    for line in &lines {
+        assert!(
+            line.chars().count() <= 52,
+            "line too wide ({}): {line:?}\n{narrow}",
+            line.chars().count()
+        );
+        assert_eq!(*line, line.trim_end(), "trailing whitespace: {line:?}");
+    }
+    let child_idx = lines
+        .iter()
+        .position(|l| l.starts_with("├─ child sci-000002"))
+        .unwrap();
+    let fam_idx = lines
+        .iter()
+        .position(|l| l.starts_with("│  ├─ dependency fam-000001"))
+        .unwrap();
+    let shared_idx = lines
+        .iter()
+        .position(|l| l.starts_with("│  │  ├─ dependency sci-000003"))
+        .unwrap();
+    let leaf_idx = lines
+        .iter()
+        .position(|l| l.starts_with("│  │  │  └─ dependency sci-000005"))
+        .unwrap();
+    let ref_idx = lines
+        .iter()
+        .position(|l| l.starts_with("├─ dependency sci-000003"))
+        .unwrap();
+    let unresolved_idx = lines
+        .iter()
+        .position(|l| *l == "└─ dependency zzz-000001 unresolved")
+        .unwrap();
+    for line in &lines[child_idx + 1..fam_idx] {
+        assert!(
+            line.starts_with("│  "),
+            "child continuation: {line:?}\n{narrow}"
+        );
+    }
+    for line in &lines[fam_idx + 1..shared_idx] {
+        assert!(
+            line.starts_with("│  │  "),
+            "fam continuation: {line:?}\n{narrow}"
+        );
+    }
+    for line in &lines[shared_idx + 1..leaf_idx] {
+        assert!(
+            line.starts_with("│  │  │  "),
+            "shared continuation: {line:?}\n{narrow}"
+        );
+    }
+    for line in &lines[ref_idx + 1..unresolved_idx] {
+        assert!(
+            line.starts_with("│  "),
+            "reference continuation: {line:?}\n{narrow}"
+        );
+    }
 }
 
 fn frontier_row<'a>(
