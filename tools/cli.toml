@@ -743,6 +743,7 @@ options = [
   { names = ["--awaiting-user"], value = "none" },
   { names = ["--expect-task-revision"], value = "string" },
   { names = ["--expect-task-children-revision"], value = "string" },
+  { names = ["--expect-task-parent-revision"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -3869,6 +3870,7 @@ options = [
   { names = ["--artifact"], value = "path" },
   { names = ["--apply"], value = "none" },
   { names = ["--qualification"], value = "path" },
+  { names = ["--observations"], value = "path" },
   { names = ["--session-mode"], value = "string" },
   { names = ["--event"], value = "string", repeatable = true },
 ]
@@ -3954,6 +3956,70 @@ summary = "Withdraw a pending question"
 args = [{ name = "id", value = "string", required = true }]
 
 options = [{ names = ["--reason"], value = "enum", values = ["user", "asker"] }]
+
+[[cli.relay.commands]]
+path = ["quiet-host"]
+summary = "Manage quiet-host holds"
+output = "none"
+
+[[cli.relay.commands]]
+path = ["quiet-host", "open"]
+summary = "Open a local quiet-host hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--deadline"], value = "int", required = true }, { names = ["--expires-at"], value = "int", required = true }, { names = ["--exemption"], value = "path" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "extend"]
+summary = "Extend a quiet-host hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--operation-id"], value = "string" }, { names = ["--revision"], value = "int", required = true }, { names = ["--expires-at"], value = "int", required = true }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "close"]
+summary = "Release a quiet-host hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "lookup"]
+summary = "Return current quiet-host obligations for a registry identity"
+output = "json"
+args = [{ name = "agent-id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "status"]
+summary = "Inspect a quiet-host hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--verified"], value = "none" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "watch"]
+summary = "Watch quiet-host status"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "received"]
+summary = "Acknowledge receipt of a quiet-host hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "check"]
+summary = "Check the caller’s quiet-host evidence"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "wait"]
+summary = "Wait for authoritative quiet-host release"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--slice-ms"], value = "int" }, { names = ["--attachment-id"], value = "string" }]
 
 [[cli.relay.commands]]
 path = ["addressed"]
