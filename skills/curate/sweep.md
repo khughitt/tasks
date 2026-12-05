@@ -329,9 +329,16 @@ A sweep never scopes: it does not promote, brief or mark an idea reviewed.
   and relay the current proposal, including whether it names this sweep. Apply the checks
   below to that proposal. The sampler's `sample_recent` reason alone does not affect the
   sweep's pool or verdicts.
-  - If the proposal is to drop it as stale or duplicate, re-check the evidence; when it
-    holds and no guard applies, carry it out (verdict `stale` or `duplicate`, action
-    `closed`).
+  - If a duplicate proposal names a survivor that has since closed, never close it
+    as a duplicate of that survivor. Reassess whether the task is stale on current
+    evidence. If a commit shows the survivor delivered what the task asks for, or
+    current evidence shows the premise is gone, apply all stale-closure guards.
+    When the guards permit, close as `stale` and cite the evidence and the survivor's
+    closing status in the drop message. Otherwise leave the task untouched and relay
+    the proposal and the survivor's status with verdict `pending`.
+  - For other proposals to drop as stale or duplicate, re-check the evidence; when
+    it holds and no guard applies, carry it out (verdict `stale` or `duplicate`,
+    action `closed`).
   - Otherwise write nothing to the task: verdict `pending`, and the proposal is relayed
     in the report.
   - A named decision (`origin: curate`) or legacy proposal note that names this sweep's
