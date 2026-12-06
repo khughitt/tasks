@@ -3604,8 +3604,10 @@ fn ordinary_pretty_tables_mark_a_quiet_park_until_it_is_resumed_or_reparked() {
     park(&[
         "--reason",
         "quiet",
-        "--needs",
-        "headless",
+        "--require",
+        "idle",
+        "--require",
+        "tty",
         "--minutes",
         "50",
     ]);
@@ -3696,8 +3698,10 @@ fn a_quiet_park_records_its_recipe_in_the_entry_the_note_and_every_park_view() {
             "log out, then run the power capture",
             "--reason",
             "quiet",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
             "--minutes",
             "90",
         ])
@@ -3766,12 +3770,12 @@ fn quiet_park_flags_are_validated_together() {
             .contains("--minutes on park needs --reason quiet"),
         "{err}"
     );
-    let err = error_of(&env, &sci, &["park", &id, "x", "--needs", "idle"]);
+    let err = error_of(&env, &sci, &["park", &id, "x", "--require", "idle"]);
     assert!(
         err["error"]["detail"]
             .as_str()
             .unwrap()
-            .contains("--needs on park needs --reason quiet"),
+            .contains("--require on park needs --reason quiet"),
         "{err}"
     );
     let err = error_of(
@@ -3794,7 +3798,8 @@ fn quiet_park_flags_are_validated_together() {
             .contains("--minutes on park needs --reason quiet"),
         "{err}"
     );
-    let err = env.usage(
+    let err = error_of(
+        &env,
         &sci,
         &[
             "park",
@@ -3804,12 +3809,13 @@ fn quiet_park_flags_are_validated_together() {
             "quiet",
             "--minutes",
             "10",
-            "--needs",
+            "--require",
             "sometimes",
         ],
     );
+    let detail = err["error"]["detail"].as_str().unwrap();
     assert!(
-        err.contains("--needs") && err.contains("idle, headless"),
+        detail.contains("--require") && detail.contains("\"sometimes\"") && detail.contains("idle"),
         "{err}"
     );
     let err = error_of(
@@ -12705,8 +12711,10 @@ fn quiet_lists_quiet_parks_across_projects_by_priority_then_park_time() {
             "quiet",
             "--minutes",
             "45",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
         ])
         .assert()
         .success();
@@ -20286,22 +20294,6 @@ fn cli_vocabulary_enum_baselines_cover_every_enum_row() {
                 "capability",
                 "--complexity",
                 "high",
-            ],
-        ),
-        (
-            (vec!["park"], "--needs"),
-            vec![
-                "park",
-                i,
-                "step",
-                "--reason",
-                "quiet",
-                "--waiting-on",
-                "user",
-                "--minutes",
-                "5",
-                "--needs",
-                "idle",
             ],
         ),
         (

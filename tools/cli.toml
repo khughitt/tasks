@@ -844,7 +844,8 @@ options = [
   { names = ["--waiting-on"], value = "enum", values = ["agent", "user"], default = "agent" },
   { names = ["--reason"], value = "enum", values = ["review", "decision", "approval", "environment", "dependency", "session", "capability", "quiet"] },
   { names = ["--complexity"], value = "enum", values = ["low", "mid", "high"] },
-  { names = ["--needs"], value = "enum", values = ["idle", "headless"] },
+  { names = ["--require"], value = "string", repeatable = true },
+  { names = ["--pin"], value = "string", repeatable = true },
   { names = ["--minutes"], value = "int" },
   { names = ["--decision"], value = "string" },
   { names = ["--decision-kind"], value = "enum", values = ["drop", "suggestion", "question", "approval"] },
@@ -1031,6 +1032,11 @@ options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
+  { names = ["--overnight"], value = "none" },
+  { names = ["--require"], value = "string", repeatable = true },
+  { names = ["--host"], value = "string" },
+  { names = ["--stale"], value = "none" },
+  { names = ["--valid-only"], value = "none" },
 ]
 
 [[cli.tasks.commands]]
@@ -1248,6 +1254,7 @@ path = ["index"]
 summary = "index local harness transcripts"
 options = [
   { names = ["--full"], value = "none" },
+  { names = ["--restamp-budget"], value = "string" },
   { names = ["--replay"], value = "path", arity = "2", repeatable = true },
   { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy"], repeatable = false },
   { shared = "project", role = "select", value = "string", repeatable = false },
@@ -1715,6 +1722,58 @@ summary = "Render the human-readable pilot diagnostics and evaluation report"
 options = [
   { names = ["--mode"], value = "string", default = "pilot" },
   { names = ["--output-dir"], value = "path" },
+]
+
+[[cli.lit.commands]]
+path = ["links"]
+summary = "Article-dataset links from repository records and text mining"
+options = [
+  { shared = "config", value = "path", default = "lit.toml" },
+]
+
+[[cli.lit.commands]]
+path = ["links", "fetch"]
+summary = "Snapshot the two link sources whole, with their identity"
+options = [
+  { names = ["--snapshot"], value = "string", required = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "build"]
+summary = "Build the link tables from a complete snapshot and a finalized world build"
+options = [
+  { names = ["--snapshot"], value = "string", required = true },
+  { names = ["--world"], value = "string", required = true },
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--builds-dir"], value = "path", default = "builds" },
+]
+
+[[cli.lit.commands]]
+path = ["links", "check"]
+verb = "check"
+summary = "Verify a links build's manifest, hashes, columns, and derived counts"
+options = [
+  { names = ["--date"], value = "string", required = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "list"]
+verb = "list"
+summary = "List the link rows matching accessions or article identifiers"
+options = [
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--accession"], value = "string", repeatable = true },
+  { names = ["--pmid"], value = "string", repeatable = true },
+  { names = ["--pmcid"], value = "string", repeatable = true },
+  { names = ["--doi"], value = "string", repeatable = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "describe"]
+summary = "Print the links report, with the rule measurement when labels are given"
+options = [
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--labels"], value = "path" },
 ]
 
 # ---- quarry
@@ -2207,6 +2266,7 @@ path = ["reservation-statement"]
 summary = "Check a reservation chain's checked-in statement against its current records and the exposure they have not considered"
 options = [
   { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -3970,6 +4030,70 @@ args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--reason"], value = "enum", values = ["user", "asker"] }]
 
 [[cli.relay.commands]]
+path = ["broadcast"]
+summary = "Send and reconcile local broadcasts"
+output = "none"
+
+[[cli.relay.commands]]
+path = ["broadcast", "open"]
+summary = "Issue a broadcast from a proposal file"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--file"], value = "path", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "lookup"]
+summary = "Find broadcasts awaiting receipt by this session"
+output = "json"
+
+[[cli.relay.commands]]
+path = ["broadcast", "read"]
+summary = "Read a broadcast addressed to this session"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "received"]
+summary = "Acknowledge receipt of a broadcast"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "accept"]
+summary = "Accept a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "decline"]
+summary = "Decline a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }, { names = ["--reason"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "status"]
+summary = "Inspect broadcast progress and coverage"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "check"]
+summary = "Ask HQ to verify a writer hold row"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--recipient"], value = "path" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "close"]
+summary = "Withdraw a notice or request release of a writer hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
 path = ["quiet-host"]
 summary = "Manage quiet-host holds"
 output = "none"
@@ -4104,6 +4228,7 @@ args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"]
 path = ["addressed", "stop"]
 summary = "Present queued addressed questions at an eligible Claude Code Stop"
 protocol = "relay guard: stdout is the reply"
+options = [{ names = ["--include-broadcasts"], value = "none" }]
 
 [[cli.relay.commands]]
 path = ["peer"]

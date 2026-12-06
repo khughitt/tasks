@@ -7,6 +7,7 @@
 //! docs/specs/2026-12-06-park-run-conditions-design.md §6.
 
 use crate::claims::Park;
+use crate::error::{Error, Result};
 use crate::model::TaskId;
 use crate::registry::Registry;
 use crate::repo::Kind;
@@ -390,38 +391,58 @@ impl PinCache {
             .pins
             .iter()
             .map(|pin| {
-                let verdict = self.evaluate_pin(task_id, pin, park, registry, current_host);
-                ValidityCheck::Pin {
-                    status: verdict.status,
-                    project: pin.project.clone(),
-                    ref_name: pin.ref_name.clone(),
-                    commit: pin.commit.clone(),
-                    paths: pin.paths.clone(),
-                    observed_commit: verdict.observed,
-                    reason: verdict.reason,
-                    changed_paths: verdict.changed_paths,
-                    changed_paths_truncated: verdict.truncated,
-                }
+                self.check_pin(
+                    task_id,
+                    pin,
+                    &park.host,
+                    Path::new(&park.worktree),
+                    registry,
+                    current_host,
+                )
             })
             .collect();
         ParkValidity::of(checks)
+    }
+
+    fn check_pin(
+        &mut self,
+        task_id: Option<&TaskId>,
+        pin: &RefPin,
+        parked_on: &str,
+        worktree: &Path,
+        registry: &Registry,
+        current_host: &str,
+    ) -> ValidityCheck {
+        let verdict = self.evaluate_pin(task_id, pin, parked_on, worktree, registry, current_host);
+        ValidityCheck::Pin {
+            status: verdict.status,
+            project: pin.project.clone(),
+            ref_name: pin.ref_name.clone(),
+            commit: pin.commit.clone(),
+            paths: pin.paths.clone(),
+            observed_commit: verdict.observed,
+            reason: verdict.reason,
+            changed_paths: verdict.changed_paths,
+            changed_paths_truncated: verdict.truncated,
+        }
     }
 
     fn evaluate_pin(
         &mut self,
         task_id: Option<&TaskId>,
         pin: &RefPin,
-        park: &Park,
+        parked_on: &str,
+        worktree: &Path,
         registry: &Registry,
         current_host: &str,
     ) -> Verdict {
-        if park.host != current_host {
+        if parked_on != current_host {
             return Verdict::unknown(PinInvalidReason::OtherHost, None);
         }
         let Some(task_id) = task_id else {
             return Verdict::unknown(PinInvalidReason::RepoUnreachable, None);
         };
-        let dir = match self.repo_dir(task_id, pin, park, registry) {
+        let dir = match self.repo_dir(task_id, pin, worktree, registry) {
             Ok(dir) => dir,
             Err(reason) => return Verdict::unknown(reason, None),
         };
@@ -469,9 +490,9 @@ impl PinCache {
         &mut self,
         task_id: &TaskId,
         pin: &RefPin,
-        park: &Park,
+        worktree: &Path,
         registry: &Registry,
-    ) -> Result<PathBuf, PinInvalidReason> {
+    ) -> std::result::Result<PathBuf, PinInvalidReason> {
         match &pin.project {
             Some(prefix) => match self.locate(registry, registry.canonical_prefix(prefix)) {
                 Located::Found { checkout, .. } => Ok(checkout),
@@ -479,7 +500,6 @@ impl PinCache {
                 Located::Failed => Err(PinInvalidReason::CheckFailed),
             },
             None => {
-                let worktree = PathBuf::from(&park.worktree);
                 let prefix = registry.canonical_id(task_id).prefix;
                 match self.locate(registry, &prefix) {
                     Located::Found {
@@ -488,7 +508,7 @@ impl PinCache {
                         checkout,
                     } if root == worktree => Ok(checkout),
                     Located::Failed => Err(PinInvalidReason::CheckFailed),
-                    _ => Ok(worktree),
+                    _ => Ok(worktree.to_path_buf()),
                 }
             }
         }
@@ -655,6 +675,201 @@ impl PinCache {
             truncated,
             ..Verdict::invalidated(PinInvalidReason::PathsChanged, Some(observed))
         }
+    }
+}
+
+/// A `--pin` value: `[project:]<ref>@<commit>[:<path>[,<path>...]]`. The commit may still be
+/// short; `validate_pins_for_park` expands it. A named project must be registered, and is
+/// stored under its current prefix.
+fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
+    let refuse = |detail: &str| Error::Validation(format!("--pin {spec:?}: {detail}"));
+    let (left, right) = match spec.split_once('@') {
+        Some((left, right)) if !right.contains('@') => (left, right),
+        _ => {
+            return Err(refuse(
+                "expected [project:]<ref>@<commit>[:<path>,...] with exactly one '@'",
+            ));
+        }
+    };
+    let (project, ref_name) = match left.split_once(':') {
+        Some((project, ref_name)) => (Some(project), ref_name),
+        None => (None, left),
+    };
+    let project = match project {
+        None => None,
+        Some("") => return Err(refuse("the project before ':' is empty")),
+        Some(prefix) => {
+            let canonical = registry.canonical_prefix(prefix);
+            if registry.project_root(canonical).is_none() {
+                return Err(refuse(&format!("project {prefix:?} is not registered")));
+            }
+            Some(canonical.to_string())
+        }
+    };
+    if ref_name.is_empty()
+        || ref_name.starts_with('-')
+        || ref_name.contains("..")
+        || ref_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(refuse(
+            "the ref is empty, starts with '-', contains '..', or holds whitespace or control characters",
+        ));
+    }
+    let (commit, paths) = match right.split_once(':') {
+        Some((commit, paths)) => (commit, Some(paths)),
+        None => (right, None),
+    };
+    if !(7..=40).contains(&commit.len())
+        || !commit
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(refuse("the commit is 7 to 40 lowercase hex digits"));
+    }
+    let paths = match paths {
+        None => Vec::new(),
+        Some(paths) => paths
+            .split(',')
+            .map(|path| {
+                if !is_watched_path(path) {
+                    return Err(refuse(&format!(
+                        "watched path {path:?} must be relative, with no '.', '..' or empty segment, no ':', and not start with '-'"
+                    )));
+                }
+                Ok(path.to_string())
+            })
+            .collect::<Result<BTreeSet<_>>>()?
+            .into_iter()
+            .collect(),
+    };
+    Ok(RefPin {
+        project,
+        ref_name: ref_name.to_string(),
+        commit: commit.to_string(),
+        paths,
+    })
+}
+
+fn is_watched_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.starts_with('-')
+        && !path.contains(':')
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// Every `--pin` of one park, parsed; two pins on one `(project, ref)` are refused, since
+/// their watched paths belong on a single pin.
+fn parse_pins(specs: &[String], registry: &Registry) -> Result<Vec<RefPin>> {
+    let mut seen = BTreeSet::new();
+    specs
+        .iter()
+        .map(|spec| {
+            let pin = parse_pin(spec, registry)?;
+            if !seen.insert((pin.project.clone(), pin.ref_name.clone())) {
+                let name = match &pin.project {
+                    Some(project) => format!("{project}:{}", pin.ref_name),
+                    None => pin.ref_name.clone(),
+                };
+                return Err(Error::Validation(format!(
+                    "--pin {name} is given twice; list its watched paths on one --pin"
+                )));
+            }
+            Ok(pin)
+        })
+        .collect()
+}
+
+/// The pins a new park may declare: each `--pin` parsed, its commit expanded to the full
+/// SHA, and its checkout, commit and ref all confirmed in Git. A pin that is already
+/// invalidated or unverifiable is refused, so a stale or unreadable grant is never queued.
+/// `local_checkout` is where a pin without a project looks: the code working tree the
+/// command ran in, else the project's checkout (spec §6.1). The refusal is written before
+/// anything else of the park is.
+pub fn validate_pins_for_park(
+    specs: &[String],
+    registry: &Registry,
+    task_id: &TaskId,
+    local_checkout: &Path,
+    host: &str,
+) -> Result<Vec<RefPin>> {
+    let mut cache = PinCache::new();
+    parse_pins(specs, registry)?
+        .into_iter()
+        .zip(specs)
+        .map(|(pin, spec)| cache.verify_new_pin(task_id, pin, spec, local_checkout, registry, host))
+        .collect()
+}
+
+impl PinCache {
+    fn verify_new_pin(
+        &mut self,
+        task_id: &TaskId,
+        mut pin: RefPin,
+        spec: &str,
+        local_checkout: &Path,
+        registry: &Registry,
+        host: &str,
+    ) -> Result<RefPin> {
+        let refuse = |detail: String| Error::Validation(format!("--pin {spec:?}: {detail}"));
+        let dir = self
+            .repo_dir(task_id, &pin, local_checkout, registry)
+            .map_err(|reason| {
+                refuse(format!("its checkout cannot be used ({})", reason.as_str()))
+            })?;
+        match self.repo_root(&dir) {
+            RepoRoot::Verified => {}
+            RepoRoot::Unreachable => {
+                return Err(refuse(format!(
+                    "{} is not a Git checkout root",
+                    dir.display()
+                )));
+            }
+            RepoRoot::CheckFailed => {
+                return Err(refuse(format!("Git could not check {}", dir.display())));
+            }
+        }
+        let wanted = format!("{}^{{commit}}", pin.commit);
+        pin.commit = match self.git(&dir, &["rev-parse", "--verify", "--quiet", &wanted]) {
+            Some(run) if run.succeeded() => run.commit(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            refuse(format!(
+                "commit {} is not a known, unambiguous commit of {}",
+                pin.commit,
+                dir.display()
+            ))
+        })?;
+        match self.ref_tip(&dir, &pin.ref_name) {
+            RefLookup::Resolved(_) => {}
+            RefLookup::Missing => {
+                return Err(refuse(format!(
+                    "ref {} does not exist in {}",
+                    pin.ref_name,
+                    dir.display()
+                )));
+            }
+            RefLookup::CheckFailed => {
+                return Err(refuse(format!(
+                    "Git could not resolve ref {} in {}",
+                    pin.ref_name,
+                    dir.display()
+                )));
+            }
+        }
+        let check = self.check_pin(Some(task_id), &pin, host, local_checkout, registry, host);
+        if check.status() != ValidityStatus::Valid {
+            return Err(refuse(format!(
+                "it already does not hold: {}",
+                check.describe()
+            )));
+        }
+        Ok(pin)
     }
 }
 
@@ -1290,6 +1505,207 @@ mod tests {
             cache.git_calls, 2,
             "one checkout-root check and one ref lookup serve both pins"
         );
+    }
+
+    fn registered(prefixes: &[&str]) -> Registry {
+        let mut registry = Registry::default();
+        for prefix in prefixes {
+            registry
+                .register(prefix, Path::new(&format!("/nowhere/{prefix}")))
+                .unwrap();
+        }
+        registry
+    }
+
+    fn parsed(spec: &str, registry: &Registry) -> RefPin {
+        parse_pin(spec, registry).unwrap()
+    }
+
+    fn refused_pin(spec: &str, registry: &Registry) -> String {
+        match parse_pin(spec, registry) {
+            Err(crate::error::Error::Validation(detail)) => detail,
+            other => panic!("expected a validation error for {spec:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_pin_valid_and_invalid_forms() {
+        let registry = registered(&["obs"]);
+        let sha = "5b5be749";
+        let full = "5b5be749".repeat(5);
+        assert_eq!(
+            parsed(&format!("main@{sha}"), &registry),
+            RefPin {
+                project: None,
+                ref_name: "main".into(),
+                commit: sha.into(),
+                paths: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parsed(&format!("feat/x-1@{full}"), &registry).commit,
+            full,
+            "forty characters stay"
+        );
+        let scoped = parsed(
+            &format!("obs:main@{sha}:src/b.rs,src/a.rs,src/b.rs"),
+            &registry,
+        );
+        assert_eq!(scoped.project.as_deref(), Some("obs"));
+        assert_eq!(
+            scoped.paths,
+            ["src/a.rs", "src/b.rs"],
+            "sorted, deduplicated"
+        );
+        assert_eq!(
+            parsed(&format!("main@{sha}:src/[a].rs"), &registry).paths,
+            ["src/[a].rs"],
+            "glob characters are kept literally"
+        );
+        // A retired prefix resolves to the project that took its place.
+        let mut renamed = registered(&["obs"]);
+        renamed.aliases.insert("old".into(), "obs".into());
+        assert_eq!(
+            parsed(&format!("old:main@{sha}"), &renamed)
+                .project
+                .as_deref(),
+            Some("obs")
+        );
+        match parse_pin(&format!("nope:main@{sha}"), &registry) {
+            Err(crate::error::Error::Validation(detail)) => {
+                assert!(
+                    detail.contains("nope") && detail.contains("not registered"),
+                    "{detail}"
+                )
+            }
+            other => panic!("expected an unregistered project error, got {other:?}"),
+        }
+        for bad in [
+            "main".to_string(),
+            format!("main@{sha}@{sha}"),
+            format!("@{sha}"),
+            format!(":main@{sha}"),
+            format!("obs:@{sha}"),
+            "main@".to_string(),
+            format!("-main@{sha}"),
+            format!("a..b@{sha}"),
+            format!("a b@{sha}"),
+            format!("a\tb@{sha}"),
+            format!("main@{}", &sha[..6]),
+            format!("main@{}1", full),
+            "main@5B5BE749".to_string(),
+            "main@5b5be74g".to_string(),
+            format!("main@{sha}:"),
+            format!("main@{sha}:src/a.rs,"),
+            format!("main@{sha}:/etc/passwd"),
+            format!("main@{sha}:../x"),
+            format!("main@{sha}:src/../x"),
+            format!("main@{sha}:./x"),
+            format!("main@{sha}:src//x"),
+            format!("main@{sha}:src/"),
+            format!("main@{sha}:-x"),
+            format!("main@{sha}:a:b"),
+        ] {
+            refused_pin(&bad, &registry);
+        }
+    }
+
+    #[test]
+    fn duplicate_project_and_ref_pairs_are_refused() {
+        let registry = registered(&["obs"]);
+        let specs = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let sha = "5b5be749";
+        let ok = parse_pins(
+            &specs(&[
+                &format!("main@{sha}"),
+                &format!("dev@{sha}"),
+                &format!("obs:main@{sha}"),
+            ]),
+            &registry,
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+        for dup in [
+            vec![format!("main@{sha}"), format!("main@{sha}:src/a.rs")],
+            vec![format!("obs:main@{sha}"), format!("obs:main@{sha}")],
+        ] {
+            match parse_pins(&dup, &registry) {
+                Err(crate::error::Error::Validation(detail)) => {
+                    assert!(
+                        detail.contains("main") && detail.contains("one --pin"),
+                        "{detail}"
+                    )
+                }
+                other => panic!("expected a duplicate refusal, got {other:?}"),
+            }
+        }
+    }
+
+    fn validated(repo: &Repo, specs: &[&str]) -> Result<Vec<RefPin>> {
+        let specs: Vec<String> = specs.iter().map(ToString::to_string).collect();
+        validate_pins_for_park(&specs, &registry(), &id(), repo.path(), HOST)
+    }
+
+    fn write_refusal(repo: &Repo, specs: &[&str]) -> String {
+        match validated(repo, specs) {
+            Err(Error::Validation(detail)) => detail,
+            other => panic!("expected a refusal for {specs:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn write_time_validation_expands_commits_and_refuses_unusable_pins() {
+        if isolated("pin::tests::write_time_validation_expands_commits_and_refuses_unusable_pins") {
+            return;
+        }
+        let repo = Repo::new();
+        let first = repo.head();
+        let pins = validated(&repo, &[&format!("main@{}", &first[..9])]).unwrap();
+        assert_eq!(pins[0].commit, first, "a short commit becomes the full SHA");
+
+        // A path-scoped pin survives an advance on other paths.
+        repo.write("docs/x.md", "v2");
+        let second = repo.commit("docs only");
+        let scoped = validated(&repo, &[&format!("main@{first}:src/a.rs")]).unwrap();
+        assert_eq!(scoped[0].commit, first);
+        assert_eq!(scoped[0].paths, ["src/a.rs"]);
+        let current = validated(&repo, &[&format!("main@{second}")]).unwrap();
+        assert_eq!(current[0].commit, second);
+
+        // The ref has left the pinned commit: refused, naming why.
+        let moved = write_refusal(&repo, &[&format!("main@{first}")]);
+        assert!(
+            moved.contains("ref_moved") && moved.contains("does not hold"),
+            "{moved}"
+        );
+        repo.write("src/a.rs", "v2");
+        repo.commit("touch a");
+        let touched = write_refusal(&repo, &[&format!("main@{first}:src/a.rs")]);
+        assert!(
+            touched.contains("paths_changed") && touched.contains("src/a.rs"),
+            "{touched}"
+        );
+
+        let unknown = write_refusal(&repo, &[&format!("main@{}", "0".repeat(40))]);
+        assert!(unknown.contains("not a known"), "{unknown}");
+        let missing = write_refusal(&repo, &[&format!("nope@{second}")]);
+        assert!(missing.contains("does not exist"), "{missing}");
+
+        // A directory that is not itself a checkout root is refused, never its enclosing repo.
+        let inside = repo.path().join("src");
+        let specs = vec![format!("main@{second}")];
+        match validate_pins_for_park(&specs, &registry(), &id(), &inside, HOST) {
+            Err(Error::Validation(detail)) => {
+                assert!(detail.contains("not a Git checkout root"), "{detail}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let gone = repo.path().join("gone");
+        match validate_pins_for_park(&specs, &registry(), &id(), &gone, HOST) {
+            Err(Error::Validation(_)) => {}
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(validated(&repo, &[]).unwrap().is_empty());
     }
 
     #[test]

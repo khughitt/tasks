@@ -176,9 +176,43 @@ pub fn reason() -> Vec<CompletionCandidate> {
     )
 }
 
-/// The two `park --needs` accepts.
-pub fn needs() -> Vec<CompletionCandidate> {
-    plain(crate::claims::Needs::ALL.iter().map(|needs| needs.as_str()))
+/// The conditions `--require` accepts: the token names, then after `sessions-idle=` or
+/// `sessions-exited=` the harnesses not yet in the list, keeping what was already typed.
+pub fn require(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(current) = current.to_str() else {
+        return Vec::new();
+    };
+    for key in ["sessions-idle=", "sessions-exited="] {
+        if let Some(list) = current.strip_prefix(key) {
+            let (entered, fragment) = list.split_at(list.rfind(',').map_or(0, |index| index + 1));
+            let taken: Vec<&str> = entered.split(',').collect();
+            return plain(
+                std::iter::once("all")
+                    .filter(|_| entered.is_empty())
+                    .chain(crate::conditions::HARNESSES)
+                    .filter(|name| name.starts_with(fragment) && !taken.contains(name))
+                    .map(|name| format!("{key}{entered}{name}")),
+            );
+        }
+    }
+    plain(
+        [
+            "idle",
+            "unattended",
+            "user-present",
+            "tty",
+            "tty-preferred",
+            "wayland",
+            "records-exclusive",
+            "sessions-idle",
+            "sessions-exited",
+            "stop-service=",
+            "host=current",
+            "host=all",
+        ]
+        .into_iter()
+        .filter(|token| token.starts_with(current)),
+    )
 }
 
 /// The five `docs --kind` accepts.

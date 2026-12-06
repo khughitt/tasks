@@ -1,5 +1,5 @@
 use super::{ClaimIntent, Ctx, append_stamped_note, id_out, load, owner_name, save};
-use crate::claims::{Escalation, Liveness, Needs, Park, Reason, WaitingOn, describe_stop};
+use crate::claims::{Escalation, Liveness, Park, Reason, WaitingOn, describe_stop};
 use crate::decisions::{build_artifact_subject, find_resolution};
 use crate::entries::{DecisionKind, parse_uuidv4};
 use crate::error::{Error, Result};
@@ -12,7 +12,8 @@ pub struct ParkRequest {
     pub waiting_on: String,
     pub reason: Option<String>,
     pub complexity: Option<String>,
-    pub needs: Option<String>,
+    pub require: Vec<String>,
+    pub pin: Vec<String>,
     pub minutes: Option<u32>,
     pub decision: Option<String>,
     pub decision_kind: Option<String>,
@@ -35,7 +36,8 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         waiting_on,
         reason,
         complexity,
-        needs,
+        require,
+        pin,
         minutes,
         decision,
         decision_kind,
@@ -174,29 +176,40 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         }
         (_, None) => None,
     };
-    let needs = needs.as_deref().map(Needs::parse).transpose()?;
-    let (needs, minutes) = match (reason, needs, minutes) {
-        (Some(Reason::Quiet), needs, Some(minutes)) => {
-            (Some(needs.unwrap_or(Needs::Idle)), Some(minutes))
-        }
-        (Some(Reason::Quiet), _, None) => {
+    let (conditions, minutes) = match (reason, minutes) {
+        (Some(Reason::Quiet), Some(minutes)) => (
+            Some(crate::conditions::parse_requires(&require)?),
+            Some(minutes),
+        ),
+        (Some(Reason::Quiet), None) => {
             return Err(Error::Validation(
                 "--reason quiet needs --minutes <n>".into(),
             ));
         }
-        (_, Some(_), _) => {
+        (_, _) if !require.is_empty() => {
             return Err(Error::Validation(
-                "--needs on park needs --reason quiet".into(),
+                "--require on park needs --reason quiet".into(),
             ));
         }
-        (_, None, Some(_)) => {
+        (_, Some(_)) => {
             return Err(Error::Validation(
                 "--minutes on park needs --reason quiet".into(),
             ));
         }
-        (_, None, None) => (None, None),
+        (_, None) => (None, None),
     };
-    let conditions = needs.map(Needs::run_conditions);
+    // Pins go with any reason. They are checked against Git before anything is written, in
+    // the code working tree the command ran in, else the project's checkout.
+    let pins = crate::pin::validate_pins_for_park(
+        &pin,
+        &ctx.registry,
+        &task.id,
+        ctx.project
+            .worktree
+            .as_deref()
+            .unwrap_or(&ctx.project.checkout),
+        &crate::claims::hostname(),
+    )?;
 
     // Stage B human-request park linkage:
     // `--waiting-on user --reason review|decision|approval` must link an open decision on this task
@@ -320,11 +333,11 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
     let stop_summary = match &decision_id {
         Some(did) => format!(
             "parked (waiting on {}, decision {did}): {next_step}",
-            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &[])
+            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &pins)
         ),
         None => format!(
             "parked (waiting on {}): {next_step}",
-            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &[])
+            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &pins)
         ),
     };
     append_stamped_note(&mut ctx, &mut task, &owner, &stop_summary)?;
@@ -352,7 +365,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         reason,
         needs: None,
         conditions,
-        pins: Vec::new(),
+        pins,
         minutes,
         decision_id,
         title: task.title.clone(),

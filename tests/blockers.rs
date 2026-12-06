@@ -437,8 +437,10 @@ fn blockers_attention_claims_and_resources() {
             "quiet",
             "--minutes",
             "5",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
         ],
     );
     let out = blockers(&env, &sci, &[]);
@@ -706,8 +708,10 @@ fn blockers_pretty_contract_and_existing_reads() {
             "quiet",
             "--minutes",
             "5",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
         ],
     );
     let handed = blocker_of("Handed over", &[]);

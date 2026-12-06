@@ -290,6 +290,8 @@ impl Reason {
     }
 }
 
+/// The `needs` a park carried before `conditions`: read from old store files only, and
+/// folded into `conditions` when a park enters a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Needs {
@@ -298,28 +300,6 @@ pub enum Needs {
 }
 
 impl Needs {
-    pub const ALL: [Needs; 2] = [Needs::Idle, Needs::Headless];
-
-    pub fn parse(s: &str) -> Result<Needs> {
-        Needs::ALL
-            .into_iter()
-            .find(|needs| needs.as_str() == s)
-            .ok_or_else(|| {
-                let accepted: Vec<&str> = Needs::ALL.iter().map(|needs| needs.as_str()).collect();
-                Error::Validation(format!(
-                    "--needs must be one of {}, got {s:?}",
-                    accepted.join(", ")
-                ))
-            })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Needs::Idle => "idle",
-            Needs::Headless => "headless",
-        }
-    }
-
     /// The run conditions this need stands for.
     pub fn run_conditions(self) -> RunConditions {
         let idle = RunConditions {
@@ -2596,21 +2576,6 @@ mod tests {
                     "{detail}"
                 );
                 assert!(detail.contains("\"boredom\""), "{detail}");
-            }
-            other => panic!("expected a validation error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn needs_parses_its_two_values_only() {
-        assert_eq!(Needs::parse("idle").unwrap(), Needs::Idle);
-        assert_eq!(Needs::parse("headless").unwrap(), Needs::Headless);
-        assert_eq!(Needs::Idle.as_str(), "idle");
-        assert_eq!(Needs::Headless.as_str(), "headless");
-        match Needs::parse("sometimes") {
-            Err(Error::Validation(detail)) => {
-                assert!(detail.contains("idle, headless"), "{detail}");
-                assert!(detail.contains("\"sometimes\""), "{detail}");
             }
             other => panic!("expected a validation error, got {other:?}"),
         }

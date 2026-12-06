@@ -1,6 +1,7 @@
-//! A park's ref pins at the commands that hand work out or start it: an invalidated pin
-//! keeps a park out of the pickers and refuses `start` and both `edit` routes to `doing`.
-//! The claim store is seeded directly, so this runs ahead of the `park --pin` flag.
+//! A park's run conditions and ref pins at the commands that write and read them: `park
+//! --require` / `--pin`, the `quiet` filters, and completion; and an invalidated pin keeps a
+//! park out of the pickers and refuses `start` and both `edit` routes to `doing`. The
+//! pickers' tests seed the claim store directly so they can pin another host.
 
 mod common;
 
@@ -49,6 +50,12 @@ impl Fixture {
     fn advance(&self) {
         self.write_source("v2");
         self.git(&["commit", "-qam", "advance"]);
+    }
+
+    /// One more ordinary commit after `advance`.
+    fn advance_again(&self) {
+        self.write_source("v3");
+        self.git(&["commit", "-qam", "advance again"]);
     }
 
     fn add(&self, title: &str) -> String {
@@ -299,4 +306,411 @@ fn lanes_count_an_invalidated_park_and_frontier_stops_asking_for_its_window() {
         .unwrap();
     assert_eq!(wait["owner"], "agent");
     assert_eq!(report["coverage"]["complete"], true, "{report}");
+}
+
+impl Fixture {
+    /// Parks `id` as a quiet park waiting on the user, with `extra` flags after `--minutes`.
+    fn quiet_park(&self, id: &str, extra: &[&str]) -> Value {
+        let mut args = vec![
+            "park",
+            id,
+            "run it",
+            "--waiting-on",
+            "user",
+            "--reason",
+            "quiet",
+            "--minutes",
+            "30",
+        ];
+        args.extend_from_slice(extra);
+        self.json(&args)
+    }
+
+    /// The ids `tasks quiet <args>` lists, in order.
+    fn quiet(&self, args: &[&str]) -> Vec<String> {
+        let mut argv = vec!["quiet"];
+        argv.extend_from_slice(args);
+        self.json(&argv)["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn park_of(&self, id: &str) -> Value {
+        self.json(&["show", id, "--no-fetch"])["park"].clone()
+    }
+}
+
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+#[test]
+fn bare_quiet_park_defaults_note_and_overnight() {
+    let fx = Fixture::new();
+    let id = fx.add("Bare quiet");
+    fx.quiet_park(&id, &[]);
+    let park = fx.park_of(&id);
+    assert_eq!(
+        park["conditions"],
+        serde_json::json!({
+            "presence": "unattended",
+            "display": "any",
+            "host_load": "idle",
+            "host_scope": { "kind": "current" },
+        }),
+        "{park}"
+    );
+    assert!(park.get("needs").is_none(), "{park}");
+    let notes = note_texts(&fx.json(&["show", &id, "--no-fetch"]));
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == "parked (waiting on user, quiet; idle, 30 min): run it"),
+        "{notes:?}"
+    );
+    assert_eq!(fx.quiet(&["--overnight"]), [id.as_str()]);
+    assert_eq!(fx.quiet(&["--require", "idle"]), [id.as_str()]);
+}
+
+#[test]
+fn rich_conditions_badges_and_quiet_filters() {
+    let fx = Fixture::new();
+    let rich = fx.add("Rich");
+    let bare = fx.add("Bare");
+    let records = fx.add("Records");
+    let wayland = fx.add("Wayland");
+    fx.quiet_park(
+        &rich,
+        &[
+            "--require",
+            "idle",
+            "--require",
+            "user-present",
+            "--require",
+            "tty",
+            "--require",
+            "sessions-exited=claude-code,codex",
+            "--require",
+            "stop-service=dropbox",
+        ],
+    );
+    fx.quiet_park(&bare, &[]);
+    fx.quiet_park(&records, &["--require", "records-exclusive"]);
+    fx.quiet_park(&wayland, &["--require", "wayland"]);
+
+    assert_eq!(
+        fx.park_of(&rich)["conditions"],
+        serde_json::json!({
+            "presence": "user_present",
+            "display": "tty",
+            "host_load": "idle",
+            "sessions": { "exited": { "scope": "harnesses", "harnesses": ["claude-code", "codex"] } },
+            "stop_services": ["dropbox"],
+            "host_scope": { "kind": "current" },
+        })
+    );
+    let non_compute = |id: &str| fx.park_of(id)["conditions"].clone();
+    assert_eq!(non_compute(&records)["host_load"], "any");
+    assert_eq!(non_compute(&records)["records_exclusive"], true);
+    assert_eq!(non_compute(&wayland)["host_load"], "any");
+    assert_eq!(non_compute(&wayland)["display"], "wayland");
+
+    let pretty = fx.env.pretty(&fx.dir, &["quiet"]);
+    assert!(
+        pretty.contains("idle, tty, user-present, sessions-exited=claude-code,codex, stop:dropbox"),
+        "{pretty}"
+    );
+
+    assert_eq!(fx.quiet(&["--require", "tty"]), [rich.as_str()]);
+    assert_eq!(
+        fx.quiet(&["--require", "sessions-exited=codex"]),
+        [rich.as_str()]
+    );
+    assert_eq!(
+        fx.quiet(&["--require", "idle", "--require", "user-present"]),
+        [rich.as_str()],
+        "the filters are all-of"
+    );
+    assert_eq!(
+        fx.quiet(&["--require", "records-exclusive"]),
+        [records.as_str()]
+    );
+    assert_eq!(
+        sorted(fx.quiet(&["--host", &host()])),
+        sorted(vec![
+            rich.clone(),
+            bare.clone(),
+            records.clone(),
+            wayland.clone()
+        ]),
+        "each park was written here"
+    );
+    assert!(fx.quiet(&["--host", "elsewhere"]).is_empty());
+    let overnight = sorted(fx.quiet(&["--overnight"]));
+    assert_eq!(overnight, sorted(vec![bare.clone(), records.clone()]));
+
+    // --require on park belongs to a quiet park, and every value is checked.
+    let plain = fx.add("Plain");
+    let refusal = fx.error(&["park", &plain, "x", "--require", "idle"]);
+    assert_eq!(refusal["kind"], "validation", "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("--require on park needs --reason quiet"),
+        "{refusal}"
+    );
+    for bad in ["sometimes", "tty", "sessions-idle=bogus"] {
+        let mut args = vec![
+            "park",
+            plain.as_str(),
+            "x",
+            "--reason",
+            "quiet",
+            "--minutes",
+            "5",
+            "--require",
+        ];
+        args.push(bad);
+        if bad == "tty" {
+            args.extend(["--require", "wayland"]);
+        }
+        let error = fx.error(&args);
+        assert_eq!(error["kind"], "validation", "{bad}: {error}");
+        assert!(
+            error["detail"].as_str().unwrap().contains("--require"),
+            "{error}"
+        );
+    }
+    assert!(
+        fx.park_of(&plain).is_null(),
+        "a refused park writes nothing"
+    );
+    let conflicts = fx.env.usage(&fx.dir, &["quiet", "--stale", "--valid-only"]);
+    assert!(
+        conflicts.contains("--stale") && conflicts.contains("--valid-only"),
+        "{conflicts}"
+    );
+    let conflicts = fx.env.usage(&fx.dir, &["quiet", "--stale", "--overnight"]);
+    assert!(
+        conflicts.contains("--stale") && conflicts.contains("--overnight"),
+        "{conflicts}"
+    );
+}
+
+#[test]
+fn overnight_excludes_sessions_exited_all_but_keeps_scoped_and_idle() {
+    let fx = Fixture::new();
+    let zero = fx.add("Zero sessions");
+    let scoped = fx.add("Scoped exit");
+    let quiescent = fx.add("Quiescent sessions");
+    let mixed = fx.add("Quiescent and scoped");
+    fx.quiet_park(
+        &zero,
+        &["--require", "idle", "--require", "sessions-exited=all"],
+    );
+    fx.quiet_park(
+        &scoped,
+        &["--require", "idle", "--require", "sessions-exited=codex"],
+    );
+    fx.quiet_park(
+        &quiescent,
+        &["--require", "idle", "--require", "sessions-idle=all"],
+    );
+    fx.quiet_park(
+        &mixed,
+        &[
+            "--require",
+            "idle",
+            "--require",
+            "sessions-idle=all",
+            "--require",
+            "sessions-exited=codex",
+        ],
+    );
+    assert_eq!(
+        fx.park_of(&zero)["conditions"]["presence"],
+        "unattended",
+        "no presence flag was given"
+    );
+    assert_eq!(
+        sorted(fx.quiet(&["--overnight"])),
+        sorted(vec![scoped, quiescent, mixed]),
+    );
+    assert_eq!(
+        fx.quiet(&["--require", "sessions-exited=all"]),
+        [zero.as_str()]
+    );
+    // The two session requirements that cannot hold together are refused outright.
+    let other = fx.add("Contradiction");
+    let error = fx.error(&[
+        "park",
+        &other,
+        "x",
+        "--reason",
+        "quiet",
+        "--minutes",
+        "5",
+        "--require",
+        "sessions-exited=all",
+        "--require",
+        "sessions-idle=all",
+    ]);
+    assert_eq!(error["kind"], "validation", "{error}");
+}
+
+#[test]
+fn park_pin_write_validation_and_quiet_stale_valid_only() {
+    let fx = Fixture::new();
+    let first = fx.head();
+    fx.advance();
+    let moved_past = fx.head();
+    let pinned = fx.add("Pinned run");
+    let plain = fx.add("Unpinned run");
+    fx.quiet_park(&plain, &[]);
+
+    // A pin on a commit the ref has already left is refused, and nothing is written.
+    let refused = fx.error(&[
+        "park",
+        &pinned,
+        "run it",
+        "--reason",
+        "quiet",
+        "--minutes",
+        "30",
+        "--pin",
+        &format!("main@{first}"),
+    ]);
+    assert_eq!(refused["kind"], "validation", "{refused}");
+    let detail = refused["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("ref_moved") && detail.contains("main"),
+        "{detail}"
+    );
+    assert!(fx.park_of(&pinned).is_null());
+
+    // Unknown commits, missing refs, duplicates and unregistered projects are refused too.
+    for (spec, needle) in [
+        (format!("main@{}", "0".repeat(40)), "commit"),
+        (format!("nosuch@{moved_past}"), "nosuch"),
+        (format!("ghost:main@{moved_past}"), "not registered"),
+    ] {
+        let error = fx.error(&["park", &pinned, "x", "--pin", &spec]);
+        assert_eq!(error["kind"], "validation", "{spec}: {error}");
+        assert!(
+            error["detail"].as_str().unwrap().contains(needle),
+            "{spec}: {error}"
+        );
+    }
+    let dup = fx.error(&[
+        "park",
+        &pinned,
+        "x",
+        "--pin",
+        &format!("main@{moved_past}"),
+        "--pin",
+        &format!("main@{moved_past}:src/a.rs"),
+    ]);
+    assert_eq!(dup["kind"], "validation", "{dup}");
+
+    // A short commit expands to the full one; any park reason may pin.
+    fx.quiet_park(&pinned, &["--pin", &format!("main@{}", &moved_past[..10])]);
+    let park = fx.park_of(&pinned);
+    assert_eq!(park["pins"][0]["commit"], moved_past.as_str(), "{park}");
+    assert_eq!(park["pins"][0]["ref"], "main");
+    assert_eq!(park["validity"]["status"], "valid", "{park}");
+    let notes = note_texts(&fx.json(&["show", &pinned, "--no-fetch"]));
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("; pin main@") && note.contains("30 min")),
+        "{notes:?}"
+    );
+    let waiting = fx.add("Agent wait");
+    fx.json(&[
+        "park",
+        &waiting,
+        "later",
+        "--pin",
+        &format!("main@{moved_past}"),
+    ]);
+    assert_eq!(fx.park_of(&waiting)["validity"]["status"], "valid");
+
+    assert_eq!(
+        sorted(fx.quiet(&["--valid-only"])),
+        sorted(vec![pinned.clone(), plain.clone()])
+    );
+    assert!(fx.quiet(&["--stale"]).is_empty());
+
+    fx.advance_again();
+    let stale = fx.park_of(&pinned);
+    assert_eq!(stale["validity"]["status"], "invalidated", "{stale}");
+    assert_eq!(stale["validity"]["checks"][0]["reason"], "ref_moved");
+    assert_eq!(fx.quiet(&["--stale"]), [pinned.as_str()]);
+    assert_eq!(fx.quiet(&["--valid-only"]), [plain.as_str()]);
+    assert_eq!(fx.quiet(&["--overnight"]), [plain.as_str()]);
+    assert_eq!(
+        sorted(fx.quiet(&[])),
+        sorted(vec![pinned.clone(), plain.clone()]),
+        "unfiltered quiet still shows the stale one, flagged"
+    );
+    assert!(fx.env.pretty(&fx.dir, &["quiet"]).contains("[STALE]"));
+}
+
+#[test]
+fn require_completes_tokens_and_harnesses() {
+    let fx = Fixture::new();
+    let id = fx.add("Completion");
+    let complete = |current: &str| -> Vec<String> {
+        fx.env.complete_values(
+            &fx.dir,
+            "bash",
+            5,
+            &["tasks", "park", &id, "x", "--require", current],
+        )
+    };
+    assert_eq!(complete("sessions-exited=co"), ["sessions-exited=codex"]);
+    assert_eq!(
+        complete("sessions-idle=claude-code,c"),
+        ["sessions-idle=claude-code,codex"]
+    );
+    assert_eq!(complete("sessions-idle=p"), ["sessions-idle=pi"]);
+    assert!(complete("sessions-exited=zzz").is_empty());
+    assert_eq!(
+        complete("t"),
+        ["tty", "tty-preferred"],
+        "static tokens match by prefix"
+    );
+    assert_eq!(complete("host="), ["host=current", "host=all"]);
+    let all = complete("");
+    for token in [
+        "idle",
+        "unattended",
+        "user-present",
+        "tty",
+        "tty-preferred",
+        "wayland",
+        "records-exclusive",
+        "sessions-idle",
+        "sessions-exited",
+        "stop-service=",
+        "host=current",
+        "host=all",
+    ] {
+        assert!(
+            all.iter().any(|candidate| candidate == token),
+            "{token}: {all:?}"
+        );
+    }
+    let quiet = fx.env.complete_values(
+        &fx.dir,
+        "bash",
+        3,
+        &["tasks", "quiet", "--require", "sessions-exited=o"],
+    );
+    assert_eq!(quiet, ["sessions-exited=opencode"]);
 }
