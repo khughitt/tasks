@@ -539,6 +539,7 @@ mod tests {
             waiting_on: WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
             minutes: None,
             decision_id: None,
             title: "T".into(),

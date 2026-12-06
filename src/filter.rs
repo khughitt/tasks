@@ -515,6 +515,7 @@ mod tests {
             waiting_on: crate::claims::WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
             minutes: None,
             decision_id: None,
             title: "T".into(),

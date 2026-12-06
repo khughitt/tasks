@@ -10,6 +10,7 @@ mod codex_model;
 mod commands;
 mod complete;
 mod complexity;
+mod conditions;
 mod config;
 mod decisions;
 mod defer;

@@ -247,6 +247,19 @@ impl ClaimInfo {
     }
 }
 
+/// The `needs` value `ParkInfo` reports for stored `conditions`, until `conditions` replace it
+/// in the output contract.
+fn legacy_needs(park: &crate::claims::Park) -> Option<crate::claims::Needs> {
+    let conditions = park.effective_conditions()?;
+    if conditions.display == crate::conditions::DisplayMode::Tty {
+        Some(crate::claims::Needs::Headless)
+    } else if conditions.host_load == crate::conditions::HostLoad::Idle {
+        Some(crate::claims::Needs::Idle)
+    } else {
+        None
+    }
+}
+
 impl ParkInfo {
     pub fn of(park: &crate::claims::Park) -> ParkInfo {
         ParkInfo {
@@ -254,7 +267,7 @@ impl ParkInfo {
             next_step: park.next_step.clone(),
             waiting_on: park.waiting_on,
             reason: park.reason,
-            needs: park.needs,
+            needs: legacy_needs(park),
             minutes: park.minutes,
             decision_id: park.decision_id.clone(),
             session: park.session.clone(),
