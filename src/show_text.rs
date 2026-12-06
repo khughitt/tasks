@@ -424,7 +424,13 @@ fn parked(
     painter: &Painter,
     width: Option<usize>,
 ) -> String {
-    let stop = crate::claims::describe_stop(park.waiting_on, park.reason, park.needs, park.minutes);
+    let stop = crate::claims::describe_stop(
+        park.waiting_on,
+        park.reason,
+        park.conditions.as_ref(),
+        park.minutes,
+        &park.pins,
+    );
     let since = present::date(&park.at, project);
     let mut rendered = present::rule("parked", painter, width.unwrap_or(MEASURE));
     rendered.push_str(&block(
@@ -452,6 +458,37 @@ fn parked(
         painter,
         width,
     ));
+    let badges = park
+        .conditions
+        .as_ref()
+        .map(crate::conditions::RunConditions::compact_badges)
+        .unwrap_or_default();
+    if !badges.is_empty() {
+        let requires = format!("requires {}", badges.join(", "));
+        rendered.push_str(&block(
+            "    ",
+            4,
+            &[(&requires, Some(Style::Chrome))],
+            4,
+            painter,
+            width,
+        ));
+    }
+    for check in park.validity.iter().flat_map(|validity| validity.failing()) {
+        let (label, style) = match check.status() {
+            crate::pin::ValidityStatus::Invalidated => ("stale  ", Style::Error),
+            _ => ("unknown", Style::Warning),
+        };
+        let line = format!("{label} {}", check.describe());
+        rendered.push_str(&block(
+            "    ",
+            4,
+            &[(&line, Some(style))],
+            4,
+            painter,
+            width,
+        ));
+    }
     rendered
 }
 
@@ -969,37 +1006,55 @@ fn lifecycle(text: &str) -> (Option<&str>, Option<&str>) {
     (None, Some(text))
 }
 
-/// Whether `stop` is exactly what `claims::describe_stop` writes for some inputs: parse
-/// it into those inputs, render them again, and compare. The round trip rejects unknown
-/// words, a wrong order, and repeats without restating the grammar here.
+/// Whether `stop` is exactly what `claims::describe_stop` writes for some inputs: the
+/// waiting party and reason, then conditions badges in their fixed order with minutes
+/// last, then `pin` and its summaries. Unknown words, a wrong order and repeats are
+/// authored text.
 fn is_generated_stop(stop: &str) -> bool {
-    use crate::claims::{Needs, Reason, WaitingOn, describe_stop};
-    let (head, recipe) = stop
-        .split_once("; ")
-        .map_or((stop, None), |(head, recipe)| (head, Some(recipe)));
+    use crate::claims::{Reason, WaitingOn};
+    let mut segments = stop.split("; ");
+    let head = segments.next().unwrap_or_default();
     let (who, reason) = head
         .split_once(", ")
         .map_or((head, None), |(who, reason)| (who, Some(reason)));
-    let Ok(who) = WaitingOn::parse(who) else {
+    if WaitingOn::parse(who).is_err() || reason.is_some_and(|reason| Reason::parse(reason).is_err())
+    {
         return false;
-    };
-    let Ok(reason) = reason.map(Reason::parse).transpose() else {
-        return false;
-    };
-    let (mut needs, mut minutes) = (None, None);
-    for part in recipe.into_iter().flat_map(|recipe| recipe.split(", ")) {
-        match part.strip_suffix(" min") {
-            Some(count) => match count.parse::<u32>() {
-                Ok(count) => minutes = Some(count),
-                Err(_) => return false,
-            },
-            None => match Needs::parse(part) {
-                Ok(parsed) => needs = Some(parsed),
-                Err(_) => return false,
-            },
-        }
     }
-    describe_stop(who, reason, needs, minutes) == stop
+    let mut rest: Vec<&str> = segments.collect();
+    let pins = rest
+        .last()
+        .and_then(|last| last.strip_prefix("pin "))
+        .map(|pins| pins.split(", ").all(crate::pin::is_short_summary));
+    if pins.is_some() {
+        rest.pop();
+    }
+    if pins == Some(false) {
+        return false;
+    }
+    match rest.as_slice() {
+        [] => true,
+        [recipe] => is_generated_recipe(recipe),
+        _ => false,
+    }
+}
+
+/// Badges in `compact_badges` order, then an optional `<n> min`.
+fn is_generated_recipe(recipe: &str) -> bool {
+    let mut parts: Vec<&str> = recipe.split(", ").collect();
+    let minutes = parts.last().and_then(|last| last.strip_suffix(" min"));
+    if let Some(minutes) = minutes {
+        if minutes.parse::<u32>().is_err() {
+            return false;
+        }
+        parts.pop();
+    }
+    let ranks: Option<Vec<u8>> = parts
+        .iter()
+        .map(|part| crate::conditions::badge_rank(part))
+        .collect();
+    ranks.is_some_and(|ranks| ranks.windows(2).all(|pair| pair[0] <= pair[1]))
+        && (minutes.is_some() || !parts.is_empty())
 }
 
 #[cfg(test)]
@@ -1225,6 +1280,98 @@ mod tests {
     }
 
     #[test]
+    fn show_parked_renders_conditions_pins_and_stale_detail() {
+        use crate::pin::{ParkValidity, PinInvalidReason, ValidityCheck, ValidityStatus};
+        let pin = |status, reason, observed: Option<&str>| ValidityCheck::Pin {
+            status,
+            project: Some("obs".into()),
+            ref_name: "main".into(),
+            commit: "5b5be749".repeat(5),
+            paths: vec!["src/a.rs".into()],
+            observed_commit: observed.map(|commit| commit.repeat(5)),
+            reason: Some(reason),
+            changed_paths: if status == ValidityStatus::Invalidated {
+                vec!["src/a.rs".into()]
+            } else {
+                Vec::new()
+            },
+            changed_paths_truncated: false,
+        };
+        let mut o = example();
+        o.park = Some(ParkInfo {
+            at: "2026-09-25T19:43:04Z".into(),
+            next_step: "Rerun the pilot.".into(),
+            waiting_on: crate::claims::WaitingOn::User,
+            reason: Some(crate::claims::Reason::Quiet),
+            conditions: Some(crate::conditions::RunConditions {
+                host_load: crate::conditions::HostLoad::Idle,
+                display: crate::conditions::DisplayMode::Tty,
+                ..Default::default()
+            }),
+            pins: vec![
+                crate::pin::RefPin {
+                    project: Some("obs".into()),
+                    ref_name: "main".into(),
+                    commit: "5b5be749".repeat(5),
+                    paths: vec!["src/a.rs".into()],
+                },
+                crate::pin::RefPin {
+                    project: None,
+                    ref_name: "dev".into(),
+                    commit: "0123abcd".repeat(5),
+                    paths: Vec::new(),
+                },
+            ],
+            validity: ParkValidity::of(vec![
+                pin(
+                    ValidityStatus::Invalidated,
+                    PinInvalidReason::PathsChanged,
+                    Some("9aa1c2d3"),
+                ),
+                pin(ValidityStatus::Unknown, PinInvalidReason::OtherHost, None),
+            ]),
+            minutes: Some(35),
+            decision_id: None,
+            session: "codex:abc".into(),
+            owner: "main".into(),
+            host: "h".into(),
+            worktree: "/w".into(),
+        });
+        let text = render(&o, &plain(), Some(160));
+        let parked = text.split_once("── parked").expect("a parked section").1;
+        let parked = parked
+            .split_once("── ")
+            .map_or(parked, |(section, _)| section);
+        assert!(
+            parked.contains(
+                "waiting on user, quiet; idle, tty, 35 min; \
+                 pin obs:main@5b5be749[src/a.rs], dev@0123abcd since"
+            ),
+            "{parked}"
+        );
+        assert!(parked.contains("requires idle, tty"), "{parked}");
+        assert!(
+            parked.contains("stale   obs:main @ 5b5be749 -> 9aa1c2d3 (paths_changed: src/a.rs)"),
+            "{parked}"
+        );
+        assert!(
+            parked.contains("unknown obs:main @ 5b5be749 (other_host)"),
+            "{parked}"
+        );
+
+        // A park with no conditions, pins or checks adds no lines.
+        let mut plain_park = o.park.clone().unwrap();
+        plain_park.conditions = None;
+        plain_park.pins = Vec::new();
+        plain_park.validity = None;
+        o.park = Some(plain_park);
+        let text = render(&o, &plain(), Some(160));
+        for absent in ["requires", "stale", "unknown"] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+    }
+
+    #[test]
     fn sections_follow_the_spec_order() {
         let mut o = example();
         o.park = Some(ParkInfo {
@@ -1232,7 +1379,9 @@ mod tests {
             next_step: "Check it on the phone.".into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason: Some(crate::claims::Reason::Review),
-            needs: None,
+            conditions: None,
+            pins: Vec::new(),
+            validity: None,
             minutes: None,
             decision_id: None,
             session: "codex:abc".into(),
@@ -1903,6 +2052,20 @@ mod tests {
                 "parked (waiting on user, quiet; idle, 50 min)",
                 Some("run it"),
             ),
+            (
+                "parked (waiting on user, quiet; idle, tty, user-present, \
+                 sessions-exited=claude-code,codex, stop:dropbox, host:all, 35 min; \
+                 pin obs:main@5b5be749[src/a.rs,src/b.rs], main@0123abcd): run it",
+                "parked (waiting on user, quiet; idle, tty, user-present, \
+                 sessions-exited=claude-code,codex, stop:dropbox, host:all, 35 min; \
+                 pin obs:main@5b5be749[src/a.rs,src/b.rs], main@0123abcd)",
+                Some("run it"),
+            ),
+            (
+                "parked (waiting on agent; pin main@5b5be749): go on",
+                "parked (waiting on agent; pin main@5b5be749)",
+                Some("go on"),
+            ),
         ] {
             assert_eq!(lifecycle(text), (Some(marker), rest), "{text}");
         }
@@ -1916,6 +2079,10 @@ mod tests {
             "parked (waiting on the vendor): call them",
             "parked (waiting on user, someday): later",
             "parked (waiting on user; 5 min, idle): wrong order",
+            "parked (waiting on user, quiet; tty, idle): wrong badge order",
+            "parked (waiting on user, quiet; idle, 5 min, tty): minutes come last",
+            "parked (waiting on user, quiet; idle; main@5b5be749): pins are labelled",
+            "parked (waiting on user, quiet; idle; pin main): not a pin summary",
             "parked (waiting on user)",
         ] {
             assert_eq!(lifecycle(text), (None, Some(text)), "{text}");

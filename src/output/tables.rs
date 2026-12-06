@@ -1911,10 +1911,7 @@ fn title_cell(row: &TaskSummary, painter: &Painter, title: bool) -> String {
         .as_ref()
         .filter(|park| park.reason == Some(crate::claims::Reason::Quiet))
     {
-        let text = format!(
-            "waits on {}",
-            crate::claims::describe_stop(park.waiting_on, park.reason, park.needs, park.minutes)
-        );
+        let text = format!("waits on {}", stop_text(park));
         cell.push_str("  ");
         cell.push_str(&painter.paint(Style::Emphasis, &text));
     }
@@ -2094,6 +2091,17 @@ fn parked_columns() -> Vec<crate::table::Column> {
     ]
 }
 
+/// What a parked row waits on, as `describe_stop` writes it.
+fn stop_text(park: &crate::output::ParkInfo) -> String {
+    crate::claims::describe_stop(
+        park.waiting_on,
+        park.reason,
+        park.conditions.as_ref(),
+        park.minutes,
+        &park.pins,
+    )
+}
+
 fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table::Row {
     let park = row.park.as_ref().expect("a parked row carries its park");
     crate::table::Row::new(vec![
@@ -2107,7 +2115,7 @@ fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table:
             .map(crate::model::Phase::as_str)
             .unwrap_or("-")
             .to_string(),
-        crate::claims::describe_stop(park.waiting_on, park.reason, park.needs, park.minutes),
+        stop_text(park),
         present::date(&park.at, row.project_color).paint(painter),
         present::title(&row.title, row.project_color, row.activity).paint(painter),
         painter.paint(Style::Chrome, &park.next_step),
@@ -2129,12 +2137,40 @@ fn parked_table(
     crate::table::render(&parked_columns(), &built, layout, widths, painter)
 }
 
+/// The compact conditions of a quiet park, then `[STALE]` when a pin was invalidated or
+/// `[?]` when one could not be checked.
+fn requires_cell(park: &crate::output::ParkInfo, painter: &Painter) -> String {
+    use crate::pin::ValidityStatus;
+    let badges = park
+        .conditions
+        .as_ref()
+        .map(crate::conditions::RunConditions::compact_badges)
+        .unwrap_or_default();
+    let mut cell = if badges.is_empty() {
+        "-".to_string()
+    } else {
+        badges.join(", ")
+    };
+    match park.validity.as_ref().map(|validity| validity.status) {
+        Some(ValidityStatus::Invalidated) => {
+            cell.push(' ');
+            cell.push_str(&painter.paint(Style::Error, "[STALE]"));
+        }
+        Some(ValidityStatus::Unknown) => {
+            cell.push(' ');
+            cell.push_str(&painter.paint(Style::Warning, "[?]"));
+        }
+        Some(ValidityStatus::Valid) | None => {}
+    }
+    cell
+}
+
 fn quiet_table(rows: &[ParkedRow], painter: &Painter, layout: &crate::table::Layout) -> String {
     use crate::table::{Column, Detail, Row};
     let columns = [
         Column::fixed("id"),
         Column::fixed("P"),
-        Column::fixed("needs"),
+        Column::fixed("requires"),
         Column::right("min"),
         Column::fixed("parked"),
         Column::wrap("title", 20, Some(50)),
@@ -2150,10 +2186,7 @@ fn quiet_table(rows: &[ParkedRow], painter: &Painter, layout: &crate::table::Lay
                     Some(priority) => present::priority(priority).paint(painter),
                     None => "P-".into(),
                 },
-                park.needs
-                    .map(crate::claims::Needs::as_str)
-                    .unwrap_or("-")
-                    .to_string(),
+                requires_cell(park, painter),
                 park.minutes
                     .map_or_else(|| "-".into(), |minutes| format!("{minutes} min")),
                 present::date(&park.at, row.project_color).paint(painter),
@@ -2163,6 +2196,9 @@ fn quiet_table(rows: &[ParkedRow], painter: &Painter, layout: &crate::table::Lay
             built
                 .details
                 .push(("in", Detail::Whole(park.worktree.clone())));
+            for check in park.validity.iter().flat_map(|validity| validity.failing()) {
+                built.details.push(("pin", Detail::Wrap(check.describe())));
+            }
             built
         })
         .collect();
@@ -2725,7 +2761,12 @@ mod tests {
             next_step: "rerun the preflight".into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason: Some(crate::claims::Reason::Quiet),
-            needs: Some(crate::claims::Needs::Idle),
+            conditions: Some(crate::conditions::RunConditions {
+                host_load: crate::conditions::HostLoad::Idle,
+                ..Default::default()
+            }),
+            pins: Vec::new(),
+            validity: None,
             minutes: Some(40),
             decision_id: None,
             session: "s".into(),
@@ -2791,7 +2832,13 @@ mod tests {
             next_step: next_step.into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason,
-            needs: quiet.then_some(crate::claims::Needs::Headless),
+            conditions: quiet.then(|| crate::conditions::RunConditions {
+                host_load: crate::conditions::HostLoad::Idle,
+                display: crate::conditions::DisplayMode::Tty,
+                ..Default::default()
+            }),
+            pins: Vec::new(),
+            validity: None,
             minutes: quiet.then_some(39),
             decision_id: None,
             session: "s".into(),
@@ -2921,6 +2968,99 @@ mod tests {
         assert!(
             text.contains(&format!("        in:     {worktree}\n")),
             "{text}"
+        );
+    }
+
+    fn pin_check(
+        status: crate::pin::ValidityStatus,
+        reason: crate::pin::PinInvalidReason,
+        observed: Option<&str>,
+        changed: &[&str],
+    ) -> crate::pin::ValidityCheck {
+        crate::pin::ValidityCheck::Pin {
+            status,
+            project: None,
+            ref_name: "main".into(),
+            commit: "5b5be749".repeat(5),
+            paths: vec!["src/a.rs".into()],
+            observed_commit: observed.map(|commit| commit.repeat(5)),
+            reason: Some(reason),
+            changed_paths: changed.iter().map(ToString::to_string).collect(),
+            changed_paths_truncated: false,
+        }
+    }
+
+    #[test]
+    fn quiet_table_renders_requires_badges_stale_marker_and_pin_detail() {
+        use crate::pin::{ParkValidity, PinInvalidReason, ValidityStatus};
+        let layout = crate::table::Layout {
+            width: Some(200),
+            headers: true,
+        };
+        let mut stale = parked_with("rerun", Some(crate::claims::Reason::Quiet));
+        stale.id = "xx-000002".into();
+        let park = stale.park.as_mut().unwrap();
+        park.conditions = Some(crate::conditions::RunConditions {
+            host_load: crate::conditions::HostLoad::Idle,
+            presence: crate::conditions::Presence::UserPresent,
+            display: crate::conditions::DisplayMode::Tty,
+            ..Default::default()
+        });
+        park.validity = ParkValidity::of(vec![pin_check(
+            ValidityStatus::Invalidated,
+            PinInvalidReason::PathsChanged,
+            Some("9aa1c2d3"),
+            &["src/a.rs"],
+        )]);
+        let mut unknown = parked_with("rerun", Some(crate::claims::Reason::Quiet));
+        unknown.id = "xx-000003".into();
+        unknown.park.as_mut().unwrap().validity = ParkValidity::of(vec![pin_check(
+            ValidityStatus::Unknown,
+            PinInvalidReason::OtherHost,
+            None,
+            &[],
+        )]);
+        let mut valid = parked_with("rerun", Some(crate::claims::Reason::Quiet));
+        valid.id = "xx-000004".into();
+        valid.park.as_mut().unwrap().conditions = None;
+        valid.park.as_mut().unwrap().validity = ParkValidity::of(vec![pin_check(
+            ValidityStatus::Valid,
+            PinInvalidReason::RefMoved,
+            None,
+            &[],
+        )]);
+        let text = quiet_table(&[stale, unknown, valid], &plain(), &layout);
+        let line = |id: &str| {
+            text.lines()
+                .find(|line| line.starts_with(id))
+                .unwrap_or_else(|| panic!("{id}: {text}"))
+                .to_string()
+        };
+        assert!(text.lines().next().unwrap().contains("requires"), "{text}");
+        assert!(!text.contains("needs"), "{text}");
+        assert!(
+            line("xx-000002").contains("idle, tty, user-present"),
+            "{text}"
+        );
+        assert!(line("xx-000002").contains("[STALE]"), "{text}");
+        assert!(line("xx-000003").contains("[?]"), "{text}");
+        let valid_line = line("xx-000004");
+        assert!(
+            !valid_line.contains('[') && valid_line.contains(" -  "),
+            "{text}"
+        );
+        assert!(
+            text.contains("pin:    main @ 5b5be749 -> 9aa1c2d3 (paths_changed: src/a.rs)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pin:    main @ 5b5be749 (other_host)"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("pin:").count(),
+            2,
+            "valid pins print no detail: {text}"
         );
     }
 

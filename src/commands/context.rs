@@ -572,6 +572,7 @@ impl ReadCtx {
         let prefixes = self.scope.prefixes();
         let mut claims = crate::claims::ClaimSnapshot::load(prefixes.iter().map(String::as_str))?;
         claims.repair_resolved_parks(&all, &mut self.warnings);
+        claims.evaluate_park_validities(&self.registry, &crate::claims::hostname());
         Ok((all, claims))
     }
 

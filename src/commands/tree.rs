@@ -59,6 +59,7 @@ pub(super) fn prerequisites(
         let now = crate::time::parse(&crate::time::now())?;
         let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
         claims.observe_resolved_parks(&tasks);
+        claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
         let hierarchy = crate::hierarchy::view_of(&tasks, &prefixes, &ctx.registry);
         let mut actions = Actions::new(
             Observation {

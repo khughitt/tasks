@@ -131,7 +131,7 @@ fn sourced_rows(
                 ctx.warnings.push(format!(
                     "park entry {key:?} is not a task id ({error}); shown as is"
                 ));
-                rows.push((ParkedRow::unresolved(key, park), None));
+                rows.push((unresolved_row(claims, key, park), None));
                 continue;
             }
         };
@@ -159,10 +159,15 @@ fn sourced_rows(
         };
         rows.push(match row {
             Some((row, task)) => (row, Some(task)),
-            None => (ParkedRow::unresolved(key, park), None),
+            None => (unresolved_row(claims, key, park), None),
         });
     }
     Ok(rows)
+}
+
+/// The row for a park whose task cannot be read: the park entry alone, with its pin check.
+fn unresolved_row(claims: &ClaimSnapshot, key: &str, park: &Park) -> ParkedRow {
+    ParkedRow::unresolved(key, park, claims.park_validity_by_key(key))
 }
 
 fn resolved_row(
@@ -373,4 +378,84 @@ pub fn candidates(
         deferred,
         paused,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pin::{PinInvalidReason, RefPin, ValidityCheck, ValidityStatus};
+    use std::collections::BTreeMap;
+
+    fn pinned_park() -> Park {
+        Park {
+            owner: "o".into(),
+            session: "s:a".into(),
+            host: "a-host-that-is-not-this-one".into(),
+            worktree: "/w".into(),
+            at: "2026-12-06T00:00:00Z".into(),
+            next_step: "n".into(),
+            waiting_on: WaitingOn::Agent,
+            reason: None,
+            needs: None,
+            conditions: None,
+            pins: vec![RefPin {
+                project: None,
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: Vec::new(),
+            }],
+            minutes: None,
+            decision_id: None,
+            title: "T".into(),
+        }
+    }
+
+    fn reason_of(row: &ParkedRow) -> (ValidityStatus, Option<PinInvalidReason>) {
+        let validity = row
+            .park
+            .as_ref()
+            .and_then(|park| park.validity.as_ref())
+            .expect("the row carries its validity");
+        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0];
+        assert_eq!(validity.status, *status);
+        (*status, *reason)
+    }
+
+    #[test]
+    fn store_only_unresolved_park_carries_validity() {
+        let here = Park {
+            host: "this-host".into(),
+            ..pinned_park()
+        };
+        let parks = BTreeMap::from([
+            ("sci-000001".to_string(), pinned_park()),
+            ("not-a-task-id".to_string(), here),
+            (
+                "sci-000002".to_string(),
+                Park {
+                    pins: Vec::new(),
+                    ..pinned_park()
+                },
+            ),
+        ]);
+        let mut claims = ClaimSnapshot::from_parts(BTreeMap::new(), parks, BTreeMap::new());
+        claims.evaluate_park_validities(&Registry::default(), "this-host");
+        let rows: BTreeMap<String, ParkedRow> = claims
+            .parks()
+            .map(|(key, park)| (key.clone(), unresolved_row(&claims, key, park)))
+            .collect();
+        assert_eq!(
+            reason_of(&rows["sci-000001"]),
+            (ValidityStatus::Unknown, Some(PinInvalidReason::OtherHost))
+        );
+        assert_eq!(
+            reason_of(&rows["not-a-task-id"]),
+            (
+                ValidityStatus::Unknown,
+                Some(PinInvalidReason::RepoUnreachable)
+            ),
+            "a key that is not a task id has no checkout to ask"
+        );
+        assert!(rows["sci-000002"].park.as_ref().unwrap().validity.is_none());
+    }
 }

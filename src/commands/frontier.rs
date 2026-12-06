@@ -63,6 +63,7 @@ pub(super) fn run(mut ctx: ReadCtx, id: &str) -> Result<Output> {
     let now = crate::time::parse(&observed_at)?;
     let mut claims = ClaimSnapshot::load_at(prefixes.iter(), now)?;
     claims.observe_resolved_parks(&scan);
+    claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
     let hierarchy = crate::hierarchy::view_of(&scan, &prefixes, &ctx.registry);
     let mut engine = Actions::new(
         Observation {

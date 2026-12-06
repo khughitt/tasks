@@ -48,6 +48,7 @@ mod palette;
 mod periodic;
 mod pidview;
 mod pieces;
+mod pin;
 mod present;
 mod prime_summary;
 mod proposal;

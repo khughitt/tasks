@@ -4,6 +4,8 @@ mod wait;
 use crate::conditions::{DisplayMode, HostLoad, RunConditions};
 use crate::error::{Error, Result};
 use crate::model::TaskId;
+use crate::pin::{ParkValidity, PinCache, RefPin};
+use crate::registry::Registry;
 use crate::repo::atomic_write;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -317,26 +319,51 @@ impl Needs {
             Needs::Headless => "headless",
         }
     }
+
+    /// The run conditions this need stands for.
+    pub fn run_conditions(self) -> RunConditions {
+        let idle = RunConditions {
+            host_load: HostLoad::Idle,
+            ..RunConditions::default()
+        };
+        match self {
+            Needs::Idle => idle,
+            Needs::Headless => RunConditions {
+                display: DisplayMode::Tty,
+                ..idle
+            },
+        }
+    }
 }
 
+/// The stop parenthetical of a park: who it waits on and why, then the run conditions and
+/// minutes it declared, then `pin ...` for its ref pins (records
+/// docs/specs/2026-12-06-park-run-conditions-design.md §7.2).
 pub fn describe_stop(
     who: WaitingOn,
     reason: Option<Reason>,
-    needs: Option<Needs>,
+    conditions: Option<&RunConditions>,
     minutes: Option<u32>,
+    pins: &[RefPin],
 ) -> String {
     let mut text = match reason {
         Some(reason) => format!("{}, {}", who.as_str(), reason.as_str()),
         None => who.as_str().to_string(),
     };
-    let recipe: Vec<String> = needs
-        .map(|needs| needs.as_str().to_string())
+    let recipe: Vec<String> = conditions
+        .map(RunConditions::compact_badges)
+        .unwrap_or_default()
         .into_iter()
         .chain(minutes.map(|minutes| format!("{minutes} min")))
         .collect();
     if !recipe.is_empty() {
         text.push_str("; ");
         text.push_str(&recipe.join(", "));
+    }
+    if !pins.is_empty() {
+        let summaries: Vec<String> = pins.iter().map(RefPin::short_summary).collect();
+        text.push_str("; pin ");
+        text.push_str(&summaries.join(", "));
     }
     text
 }
@@ -365,6 +392,9 @@ pub struct Park {
     pub needs: Option<Needs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<RunConditions>,
+    /// Refs the queued work was prepared against; checked at read time, never written back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<RefPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// Linked human decision UUIDv4 for `--waiting-on user --reason review|decision|approval`.
@@ -381,17 +411,9 @@ impl Park {
         if let Some(conditions) = &self.conditions {
             return Some(conditions.clone());
         }
-        let idle = RunConditions {
-            host_load: HostLoad::Idle,
-            ..RunConditions::default()
-        };
         match self.needs {
-            Some(Needs::Headless) => Some(RunConditions {
-                display: DisplayMode::Tty,
-                ..idle
-            }),
-            Some(Needs::Idle) => Some(idle),
-            None if self.reason == Some(Reason::Quiet) => Some(idle),
+            Some(needs) => Some(needs.run_conditions()),
+            None if self.reason == Some(Reason::Quiet) => Some(Needs::Idle.run_conditions()),
             None => None,
         }
     }
@@ -815,6 +837,9 @@ pub struct ClaimSnapshot {
     parks: BTreeMap<String, Park>,
     escalations: BTreeMap<String, Escalation>,
     store_paths: BTreeMap<String, PathBuf>,
+    /// Pin checks per park key, filled by `evaluate_park_validities` for the parks that
+    /// declare pins; empty until a read asks.
+    validities: BTreeMap<String, ParkValidity>,
 }
 
 impl ClaimSnapshot {
@@ -879,6 +904,7 @@ impl ClaimSnapshot {
             parks,
             escalations,
             store_paths,
+            validities: BTreeMap::new(),
         })
     }
 
@@ -894,7 +920,36 @@ impl ClaimSnapshot {
             parks,
             escalations,
             store_paths: BTreeMap::new(),
+            validities: BTreeMap::new(),
         }
+    }
+
+    /// Checks the pins of every park that declares any, once for this read: one `PinCache`
+    /// serves them all, and a park without pins costs no Git call. Run after the repairs
+    /// that drop or hand off parks, so a park the read no longer shows is not checked.
+    /// `current_host` is the host the read runs on; pins of parks written elsewhere are
+    /// unknown, not stale.
+    pub fn evaluate_park_validities(&mut self, registry: &Registry, current_host: &str) {
+        let mut cache = PinCache::new();
+        self.validities = self
+            .parks
+            .iter()
+            .filter_map(|(key, park)| {
+                let id = TaskId::parse(key).ok();
+                cache
+                    .evaluate_park(id.as_ref(), park, registry, current_host)
+                    .map(|validity| (key.clone(), validity))
+            })
+            .collect();
+    }
+
+    pub fn park_validity(&self, id: &TaskId) -> Option<&ParkValidity> {
+        self.park_validity_by_key(&id.to_string())
+    }
+
+    /// For a store key that need not be a task id.
+    pub fn park_validity_by_key(&self, key: &str) -> Option<&ParkValidity> {
+        self.validities.get(key)
     }
 
     /// Derive and lazily repair local linked user parks whose durable decision has been resolved
@@ -2466,6 +2521,7 @@ mod tests {
             reason: None,
             needs: None,
             conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "T".into(),
@@ -2554,33 +2610,129 @@ mod tests {
 
     #[test]
     fn describe_stop_appends_the_recipe_when_present() {
-        assert_eq!(describe_stop(WaitingOn::User, None, None, None), "user");
+        let idle = RunConditions {
+            host_load: HostLoad::Idle,
+            ..RunConditions::default()
+        };
         assert_eq!(
-            describe_stop(WaitingOn::Agent, Some(Reason::Session), None, None),
+            describe_stop(WaitingOn::User, None, None, None, &[]),
+            "user"
+        );
+        assert_eq!(
+            describe_stop(WaitingOn::Agent, Some(Reason::Session), None, None, &[]),
             "agent, session"
         );
         assert_eq!(
             describe_stop(
                 WaitingOn::User,
                 Some(Reason::Quiet),
-                Some(Needs::Idle),
-                Some(50)
+                Some(&idle),
+                Some(50),
+                &[]
             ),
             "user, quiet; idle, 50 min"
+        );
+        let tty = RunConditions {
+            display: DisplayMode::Tty,
+            ..idle.clone()
+        };
+        assert_eq!(
+            describe_stop(WaitingOn::User, Some(Reason::Quiet), Some(&tty), None, &[]),
+            "user, quiet; idle, tty"
         );
         assert_eq!(
             describe_stop(
                 WaitingOn::User,
                 Some(Reason::Quiet),
-                Some(Needs::Headless),
-                None
+                Some(&RunConditions::default()),
+                Some(5),
+                &[]
             ),
-            "user, quiet; headless"
+            "user, quiet; 5 min",
+            "default conditions add no badge"
+        );
+        let rich = RunConditions {
+            presence: Presence::UserPresent,
+            display: DisplayMode::Tty,
+            host_load: HostLoad::Idle,
+            sessions: Some(crate::conditions::SessionConditions {
+                exited: Some(crate::conditions::HarnessScope::Harnesses {
+                    harnesses: vec!["claude-code".into(), "codex".into()],
+                }),
+                idle: None,
+            }),
+            ..RunConditions::default()
+        };
+        assert_eq!(
+            describe_stop(
+                WaitingOn::User,
+                Some(Reason::Quiet),
+                Some(&rich),
+                Some(35),
+                &[]
+            ),
+            "user, quiet; idle, tty, user-present, sessions-exited=claude-code,codex, 35 min"
+        );
+        let pins = [
+            RefPin {
+                project: Some("obs".into()),
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: vec!["src/a.rs".into()],
+            },
+            RefPin {
+                project: None,
+                ref_name: "dev".into(),
+                commit: "0123abcd".repeat(5),
+                paths: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            describe_stop(WaitingOn::Agent, None, None, None, &pins),
+            "agent; pin obs:main@5b5be749[src/a.rs], dev@0123abcd"
         );
         assert_eq!(
-            describe_stop(WaitingOn::User, Some(Reason::Quiet), None, Some(5)),
-            "user, quiet; 5 min"
+            describe_stop(
+                WaitingOn::User,
+                Some(Reason::Quiet),
+                Some(&idle),
+                Some(50),
+                &pins[..1]
+            ),
+            "user, quiet; idle, 50 min; pin obs:main@5b5be749[src/a.rs]"
         );
+    }
+
+    #[test]
+    fn park_pins_round_trip_through_the_store() {
+        let (dir, mut store) = store_from("");
+        let id = TaskId::parse("sci-000007").unwrap();
+        let mut park = sample_park();
+        park.pins = vec![
+            RefPin {
+                project: Some("obs".into()),
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: vec!["src/a.rs".into(), "src/b.rs".into()],
+            },
+            RefPin {
+                project: None,
+                ref_name: "dev".into(),
+                commit: "0123abcd".repeat(5),
+                paths: Vec::new(),
+            },
+        ];
+        store.insert_park(&id, park.clone());
+        store.save().unwrap();
+        let path = dir.path().join("sci.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ref = \"main\""), "{text}");
+        let reloaded = ClaimStore::load_from(&path).unwrap();
+        assert_eq!(reloaded.park(&id).unwrap().pins, park.pins);
+        let unpinned = sample_park();
+        store.insert_park(&id, unpinned);
+        store.save().unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("pins"));
     }
 
     #[test]
@@ -2604,6 +2756,7 @@ mod tests {
                 reason: Some(Reason::Quiet),
                 needs: Some(Needs::Headless),
                 conditions: None,
+                pins: Vec::new(),
                 minutes: Some(50),
                 decision_id: None,
                 title: "T".into(),
@@ -2776,6 +2929,7 @@ mod tests {
                 reason: Some(Reason::Review),
                 needs: None,
                 conditions: None,
+                pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
                 title: "T".into(),
@@ -2811,6 +2965,7 @@ mod tests {
                 reason: None,
                 needs: None,
                 conditions: None,
+                pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
                 title: "T".into(),

@@ -3588,9 +3588,14 @@ fn ordinary_pretty_tables_mark_a_quiet_park_until_it_is_resumed_or_reparked() {
     let prime = env.pretty(&sci, &["prime"]);
     let roadmap = &prime[prime.find("roadmap:").unwrap()..prime.find("parked:").unwrap()];
     assert!(row(roadmap.to_string()).contains(idle), "{prime}");
-    // JSON keeps its shape: the park object carries the recipe, and nothing else is added.
+    // JSON carries the recipe as `conditions`; `needs` is retired.
     let listed = &env.json(&sci, &["list"])["tasks"][0];
-    assert_eq!(listed["park"]["needs"], "idle", "{listed}");
+    assert_eq!(
+        listed["park"]["conditions"]["host_load"], "idle",
+        "{listed}"
+    );
+    assert_eq!(listed["park"]["conditions"]["display"], "any", "{listed}");
+    assert!(listed["park"].get("needs").is_none(), "{listed}");
     assert_eq!(listed["park"]["minutes"], 40, "{listed}");
     // A user-waiting park stays out of ready.
     assert!(!env.pretty(&sci, &["ready"]).contains(&id));
@@ -3604,7 +3609,7 @@ fn ordinary_pretty_tables_mark_a_quiet_park_until_it_is_resumed_or_reparked() {
         "--minutes",
         "50",
     ]);
-    assert!(row(env.pretty(&sci, &["ready"])).contains("waits on agent, quiet; headless, 50 min"));
+    assert!(row(env.pretty(&sci, &["ready"])).contains("waits on agent, quiet; idle, tty, 50 min"));
 
     // A park for another reason, and a resume, both drop the marker.
     park(&[
@@ -3662,14 +3667,15 @@ fn a_quiet_park_records_its_recipe_in_the_entry_the_note_and_every_park_view() {
         .success();
     let v = env.json(&sci, &["show", &id]);
     assert_eq!(v["park"]["reason"], "quiet");
-    assert_eq!(v["park"]["needs"], "idle");
+    assert_eq!(v["park"]["conditions"]["host_load"], "idle");
+    assert_eq!(v["park"]["conditions"]["display"], "any");
     assert_eq!(v["park"]["minutes"], 50);
     assert_eq!(
         env.json(&sci, &["list", "--parked"])["tasks"][0]["park"]["minutes"],
         50
     );
     assert_eq!(
-        env.json(&sci, &["prime"])["parked"][0]["park"]["needs"],
+        env.json(&sci, &["prime"])["parked"][0]["park"]["conditions"]["host_load"],
         "idle"
     );
     let raw = env.read(&sci, &format!("tasks/{id}.md"));
@@ -3699,7 +3705,7 @@ fn a_quiet_park_records_its_recipe_in_the_entry_the_note_and_every_park_view() {
         .success();
     let next = env.json(&sci, &["next"]);
     assert_eq!(next["next"]["task"]["id"], id);
-    assert_eq!(next["next"]["park"]["needs"], "headless");
+    assert_eq!(next["next"]["park"]["conditions"]["display"], "tty");
     assert_eq!(next["next"]["park"]["minutes"], 90);
 
     as_agent(&env, &sci, "agent-a")
@@ -3723,7 +3729,7 @@ fn a_quiet_park_records_its_recipe_in_the_entry_the_note_and_every_park_view() {
     let v = env.json(&sci, &["show", &id]);
     assert_eq!(v["park"]["reason"], "review");
     assert!(
-        v["park"]["needs"].is_null() && v["park"]["minutes"].is_null(),
+        v["park"]["conditions"].is_null() && v["park"]["minutes"].is_null(),
         "{v}"
     );
 
@@ -3733,7 +3739,7 @@ fn a_quiet_park_records_its_recipe_in_the_entry_the_note_and_every_park_view() {
         .success();
     let v = env.json(&sci, &["show", &id]);
     assert!(
-        v["park"]["needs"].is_null() && v["park"]["minutes"].is_null(),
+        v["park"]["conditions"].is_null() && v["park"]["minutes"].is_null(),
         "{v}"
     );
 }
@@ -12730,7 +12736,7 @@ fn quiet_lists_quiet_parks_across_projects_by_priority_then_park_time() {
         "{v}"
     );
     assert_eq!(v["warnings"], serde_json::json!([]));
-    assert_eq!(v["tasks"][2]["park"]["needs"], "headless");
+    assert_eq!(v["tasks"][2]["park"]["conditions"]["display"], "tty");
     assert_eq!(v["tasks"][2]["park"]["minutes"], 45);
     assert_eq!(
         v["tasks"][2]["park"]["worktree"],
@@ -12762,7 +12768,7 @@ fn quiet_lists_quiet_parks_across_projects_by_priority_then_park_time() {
     assert!(brief[2].contains("First capture"), "{text}");
     assert!(brief.iter().all(|line| !line.is_empty()), "{text}");
     assert!(
-        text.contains("headless") && text.contains("45 min"),
+        text.contains("idle, tty") && text.contains("45 min"),
         "{text}"
     );
 }
@@ -12869,6 +12875,11 @@ fn quiet_includes_a_store_only_entry_last() {
     assert!(rows[1]["priority"].is_null());
     assert_eq!(rows[1]["title"], "Ghost");
     assert_eq!(rows[1]["park"]["minutes"], 15);
+    assert_eq!(
+        rows[1]["park"]["conditions"]["host_load"], "idle",
+        "a store written with `needs` reads as conditions: {v}"
+    );
+    assert!(rows[1]["park"].get("needs").is_none(), "{v}");
     let text = env.pretty(&sci, &["quiet", "--project", "sci"]);
     assert!(text.contains("sci-0000ff  P-"), "{text}");
 }

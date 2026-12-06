@@ -514,6 +514,7 @@ mod tests {
             reason: None,
             needs: None,
             conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "task".into(),

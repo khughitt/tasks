@@ -24,6 +24,7 @@ pub(super) fn run(
         crate::claims::ClaimSnapshot::load_at(std::iter::once(&ctx.project.prefix), now)?;
     let (recorded, task, mut all) = read_record(&mut ctx, &id, &claims)?;
     claims.repair_resolved_parks(&all, &mut ctx.warnings);
+    claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
     let project = recorded.as_ref().unwrap_or(&ctx.project);
     if all_projects {
         widen(&ctx.registry, project, &mut all, &mut ctx.warnings)?;
@@ -501,9 +502,11 @@ pub fn describe(
         claim: claims
             .and_then(|snapshot| snapshot.get(&task.id))
             .map(|(claim, live)| crate::output::ClaimInfo::of(claim, live)),
-        park: claims
-            .and_then(|snapshot| snapshot.park(&task.id))
-            .map(crate::output::ParkInfo::of),
+        park: claims.and_then(|snapshot| {
+            snapshot
+                .park(&task.id)
+                .map(|park| crate::output::ParkInfo::of(park, snapshot.park_validity(&task.id)))
+        }),
         escalation: claims
             .and_then(|snapshot| snapshot.escalation(&task.id))
             .cloned(),

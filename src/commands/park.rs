@@ -196,6 +196,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         }
         (_, None, None) => (None, None),
     };
+    let conditions = needs.map(Needs::run_conditions);
 
     // Stage B human-request park linkage:
     // `--waiting-on user --reason review|decision|approval` must link an open decision on this task
@@ -319,11 +320,11 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
     let stop_summary = match &decision_id {
         Some(did) => format!(
             "parked (waiting on {}, decision {did}): {next_step}",
-            describe_stop(waiting_on, reason, needs, minutes)
+            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &[])
         ),
         None => format!(
             "parked (waiting on {}): {next_step}",
-            describe_stop(waiting_on, reason, needs, minutes)
+            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &[])
         ),
     };
     append_stamped_note(&mut ctx, &mut task, &owner, &stop_summary)?;
@@ -349,8 +350,9 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         next_step,
         waiting_on,
         reason,
-        needs,
-        conditions: None,
+        needs: None,
+        conditions,
+        pins: Vec::new(),
         minutes,
         decision_id,
         title: task.title.clone(),
