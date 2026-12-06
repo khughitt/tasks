@@ -1,13 +1,15 @@
 //! A park's run conditions and ref pins at the commands that write and read them: `park
 //! --require` / `--pin`, the `quiet` filters, and completion; and an invalidated pin keeps a
 //! park out of the pickers and refuses `start` and both `edit` routes to `doing`. The
-//! pickers' tests seed the claim store directly so they can pin another host.
+//! pickers' tests seed the claim store directly so they can pin another host. The
+//! boundary suite at the end runs each failure mode across every command that reads
+//! conditions and pins, over real Git repositories.
 
 mod common;
 
 use common::{TestEnv, editor_script, git_fixture, id_of};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A project that is also a Git checkout, so its parks can pin `main`.
 struct Fixture {
@@ -29,12 +31,7 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = git_fixture::command(self.env.home.path(), &self.dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        git_in(self.env.home.path(), &self.dir, args)
     }
 
     fn write_source(&self, text: &str) {
@@ -110,6 +107,13 @@ impl Fixture {
         let error: Value = serde_json::from_slice(&out.stderr).expect("json error on stderr");
         error["error"].clone()
     }
+}
+
+/// Runs Git in `dir` under the isolated fixture environment and returns its trimmed output.
+fn git_in(home: &Path, dir: &Path, args: &[&str]) -> String {
+    let out = git_fixture::command(home, dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 fn host() -> String {
@@ -713,4 +717,915 @@ fn require_completes_tokens_and_harnesses() {
         &["tasks", "quiet", "--require", "sessions-exited=o"],
     );
     assert_eq!(quiet, ["sessions-exited=opencode"]);
+}
+
+// The boundary suite: each test below runs a failure mode of the park conditions across
+// every command that reads them, over real Git repositories and the real claim store.
+
+impl Fixture {
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Stages `paths` and commits them on the checked-out branch.
+    fn commit_files(&self, message: &str, paths: &[&str]) -> String {
+        let mut add = vec!["add", "--"];
+        add.extend_from_slice(paths);
+        self.git(&add);
+        self.git(&["commit", "-qm", message]);
+        self.head()
+    }
+
+    /// A task parked `waiting_on: agent` behind `--pin <spec>`.
+    fn pin_task(&self, title: &str, spec: &str) -> String {
+        let id = self.add(title);
+        self.json(&[
+            "park",
+            &id,
+            "wait for the base",
+            "--waiting-on",
+            "agent",
+            "--pin",
+            spec,
+        ]);
+        id
+    }
+
+    fn validity(&self, id: &str) -> Value {
+        self.park_of(id)["validity"].clone()
+    }
+
+    /// Another registered project that is its own Git checkout, with `main` committed.
+    fn sibling(&mut self, prefix: &str) -> PathBuf {
+        let dir = self.env.init(prefix);
+        let home = self.env.home.path().to_path_buf();
+        git_in(&home, &dir, &["init", "-q", "-b", "main"]);
+        git_fixture::assert_repo(&home, &dir);
+        std::fs::write(dir.join("README"), "one").unwrap();
+        git_in(&home, &dir, &["add", "README"]);
+        git_in(&home, &dir, &["commit", "-qm", "seed"]);
+        dir
+    }
+
+    /// Adds park entries to the project's claim store as written, keeping the others.
+    fn append_parks(&self, entries: &[String]) {
+        let store = self.env.claim_store("pc");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let mut text = std::fs::read_to_string(&store).unwrap_or_default();
+        for entry in entries {
+            text.push_str(entry);
+            text.push('\n');
+        }
+        std::fs::write(store, text).unwrap();
+    }
+
+    /// Puts a `git` ahead of the real one on the commands' `PATH` that logs every call the
+    /// tracker makes (those with `GIT_OPTIONAL_LOCKS=0`, which the fixture's own Git runs
+    /// never set) and fails the calls named by `GitShim::inject`.
+    fn install_git_shim(&self) -> GitShim {
+        let fake_bin = self.env.fake_bin();
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file() && !candidate.starts_with(&fake_bin))
+            .expect("git on PATH");
+        let shim = GitShim {
+            log: self.env.home.path().join("git-shim.log"),
+            inject: self.env.home.path().join("git-shim.inject"),
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$GIT_OPTIONAL_LOCKS\" = 0 ]; then\n\
+             printf '%s\\n' \"$*\" >> '{log}'\n\
+             if [ -f '{inject}' ]; then\n\
+             while IFS= read -r needle; do\n\
+             case \"$*\" in *\"$needle\"*) echo 'fatal: injected failure' >&2; exit 128;; esac\n\
+             done < '{inject}'\n\
+             fi\n\
+             fi\n\
+             exec '{real}' \"$@\"\n",
+            log = shim.log.display(),
+            inject = shim.inject.display(),
+            real = real.display(),
+        );
+        let path = fake_bin.join("git");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        shim
+    }
+}
+
+/// The logging, failure-injecting `git` that `Fixture::install_git_shim` installed.
+struct GitShim {
+    log: PathBuf,
+    inject: PathBuf,
+}
+
+impl GitShim {
+    /// The argument lines of every tracker Git call since the last `clear`.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn clear(&self) {
+        let _ = std::fs::remove_file(&self.log);
+    }
+
+    /// From now on, any tracker Git call whose arguments contain a needle fails with 128.
+    fn inject(&self, needles: &[&str]) {
+        std::fs::write(&self.inject, format!("{}\n", needles.join("\n"))).unwrap();
+    }
+
+    fn heal(&self) {
+        let _ = std::fs::remove_file(&self.inject);
+    }
+}
+
+/// Asserts the roll-up status of `validity` and the reason of its only check.
+#[track_caller]
+fn assert_verdict(validity: &Value, status: &str, reason: Option<&str>) {
+    assert_eq!(validity["status"], status, "{validity}");
+    assert_eq!(
+        validity["checks"][0]["reason"],
+        reason.map_or(Value::Null, Value::from),
+        "{validity}"
+    );
+}
+
+#[track_caller]
+fn changed_paths(validity: &Value) -> Vec<&str> {
+    validity["checks"][0]["changed_paths"]
+        .as_array()
+        .map(|paths| paths.iter().map(|path| path.as_str().unwrap()).collect())
+        .unwrap_or_default()
+}
+
+/// The row of `id` in a `{"tasks": [...]}` listing.
+#[track_caller]
+fn row<'a>(listing: &'a Value, id: &str) -> &'a Value {
+    listing["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap_or_else(|| panic!("{id} missing from {listing}"))
+}
+
+/// The reason codes of one projected action.
+#[track_caller]
+fn reason_codes(row: &Value, action: &str) -> Vec<String> {
+    let action = row["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["action"] == action)
+        .unwrap_or_else(|| panic!("no {action} on {row}"));
+    assert_eq!(action["available"], false, "{action}");
+    action["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reason| reason["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The `kind` of every row of a frontier section about `subject`.
+fn frontier_kinds(report: &Value, section: &str, subject: &str) -> Vec<String> {
+    report[section]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["subject"] == subject)
+        .map(|row| row["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn exact_pin_full_cross_command_lifecycle() {
+    let fx = Fixture::new();
+    let lane = id_of(fx.json(&["add", "Lane", "--lane", "-p", "0"]));
+    let window = id_of(fx.json(&["add", "Window run", "--parent", &lane]));
+    let queued = id_of(fx.json(&["add", "Queued run", "--parent", &lane]));
+    let other = fx.add("Other work");
+    let pinned = fx.head();
+    fx.quiet_park(
+        &window,
+        &["--require", "idle", "--pin", &format!("main@{pinned}")],
+    );
+    fx.json(&[
+        "park",
+        &queued,
+        "rerun",
+        "--waiting-on",
+        "agent",
+        "--pin",
+        &format!("main@{pinned}"),
+    ]);
+
+    // While `main` stays put: both pins hold and the quiet entry is offered overnight.
+    assert_verdict(&fx.validity(&window), "valid", None);
+    assert_verdict(&fx.validity(&queued), "valid", None);
+    assert_eq!(fx.quiet(&["--overnight"]), [window.as_str()]);
+    assert_eq!(fx.quiet(&["--valid-only"]), [window.as_str()]);
+    assert!(fx.quiet(&["--stale"]).is_empty());
+
+    fx.advance();
+    let moved = fx.head();
+
+    // Every reader reports the same invalidation.
+    let quiet = fx.json(&["quiet"]);
+    let listed = &row(&quiet, &window)["park"]["validity"];
+    assert_verdict(listed, "invalidated", Some("ref_moved"));
+    assert_eq!(listed["checks"][0]["observed_commit"], moved.as_str());
+    for id in [&window, &queued] {
+        let show = fx.json(&["show", id, "--no-fetch"]);
+        assert_verdict(&show["park"]["validity"], "invalidated", Some("ref_moved"));
+    }
+    let list = fx.json(&["list", "--actions"]);
+    for id in [&window, &queued] {
+        assert_verdict(
+            &row(&list, id)["park"]["validity"],
+            "invalidated",
+            Some("ref_moved"),
+        );
+    }
+    let parked = fx.json(&["list", "--parked", "--actions"]);
+
+    // The stale park blocks both ways back in, on `show` and in both listings, and the
+    // quiet park's host window evidence carries what was asked for and the verdict.
+    let show = fx.json(&["show", &window, "--no-fetch"]);
+    for (listing, name) in [(&list, "list"), (&parked, "list --parked")] {
+        for id in [&window, &queued] {
+            let row = row(listing, id);
+            for action in ["pick_up", "resume"] {
+                assert!(
+                    reason_codes(row, action).contains(&"park_invalidated".to_string()),
+                    "{name} {id} {action}: {row}"
+                );
+            }
+        }
+    }
+    for action in ["pick_up", "resume"] {
+        let row = &show;
+        assert!(
+            reason_codes(row, action).contains(&"park_invalidated".to_string()),
+            "show {action}: {row}"
+        );
+        let condition = row["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["action"] == action)
+            .unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|reason| reason["code"] == "host_condition")
+            .unwrap_or_else(|| panic!("no host_condition on {action}: {row}"))["evidence"]
+            .clone();
+        assert_eq!(condition["validity_status"], "invalidated", "{condition}");
+        assert_eq!(condition["conditions"]["host_load"], "idle", "{condition}");
+    }
+    // The agent park has no window to wait for, so only the pin blocks it.
+    let queued_row = row(&list, &queued);
+    assert_eq!(
+        reason_codes(queued_row, "pick_up"),
+        ["park_invalidated"],
+        "{queued_row}"
+    );
+
+    // Pickers and lanes skip the stale agent park and say why; `quiet` filters by it.
+    let lanes = fx.json(&["lanes"]);
+    let causes = &lanes["lanes"][0]["causes"];
+    assert_eq!(causes["invalidated"], 1, "{lanes}");
+    assert!(lanes["lanes"][0]["pick"].is_null(), "{lanes}");
+    let next = fx.json(&["next"]);
+    assert_ne!(next["next"]["task"]["id"], queued.as_str(), "{next}");
+    assert!(warned(&next, &queued), "{next}");
+    let ready = fx.json(&["ready"]);
+    assert!(!ids(&ready["tasks"]).contains(&queued.as_str()), "{ready}");
+    assert!(warned(&ready, &queued), "{ready}");
+    assert!(ids(&ready["tasks"]).contains(&other.as_str()), "{ready}");
+    assert_eq!(fx.quiet(&["--stale"]), [window.as_str()]);
+    assert!(fx.quiet(&["--valid-only"]).is_empty());
+    assert!(fx.quiet(&["--overnight"]).is_empty());
+    assert_eq!(
+        fx.quiet(&[]),
+        [window.as_str()],
+        "unfiltered quiet flags it"
+    );
+
+    // `start` and `edit` refuse until the override, which leaves its note.
+    assert_eq!(fx.error(&["start", &queued])["kind"], "park_invalidated");
+    assert_eq!(
+        fx.error(&["edit", &queued, "--status", "doing"])["kind"],
+        "park_invalidated"
+    );
+    assert_eq!(fx.park_of(&queued)["validity"]["status"], "invalidated");
+    fx.json(&[
+        "start",
+        &queued,
+        "--force",
+        "--reason",
+        "rebasing onto main",
+    ]);
+    let started = fx.json(&["show", &queued, "--no-fetch"]);
+    assert!(started["park"].is_null(), "{started}");
+    assert!(
+        note_texts(&started)
+            .iter()
+            .any(|note| note.starts_with("park pin override:")
+                && note.ends_with("rebasing onto main")),
+        "{:?}",
+        note_texts(&started)
+    );
+}
+
+impl Fixture {
+    /// A quiet park written as the store holds it, for a task the store alone knows (or no
+    /// task id at all): `pins` is the TOML inline-table list of its pins, and its
+    /// conditions are the unattended idle default, so only the pin keeps it from
+    /// `--overnight`.
+    fn store_only_quiet_park(&self, key: &str, host: &str, pins: &str) -> String {
+        format!(
+            "[parks.{key:?}]\nowner = \"tester\"\nsession = \"test:park\"\nhost = {host:?}\n\
+             worktree = \"/gone\"\nat = \"2026-12-06T00:00:00Z\"\nnext_step = \"run it\"\n\
+             waiting_on = \"user\"\nreason = \"quiet\"\nminutes = 30\ntitle = \"Ghost {key}\"\n\
+             conditions = {{ presence = \"unattended\", display = \"any\", host_load = \"idle\", \
+             host_scope = {{ kind = \"current\" }} }}\n\
+             pins = {pins}\n"
+        )
+    }
+}
+
+#[test]
+fn stale_quiet_park_frontier_and_store_only_rows() {
+    let mut fx = Fixture::new();
+
+    // (a) Under a goal, a stale quiet park stops asking the user for a window. The task's
+    // own open decision stays answerable, and the wait is the agent's, not a gap.
+    let goal = id_of(fx.json(&["add", "Goal", "--lane", "-p", "0"]));
+    let window = id_of(fx.json(&["add", "Window run", "--parent", &goal]));
+    let queued = id_of(fx.json(&["add", "Queued run", "--parent", &goal]));
+    let pinned = fx.head();
+    fx.quiet_park(&window, &["--pin", &format!("main@{pinned}")]);
+    fx.json(&[
+        "park",
+        &queued,
+        "rerun",
+        "--waiting-on",
+        "agent",
+        "--pin",
+        &format!("main@{pinned}"),
+    ]);
+    fx.json(&[
+        "decision",
+        "open",
+        &window,
+        "--kind",
+        "question",
+        "--origin",
+        "workflow",
+        "--text",
+        "Which window suits?",
+    ]);
+    let frontier = || fx.json(&["tree", &goal, "--deps", "--frontier"]);
+    let holding = frontier();
+    assert!(
+        frontier_kinds(&holding, "actions", &window).contains(&"host_condition".to_string()),
+        "while the pin holds the user is asked for the window: {holding}"
+    );
+    assert!(frontier_kinds(&holding, "actions", &window).contains(&"answer".to_string()));
+    assert!(
+        frontier_kinds(&holding, "waits", &window).is_empty(),
+        "{holding}"
+    );
+
+    fx.advance();
+    let stale = frontier();
+    assert_eq!(
+        frontier_kinds(&stale, "actions", &window),
+        ["answer"],
+        "no window is asked for, the decision still is: {stale}"
+    );
+    for id in [&window, &queued] {
+        assert_eq!(
+            frontier_kinds(&stale, "waits", id),
+            ["park_invalidated"],
+            "{id}: {stale}"
+        );
+    }
+    for wait in stale["waits"].as_array().unwrap() {
+        if wait["kind"] == "park_invalidated" {
+            assert_eq!(wait["owner"], "agent", "{wait}");
+        }
+    }
+    assert_eq!(stale["coverage"]["complete"], true, "{stale}");
+
+    // (b) Store-only pinned quiet parks (the task file is absent from every checkout):
+    // the read carries their validity, the filters honor it, and a key that is no task id
+    // cannot be checked at all.
+    let other = fx.sibling("ot");
+    let home = fx.env.home.path().to_path_buf();
+    let moved = git_in(&home, &other, &["rev-parse", "HEAD"]);
+    git_in(&home, &other, &["branch", "steady"]);
+    let steady = moved.clone();
+    std::fs::write(other.join("README"), "two").unwrap();
+    git_in(&home, &other, &["commit", "-qam", "advance ot"]);
+    let here = host();
+    fx.append_parks(&[
+        fx.store_only_quiet_park(
+            "pc-0000f1",
+            &here,
+            &format!("[{{ project = \"ot\", ref = \"main\", commit = \"{moved}\" }}]"),
+        ),
+        fx.store_only_quiet_park(
+            "pc-0000f2",
+            &here,
+            &format!("[{{ project = \"ot\", ref = \"steady\", commit = \"{steady}\" }}]"),
+        ),
+        fx.store_only_quiet_park(
+            "not-a-task",
+            &here,
+            &format!("[{{ project = \"ot\", ref = \"main\", commit = \"{moved}\" }}]"),
+        ),
+    ]);
+    let rows = fx.json(&["quiet"]);
+    assert_verdict(
+        &row(&rows, "pc-0000f1")["park"]["validity"],
+        "invalidated",
+        Some("ref_moved"),
+    );
+    assert_verdict(&row(&rows, "pc-0000f2")["park"]["validity"], "valid", None);
+    assert_verdict(
+        &row(&rows, "not-a-task")["park"]["validity"],
+        "unknown",
+        Some("repo_unreachable"),
+    );
+    // `window` is still stale from part (a).
+    assert_eq!(
+        sorted(fx.quiet(&["--stale"])),
+        sorted(vec![window.clone(), "pc-0000f1".to_string()])
+    );
+    let overnight = fx.quiet(&["--overnight"]);
+    assert!(
+        overnight.contains(&"pc-0000f2".to_string()),
+        "{overnight:?}"
+    );
+    assert!(
+        !overnight.contains(&"pc-0000f1".to_string()),
+        "a stale store-only park is not offered overnight: {overnight:?}"
+    );
+    let valid_only = fx.quiet(&["--valid-only"]);
+    assert!(
+        !valid_only.contains(&"pc-0000f1".to_string()),
+        "{valid_only:?}"
+    );
+    assert!(
+        valid_only.contains(&"pc-0000f2".to_string()),
+        "{valid_only:?}"
+    );
+    let pretty = fx.env.pretty(&fx.dir, &["quiet"]);
+    assert!(pretty.contains("[STALE]"), "{pretty}");
+}
+
+#[test]
+fn path_scoped_pin_history_reverts_merges_and_literal_paths() {
+    let fx = Fixture::new();
+    fx.write("src/b.rs", "b1");
+    fx.write("src/[a].rs", "g1");
+    fx.write("docs/x.md", "x1");
+    fx.commit_files("more files", &["src", "docs"]);
+    let paths_changed = Some("paths_changed");
+
+    // Work that never touched the watched file keeps the pin valid, whether it lands on
+    // `main` or comes in by a clean merge of a branch cut before the pin.
+    let cut = fx.head();
+    fx.git(&["checkout", "-qb", "older-side", &cut]);
+    fx.write("docs/x.md", "x-side");
+    fx.commit_files("older side work", &["docs"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.advance();
+    let unrelated = fx.pin_task("Unrelated work", &format!("main@{}:src/a.rs", fx.head()));
+    assert_verdict(&fx.validity(&unrelated), "valid", None);
+    fx.write("src/b.rs", "b2");
+    let after_b = fx.commit_files("advance b", &["src/b.rs"]);
+    let validity = fx.validity(&unrelated);
+    assert_verdict(&validity, "valid", None);
+    assert_eq!(validity["checks"][0]["observed_commit"], after_b.as_str());
+    fx.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge older side",
+        "older-side",
+    ]);
+    assert_verdict(&fx.validity(&unrelated), "valid", None);
+    assert_eq!(
+        fx.validity(&unrelated)["checks"][0]["observed_commit"],
+        fx.head().as_str()
+    );
+
+    // A direct edit.
+    let edit = fx.pin_task("Direct edit", &format!("main@{}:src/a.rs", fx.head()));
+    fx.write_source("v3");
+    fx.git(&["commit", "-qam", "edit a"]);
+    let validity = fx.validity(&edit);
+    assert_verdict(&validity, "invalidated", paths_changed);
+    assert_eq!(changed_paths(&validity), ["src/a.rs"]);
+    assert_eq!(validity["checks"][0]["observed_commit"], fx.head().as_str());
+
+    // Touched and reverted on the mainline.
+    let mainline = fx.pin_task("Mainline revert", &format!("main@{}:src/a.rs", fx.head()));
+    fx.write_source("tmp");
+    fx.git(&["commit", "-qam", "touch a"]);
+    fx.write_source("v3");
+    fx.git(&["commit", "-qam", "revert a"]);
+    let validity = fx.validity(&mainline);
+    assert_verdict(&validity, "invalidated", paths_changed);
+    assert_eq!(changed_paths(&validity), ["src/a.rs"]);
+
+    // Touched and reverted on a side branch that is then merged.
+    let fork = fx.head();
+    let side = fx.pin_task("Side revert", &format!("main@{fork}:src/a.rs"));
+    fx.git(&["checkout", "-qb", "side", &fork]);
+    fx.write_source("tmp");
+    fx.git(&["commit", "-qam", "side touch"]);
+    fx.write_source("v3");
+    fx.git(&["commit", "-qam", "side revert"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("src/b.rs", "b3");
+    fx.commit_files("main work", &["src/b.rs"]);
+    fx.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let validity = fx.validity(&side);
+    assert_verdict(&validity, "invalidated", paths_changed);
+    assert_eq!(changed_paths(&validity), ["src/a.rs"]);
+
+    // Two merges: one takes an older unrelated branch's content for the file, the next
+    // takes the pinned content back, so the file ends exactly as pinned.
+    fx.write_source("older");
+    fx.git(&["commit", "-qam", "older a"]);
+    let older = fx.head();
+    fx.write_source("v3");
+    fx.git(&["commit", "-qam", "restore a"]);
+    let restored = fx.head();
+    let two = fx.pin_task("Two merges", &format!("main@{restored}:src/a.rs"));
+    fx.git(&["checkout", "-qb", "take-old", &older]);
+    fx.write("docs/old.md", "old");
+    fx.commit_files("older side work", &["docs/old.md"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["checkout", "-qb", "take-new", &restored]);
+    fx.write("docs/new.md", "new");
+    fx.commit_files("newer side work", &["docs/new.md"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["merge", "-q", "--no-ff", "--no-commit", "take-old"]);
+    fx.git(&["checkout", &older, "--", "src/a.rs"]);
+    fx.git(&["commit", "-qm", "merge old, taking its a"]);
+    fx.git(&["merge", "-q", "--no-ff", "--no-commit", "take-new"]);
+    fx.git(&["checkout", &restored, "--", "src/a.rs"]);
+    fx.git(&["commit", "-qm", "merge new, restoring a"]);
+    assert_eq!(
+        fx.git(&["show", "HEAD:src/a.rs"]),
+        "v3",
+        "the file ends where the pin saw it"
+    );
+    let validity = fx.validity(&two);
+    assert_verdict(&validity, "invalidated", paths_changed);
+    assert_eq!(changed_paths(&validity), ["src/a.rs"]);
+
+    // A watched path with glob metacharacters is a literal name.
+    let literal = fx.pin_task("Literal path", &format!("main@{}:src/[a].rs", fx.head()));
+    fx.write_source("v4");
+    fx.git(&["commit", "-qam", "edit a only"]);
+    assert_verdict(&fx.validity(&literal), "valid", None);
+    fx.write("src/[a].rs", "g2");
+    fx.commit_files("edit [a]", &["src/[a].rs"]);
+    let validity = fx.validity(&literal);
+    assert_verdict(&validity, "invalidated", paths_changed);
+    assert_eq!(changed_paths(&validity), ["src/[a].rs"]);
+
+    // A force-reset onto history that no longer contains the pinned commit.
+    let doomed = fx.pin_task("Doomed base", &format!("main@{}:src/a.rs", fx.head()));
+    fx.git(&["checkout", "-qb", "alt", "HEAD~1"]);
+    fx.write("docs/x.md", "x-alt");
+    fx.commit_files("alternate history", &["docs"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["reset", "-q", "--hard", "alt"]);
+    assert_verdict(
+        &fx.validity(&doomed),
+        "invalidated",
+        Some("history_diverged"),
+    );
+}
+
+#[test]
+fn repo_identity_dangling_ref_later_error_and_cross_project() {
+    let mut fx = Fixture::new();
+    let home = fx.env.home.path().to_path_buf();
+    let head = fx.head();
+    let unreachable = Some("repo_unreachable");
+    let check_failed = Some("check_failed");
+
+    // A removed worktree whose path is recreated as a plain directory inside the enclosing
+    // repository is not that worktree, so the enclosing repository's `main` is never read.
+    let worktree = fx.dir.join("wt");
+    fx.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "wt-branch",
+        worktree.to_str().unwrap(),
+    ]);
+    let gone = fx.add("Worktree gone");
+    fx.append_parks(&[format!(
+        "[parks.\"{gone}\"]\nowner = \"tester\"\nsession = \"test:park\"\nhost = {:?}\n\
+         worktree = {:?}\nat = \"2026-12-06T00:00:00Z\"\nnext_step = \"rerun\"\n\
+         waiting_on = \"agent\"\ntitle = \"Gone\"\n\
+         pins = [{{ ref = \"main\", commit = \"{head}\" }}]\n",
+        host(),
+        worktree.display().to_string()
+    )]);
+    assert_verdict(&fx.validity(&gone), "valid", None);
+    fx.git(&["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+    std::fs::create_dir(&worktree).unwrap();
+    assert_verdict(&fx.validity(&gone), "unknown", unreachable);
+
+    // Another project's pin resolves through the registry; a corrupt HEAD there fails at
+    // the checkout-root check, and a moved ref is a verdict once it reads again.
+    let other = fx.sibling("ot");
+    let other_head = git_in(&home, &other, &["rev-parse", "HEAD"]);
+    let cross = fx.pin_task("Cross-project", &format!("ot:main@{other_head}"));
+    assert_eq!(fx.park_of(&cross)["pins"][0]["project"], "ot");
+    assert_verdict(&fx.validity(&cross), "valid", None);
+    std::fs::write(other.join(".git/HEAD"), "garbage\n").unwrap();
+    assert_verdict(&fx.validity(&cross), "unknown", unreachable);
+    std::fs::write(other.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_verdict(&fx.validity(&cross), "valid", None);
+    std::fs::write(other.join("README"), "two").unwrap();
+    git_in(&home, &other, &["commit", "-qam", "advance ot"]);
+    let validity = fx.validity(&cross);
+    assert_verdict(&validity, "invalidated", Some("ref_moved"));
+    assert_eq!(
+        validity["checks"][0]["observed_commit"],
+        git_in(&home, &other, &["rev-parse", "HEAD"]).as_str()
+    );
+    assert_eq!(validity["checks"][0]["project"], "ot");
+
+    // A park from another host cannot be checked here.
+    let elsewhere = fx.add("Parked elsewhere");
+    fx.append_parks(&[format!(
+        "[parks.\"{elsewhere}\"]\nowner = \"tester\"\nsession = \"test:park\"\nhost = \"alpha\"\n\
+         worktree = {:?}\nat = \"2026-12-06T00:00:00Z\"\nnext_step = \"rerun\"\n\
+         waiting_on = \"agent\"\ntitle = \"Elsewhere\"\n\
+         pins = [{{ ref = \"main\", commit = \"{head}\" }}]\n",
+        fx.dir.display().to_string()
+    )]);
+    assert_verdict(&fx.validity(&elsewhere), "unknown", Some("other_host"));
+
+    // A branch deleted after the pin is a confirmed missing ref.
+    fx.git(&["branch", "topic"]);
+    let absent = fx.pin_task("Absent ref", &format!("topic@{head}"));
+    assert_verdict(&fx.validity(&absent), "valid", None);
+    fx.git(&["branch", "-D", "topic"]);
+    assert_verdict(&fx.validity(&absent), "invalidated", Some("ref_missing"));
+
+    // A branch ref that names an object the repository lacks is unreadable, not missing:
+    // it only warns, and `start` goes ahead.
+    fx.git(&["branch", "dangling"]);
+    let dangling = fx.pin_task("Dangling ref", &format!("dangling@{head}"));
+    std::fs::write(
+        fx.dir.join(".git/refs/heads/dangling"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    assert_verdict(&fx.validity(&dangling), "unknown", check_failed);
+
+    // A later Git failure in a checkout that was verified is unknown too, with the observed
+    // tip kept when it was read, and it heals when Git does.
+    let shim = fx.install_git_shim();
+    let exact = fx.pin_task("Exact pin", &format!("main@{head}"));
+    let watched = fx.pin_task("Watched path", &format!("main@{head}:src/a.rs"));
+    fx.advance();
+    let tip = fx.head();
+    for (needles, observed) in [
+        (&["^{commit}"][..], None),
+        (&["merge-base"][..], Some(tip.as_str())),
+        (&["log"][..], Some(tip.as_str())),
+    ] {
+        shim.inject(needles);
+        let validity = fx.validity(&watched);
+        assert_verdict(&validity, "unknown", check_failed);
+        assert_eq!(
+            validity["checks"][0]["observed_commit"],
+            observed.map_or(Value::Null, Value::from),
+            "{needles:?}: {validity}"
+        );
+    }
+    shim.inject(&["^{commit}"]);
+    assert_verdict(&fx.validity(&exact), "unknown", check_failed);
+    shim.heal();
+    assert_verdict(&fx.validity(&exact), "invalidated", Some("ref_moved"));
+    assert_verdict(&fx.validity(&watched), "invalidated", Some("paths_changed"));
+
+    // None of the unknowns refuses `start`; each warns and starts.
+    for (id, reason) in [(&dangling, "check_failed"), (&elsewhere, "other_host")] {
+        let started = fx.json(&["start", id]);
+        assert!(
+            warned(&started, id) && warned(&started, reason),
+            "{started}"
+        );
+        assert_eq!(
+            fx.json(&["show", id, "--no-fetch"])["task"]["status"],
+            "doing"
+        );
+    }
+}
+
+#[test]
+fn linked_project_local_pin_resolves_code_checkout() {
+    let env = TestEnv::new();
+    let home = env.home.path().to_path_buf();
+    let holder = tempfile::tempdir().unwrap();
+    let base = holder.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let mut full = vec!["-c", "init.defaultBranch=main"];
+        full.extend_from_slice(args);
+        git_in(&home, dir, &full)
+    };
+    // The records overlay is a repository of its own, with a `main` of its own.
+    let overlay = base.join("overlay");
+    std::fs::create_dir_all(&overlay).unwrap();
+    git(&overlay, &["init", "-q"]);
+    git_fixture::assert_repo(&home, &overlay);
+    // The code checkout the overlay's project is linked to.
+    let code = base.join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    git(&code, &["init", "-q"]);
+    git_fixture::assert_repo(&home, &code);
+    std::fs::write(code.join("README"), "code one").unwrap();
+    git(&code, &["add", "README"]);
+    git(&code, &["commit", "-qm", "code seed"]);
+    let nexc = overlay.join("nexc");
+    std::fs::create_dir_all(&nexc).unwrap();
+    env.json(&nexc, &["init", "--prefix", "nexc"]);
+    let config = nexc.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[checkout]\npath = \"../../code\"\n");
+    std::fs::write(&config, text).unwrap();
+    let nexc = nexc.canonicalize().unwrap();
+    std::fs::write(overlay.join("README"), "overlay").unwrap();
+    git(&overlay, &["add", "-A"]);
+    git(&overlay, &["commit", "-qm", "overlay seed"]);
+    let id = id_of(env.json(&nexc, &["add", "Linked run", "--status", "todo"]));
+    let code_head = git(&code, &["rev-parse", "HEAD"]);
+    let overlay_head = git(&overlay, &["rev-parse", "HEAD"]);
+    assert_ne!(code_head, overlay_head);
+
+    // Parked by full id from a directory that is no part of either tree: the pin is checked
+    // against the code checkout when written, and the stored pin names the code commit.
+    env.json(
+        &home,
+        &[
+            "park",
+            &id,
+            "wait for the base",
+            "--waiting-on",
+            "agent",
+            "--pin",
+            &format!("main@{code_head}"),
+        ],
+    );
+    let validity_from = |dir: &Path| {
+        let show = env.json(dir, &["show", &id, "--no-fetch"]);
+        assert_eq!(show["park"]["pins"][0]["commit"], code_head.as_str());
+        show["park"]["validity"].clone()
+    };
+    for dir in [&nexc, &code, &home] {
+        assert_verdict(&validity_from(dir), "valid", None);
+    }
+
+    // And at read time: the code checkout's `main` moving is what invalidates it.
+    std::fs::write(code.join("README"), "code two").unwrap();
+    git(&code, &["commit", "-qam", "code advance"]);
+    let moved = git(&code, &["rev-parse", "HEAD"]);
+    for dir in [&nexc, &code, &home] {
+        let validity = validity_from(dir);
+        assert_verdict(&validity, "invalidated", Some("ref_moved"));
+        assert_eq!(validity["checks"][0]["observed_commit"], moved.as_str());
+    }
+    // The overlay's own commits are no part of it.
+    std::fs::write(overlay.join("README"), "overlay two").unwrap();
+    git(&overlay, &["commit", "-qam", "overlay advance"]);
+    assert_verdict(&validity_from(&nexc), "invalidated", Some("ref_moved"));
+}
+
+#[test]
+fn legacy_claim_store_unrelated_save_preserves_headless() {
+    let fx = Fixture::new();
+    let headless = fx.add("Headless run");
+    let idle = fx.add("Idle run");
+    let unrelated = fx.add("Unrelated work");
+    let legacy = |id: &str, needs: &str| {
+        format!(
+            "[parks.\"{id}\"]\nowner = \"tester\"\nsession = \"test:park\"\nhost = \"alpha\"\n\
+             worktree = {:?}\nat = \"2026-12-06T00:00:00Z\"\nnext_step = \"run it\"\n\
+             waiting_on = \"user\"\nreason = \"quiet\"\nneeds = \"{needs}\"\nminutes = 20\n\
+             title = \"Legacy {needs}\"\n",
+            fx.dir.display().to_string()
+        )
+    };
+    fx.append_parks(&[legacy(&headless, "headless"), legacy(&idle, "idle")]);
+    let conditions = |id: &str| fx.park_of(id)["conditions"].clone();
+    assert_eq!(conditions(&headless)["display"], "tty");
+
+    // A mutation of another task in the same prefix rewrites the whole store.
+    fx.json(&["park", &unrelated, "later", "--waiting-on", "agent"]);
+    let store = std::fs::read_to_string(fx.env.claim_store("pc")).unwrap();
+    assert!(!store.contains("needs"), "{store}");
+    for id in [&headless, &idle, &unrelated] {
+        assert!(store.contains(id.as_str()), "{id} kept: {store}");
+    }
+    let park = fx.park_of(&headless);
+    assert!(park.get("needs").is_none(), "{park}");
+    assert_eq!(park["conditions"]["display"], "tty", "{park}");
+    assert_eq!(park["conditions"]["host_load"], "idle", "{park}");
+    let park = fx.park_of(&idle);
+    assert_eq!(park["conditions"]["display"], "any", "{park}");
+    assert_eq!(park["conditions"]["host_load"], "idle", "{park}");
+    assert_eq!(fx.quiet(&["--require", "tty"]), [headless.as_str()]);
+    assert_eq!(
+        sorted(fx.quiet(&["--require", "idle"])),
+        sorted(vec![headless.clone(), idle.clone()])
+    );
+
+    // A second unrelated write (a claim) leaves them as they are.
+    fx.json(&["start", &unrelated]);
+    assert_eq!(fx.park_of(&headless)["conditions"]["display"], "tty");
+    assert_eq!(fx.quiet(&["--require", "tty"]), [headless.as_str()]);
+}
+
+#[test]
+fn shared_checkout_ref_two_park_subprocess_budget() {
+    let fx = Fixture::new();
+    let first = fx.add("First run");
+    let second = fx.add("Second run");
+    let shim = fx.install_git_shim();
+    let reads: [&[&str]; 3] = [
+        &["quiet"],
+        &["list", "--parked", "--actions"],
+        &["list", "--actions"],
+    ];
+
+    // Parks without pins never ask Git about a pin.
+    fx.quiet_park(&first, &[]);
+    fx.quiet_park(&second, &[]);
+    for args in reads {
+        shim.clear();
+        let listing = fx.json(args);
+        assert!(
+            row(&listing, &first)["park"].get("validity").is_none(),
+            "{args:?}: {listing}"
+        );
+        assert_eq!(shim.calls(), Vec::<String>::new(), "{args:?}");
+    }
+
+    // Two parks pinning one checkout and one ref cost one checkout-root check and one ref
+    // lookup between them, whichever read lists them, and stay two once the ref has moved.
+    let pinned = fx.head();
+    fx.seed_parks(
+        &pinned,
+        &[
+            (first.as_str(), "user", &host()),
+            (second.as_str(), "user", &host()),
+        ],
+    );
+    let two = vec![
+        "rev-parse --show-toplevel".to_string(),
+        "rev-parse --verify --quiet main^{commit}".to_string(),
+    ];
+    for state in ["valid", "invalidated"] {
+        if state == "invalidated" {
+            fx.advance();
+        }
+        for args in reads {
+            shim.clear();
+            let listing = fx.json(args);
+            for id in [&first, &second] {
+                assert_eq!(
+                    row(&listing, id)["park"]["validity"]["status"],
+                    state,
+                    "{args:?}: {listing}"
+                );
+            }
+            assert_eq!(shim.calls(), two, "{state} {args:?}");
+        }
+    }
 }
