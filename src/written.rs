@@ -11,11 +11,15 @@ pub struct Written {
     pub verb: Option<&'static str>,
     /// Canonical project root -> root-relative paths written under it.
     pub roots: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// Canonical project root -> `(task_id, records-relative doc path)` pairs for local
+    /// records documents newly linked or changed by this command.
+    pub linked_docs: BTreeMap<PathBuf, BTreeSet<(String, String)>>,
 }
 
 static JOURNAL: Mutex<Written> = Mutex::new(Written {
     verb: None,
     roots: BTreeMap::new(),
+    linked_docs: BTreeMap::new(),
 });
 
 fn journal() -> std::sync::MutexGuard<'static, Written> {
@@ -28,6 +32,7 @@ pub fn begin(verb: Option<&'static str>) {
     let mut journal = journal();
     journal.verb = verb;
     journal.roots.clear();
+    journal.linked_docs.clear();
 }
 
 pub fn record(root: &Path, path: &Path) {
@@ -42,11 +47,20 @@ pub fn record(root: &Path, path: &Path) {
         .insert(relative);
 }
 
+pub fn record_linked_doc(root: &Path, task_id: &str, doc_rel: &str) {
+    journal()
+        .linked_docs
+        .entry(root.to_path_buf())
+        .or_default()
+        .insert((task_id.to_string(), doc_rel.to_string()));
+}
+
 pub fn take() -> Written {
     let mut journal = journal();
     Written {
         verb: journal.verb,
         roots: std::mem::take(&mut journal.roots),
+        linked_docs: std::mem::take(&mut journal.linked_docs),
     }
 }
 

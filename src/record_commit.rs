@@ -383,6 +383,72 @@ fn deferred(dir: &Path, paths: &[PathBuf], cause: &str, cleanup: Option<String>)
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LinkedDoc {
+    /// Path relative to the Git working tree top level (for `git ls-files`).
+    toplevel_rel: String,
+    /// Path relative to the project's records root (for warnings and `tasks commit`).
+    records_rel: String,
+    task_id: String,
+}
+
+fn shell_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'+' | b'@')
+        })
+    {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+fn in_index(repo: &Repo, toplevel_rel: &str) -> Result<bool, String> {
+    let output = (repo.git)(&repo.toplevel, &["ls-files", "-z", "--", toplevel_rel])
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(cause_of("ls-files", &output));
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+fn missing_from_index<'a>(
+    repo: &Repo,
+    linked_docs: &'a [LinkedDoc],
+) -> Result<Vec<&'a LinkedDoc>, String> {
+    let mut missing = Vec::new();
+    for doc in linked_docs {
+        if !in_index(repo, &doc.toplevel_rel)? {
+            missing.push(doc);
+        }
+    }
+    Ok(missing)
+}
+
+fn deferred_uncommitted_docs(dir: &Path, paths: &[PathBuf], missing: &[&LinkedDoc]) -> String {
+    let mut ids = BTreeSet::new();
+    let mut docs = BTreeSet::new();
+    for doc in missing {
+        ids.insert(doc.task_id.as_str());
+        docs.insert(doc.records_rel.as_str());
+    }
+    let (subject, order_noun) = if docs.len() == 1 {
+        ("linked document is", "document")
+    } else {
+        ("linked documents are", "documents")
+    };
+    let mut targets: Vec<String> = ids.into_iter().map(String::from).collect();
+    targets.extend(docs.iter().map(|doc| shell_arg(doc)));
+    format!(
+        "commit_deferred: {}: {subject} not in the git index: {}; left uncommitted: {}; run `tasks commit {} -m \"<msg>\"` to commit them together (or commit the {order_noun} first, then the record)",
+        dir.display(),
+        listed(&docs),
+        listed(rel(paths)),
+        targets.join(" "),
+    )
+}
+
 fn failed(dir: &Path, paths: &[PathBuf], cause: &str, cleanup: Option<String>) -> String {
     with_cleanup(
         format!(
@@ -437,6 +503,29 @@ fn commit_paths_report_in(
     after_commit: &mut dyn FnMut(),
     git: Git,
 ) -> (Vec<String>, Vec<String>, Option<Committed>) {
+    commit_paths_report_with_links(
+        dir,
+        paths,
+        message,
+        &[],
+        state,
+        before_commit,
+        after_commit,
+        git,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_paths_report_with_links(
+    dir: &Path,
+    paths: &[PathBuf],
+    message: &str,
+    linked_docs: &[LinkedDoc],
+    state: &Path,
+    before_commit: &mut dyn FnMut(),
+    after_commit: &mut dyn FnMut(),
+    git: Git,
+) -> (Vec<String>, Vec<String>, Option<Committed>) {
     let repo = match discover(dir, git) {
         Ok(Some(repo)) => repo,
         Ok(None) => return (vec![unavailable(dir, paths)], Vec::new(), None),
@@ -451,17 +540,20 @@ fn commit_paths_report_in(
         dir,
         paths,
         message,
+        linked_docs,
         state,
         before_commit,
         after_commit,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_under_lock(
     repo: &Repo,
     dir: &Path,
     paths: &[PathBuf],
     message: &str,
+    linked_docs: &[LinkedDoc],
     state: &Path,
     before_commit: &mut dyn FnMut(),
     after_commit: &mut dyn FnMut(),
@@ -547,6 +639,15 @@ fn commit_under_lock(
         }
         if ours.is_empty() {
             return Vec::new();
+        }
+        if !linked_docs.is_empty() {
+            match missing_from_index(repo, linked_docs) {
+                Ok(missing) if !missing.is_empty() => {
+                    return vec![deferred_uncommitted_docs(dir, paths, &missing)];
+                }
+                Ok(_) => {}
+                Err(error) => return vec![failed(dir, paths, &error, None)],
+            }
         }
         if let Err(error) = write_staged_ledger(
             &ledger_path,
@@ -947,6 +1048,7 @@ struct Tree {
     absolute: BTreeSet<PathBuf>,
     ids: BTreeSet<String>,
     projects: Vec<crate::repo::Project>,
+    linked_docs: BTreeSet<LinkedDoc>,
 }
 
 /// Drains the journal and commits it: the opted-in roots grouped by git working tree, one
@@ -1000,7 +1102,7 @@ fn commit_drained(
     warnings: &mut Vec<String>,
     compose: impl Fn(&str, &[String], &[crate::repo::Project]) -> String,
 ) -> (Vec<Committed>, BTreeSet<PathBuf>) {
-    let written = crate::written::take();
+    let mut written = crate::written::take();
     let mut committed = Vec::new();
     let mut paths = BTreeSet::new();
     let Some(verb) = written.verb else {
@@ -1008,6 +1110,7 @@ fn commit_drained(
     };
     let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
     for (records, paths) in written.roots {
+        let root_linked = written.linked_docs.remove(&records).unwrap_or_default();
         let project = match crate::repo::Project::open(&records) {
             Ok(project) => project,
             Err(error) => {
@@ -1023,10 +1126,27 @@ fn commit_drained(
         }
         match working_tree(&records) {
             Ok(Some(top)) => {
-                let tree = trees.entry(top).or_default();
+                let tree = trees.entry(top.clone()).or_default();
                 tree.ids.extend(ids_of(&paths));
                 tree.absolute
                     .extend(paths.iter().map(|path| records.join(path)));
+                let records_prefix = records
+                    .canonicalize()
+                    .unwrap_or_else(|_| records.clone())
+                    .strip_prefix(&top)
+                    .expect("a root lies under its working tree")
+                    .to_path_buf();
+                for (task_id, records_rel) in root_linked {
+                    let toplevel_rel = records_prefix
+                        .join(&records_rel)
+                        .to_string_lossy()
+                        .into_owned();
+                    tree.linked_docs.insert(LinkedDoc {
+                        toplevel_rel,
+                        records_rel,
+                        task_id,
+                    });
+                }
                 tree.projects.push(project);
             }
             Ok(None) => {
@@ -1038,6 +1158,7 @@ fn commit_drained(
     }
     for (top, tree) in trees {
         let ids: Vec<String> = tree.ids.into_iter().collect();
+        let linked_docs: Vec<LinkedDoc> = tree.linked_docs.into_iter().collect();
         let relative: Vec<PathBuf> = tree
             .absolute
             .iter()
@@ -1049,10 +1170,11 @@ fn commit_drained(
             .collect();
         match state_home() {
             Ok(state) => {
-                let (refused, recovery_warnings, report) = commit_paths_report_in(
+                let (refused, recovery_warnings, report) = commit_paths_report_with_links(
                     &top,
                     &relative,
                     &compose(verb, &ids, &tree.projects),
+                    &linked_docs,
                     &state,
                     &mut || {},
                     &mut || {},
@@ -1152,6 +1274,7 @@ impl CommitLock {
             dir,
             paths,
             message,
+            &[],
             &self.state,
             &mut || {},
             &mut || {},
@@ -2570,5 +2693,103 @@ mod tests {
             ),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn uncommitted_linked_doc_defers_without_staging_and_quotes_spaced_paths() {
+        let dir = repo(true);
+        let root = dir.path().canonicalize().unwrap();
+        let state = state_home();
+        let record = write(&root, "tasks/tst-000001.md", "v1");
+        write(&root, "docs/specs/my draft.md", "# Draft\n");
+        let linked = vec![LinkedDoc {
+            toplevel_rel: "docs/specs/my draft.md".into(),
+            records_rel: "docs/specs/my draft.md".into(),
+            task_id: "tst-000001".into(),
+        }];
+        let before = git(&root, &["rev-parse", "HEAD"]);
+        let (refused, recovery_warnings, committed) = commit_paths_report_with_links(
+            &root,
+            std::slice::from_ref(&record),
+            "chore(tasks): edit tst-000001",
+            &linked,
+            state.path(),
+            &mut || {},
+            &mut || {},
+            isolated_git,
+        );
+        assert!(recovery_warnings.is_empty(), "{recovery_warnings:?}");
+        assert!(committed.is_none());
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].starts_with("commit_deferred:"), "{refused:?}");
+        assert!(
+            refused[0].contains("tasks commit tst-000001 'docs/specs/my draft.md' -m \"<msg>\""),
+            "{refused:?}"
+        );
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
+        assert_eq!(staged(&root).trim(), "");
+
+        // Once the document is committed, the same linked check proceeds normally.
+        git(&root, &["add", "docs/specs/my draft.md"]);
+        git(&root, &["commit", "-q", "-m", "docs: draft"]);
+        let (refused, recovery_warnings, committed) = commit_paths_report_with_links(
+            &root,
+            &[record],
+            "chore(tasks): edit tst-000001",
+            &linked,
+            state.path(),
+            &mut || {},
+            &mut || {},
+            isolated_git,
+        );
+        assert!(recovery_warnings.is_empty(), "{recovery_warnings:?}");
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(committed.is_some());
+        assert_eq!(last_files(&root).trim(), "tasks/tst-000001.md");
+    }
+
+    #[test]
+    fn uncommitted_linked_directory_defers_until_a_file_inside_is_indexed() {
+        let dir = repo(true);
+        let root = dir.path().canonicalize().unwrap();
+        let state = state_home();
+        let record = write(&root, "tasks/tst-000001.md", "v1");
+        write(&root, "docs/notes/run-1/log.txt", "hello\n");
+        let linked = vec![LinkedDoc {
+            toplevel_rel: "docs/notes/run-1".into(),
+            records_rel: "docs/notes/run-1".into(),
+            task_id: "tst-000001".into(),
+        }];
+        let (refused, _, committed) = commit_paths_report_with_links(
+            &root,
+            std::slice::from_ref(&record),
+            "chore(tasks): edit tst-000001",
+            &linked,
+            state.path(),
+            &mut || {},
+            &mut || {},
+            isolated_git,
+        );
+        assert!(committed.is_none());
+        assert!(refused[0].starts_with("commit_deferred:"), "{refused:?}");
+        assert!(
+            refused[0].contains("tasks commit tst-000001 docs/notes/run-1 -m \"<msg>\""),
+            "{refused:?}"
+        );
+
+        git(&root, &["add", "docs/notes/run-1/log.txt"]);
+        git(&root, &["commit", "-q", "-m", "docs: run-1"]);
+        let (refused, _, committed) = commit_paths_report_with_links(
+            &root,
+            &[record],
+            "chore(tasks): edit tst-000001",
+            &linked,
+            state.path(),
+            &mut || {},
+            &mut || {},
+            isolated_git,
+        );
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(committed.is_some());
     }
 }

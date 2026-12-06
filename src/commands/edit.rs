@@ -490,6 +490,20 @@ pub fn run(mut ctx: Ctx, id: String, args: EditArgs) -> Result<Output> {
     if let Some(warning) = pause_warning(&task, was_lane) {
         ctx.warnings.push(warning);
     }
+    let explicit_ref_handles: Vec<String> = args
+        .fields
+        .refs
+        .iter()
+        .filter_map(|text| text.split_once(" (").map(|(handle, _)| handle.to_string()))
+        .collect();
+    super::record_new_local_doc_links(
+        &ctx,
+        &task,
+        Some(&original),
+        args.fields.spec.is_some(),
+        args.fields.plan.is_some(),
+        &explicit_ref_handles,
+    )?;
     save(&mut ctx, &mut task)?;
     // Current contract (docs/user-guide.md): a holder learns of the override only once it has landed.
     // A save refused by its own validation (a parent cycle, say) writes no note anywhere.
@@ -740,6 +754,8 @@ fn editor(mut ctx: Ctx, id: String) -> Result<Output> {
     if let Some(warning) = pause_warning(&edited, original.lane) {
         ctx.warnings.push(warning);
     }
+    super::record_new_local_doc_links(&ctx, &edited, Some(&original), false, false, &[])
+        .map_err(keep)?;
     save(&mut ctx, &mut edited).map_err(keep)?;
     super::follow_holder(&mut ctx, &edited.id, None, "the edit landed");
     if let Err(error) = std::fs::remove_file(&tmp) {

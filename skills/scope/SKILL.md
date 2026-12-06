@@ -328,12 +328,18 @@ writes as a reference on each task it scopes, including follow-ups that use it:
 
 The stored reference stays `docs/notes/...`, relative to `records`, even when the
 file is outside the code checkout. `add` and `edit` require a local `input` or `context`
-reference target to exist when the task write runs, so use a two-stage write order:
+reference target to exist when the task write runs, and a records repository's
+staged check (`tasks check --staged`) requires any linked records document to be in
+the git index, so commit a new brief before linking it or together with the linking
+records. Use a two-stage write order:
 first write or update the brief on disk with named follow-up roles and clearly marked
-pending ids (such as `<pending>`, never fabricated task ids); next file or reuse the
+pending ids (such as `<pending>`, never fabricated task ids) — and under `[git] commit = true`,
+either commit that initial brief first so subsequent `--ref` writes auto-commit
+cleanly (committing the final real-id revision afterwards), or leave it uncommitted
+until step 5 and expect `commit_deferred:` on the linking writes; next file or reuse the
 follow-up tasks with `--ref` pointing at that existing brief; then replace the pending
 ids in **Proposed decomposition** with the returned real follow-up ids before committing
-the brief in the repository holding `records`.
+the brief (together with any deferred linking records via `tasks -C <root> commit <id>... <doc-path>... -m "..."`) in the repository holding `records`.
 Reuse the existing handle on reruns; mark `required` only when the brief must be read
 first. In a body the pass rewrites, cite `[ref:brief]` and say why it matters.
 
@@ -482,11 +488,17 @@ order:
    its other field changes when it has them), then write its `--stamp` audit note last,
    whose `origin:` segment names the stage outcomes and the evidence for the correction,
    and whose `cross-project:` segment names any foreign id noted or filed for it.
-5. Commit the pass's writes in the project's records repository: under `[git] commit =
-   true`, the CLI commits each task write as it lands, so read any `commit_deferred:` or
-   `commit_failed:` warning and resolve it with `tasks -C <root> commit <id>...` for the
-   affected task IDs, then commit any brief or draft spec the pass wrote with
-   `tasks -C <root> commit <doc-path>... -m "docs(<prefix>): <summary>"`; otherwise commit
+5. Commit the pass's writes in the project's records repository: commit any new brief
+   or draft spec before or together with the task records that link it (never commit a
+   linking record ahead of an uncommitted document, which `tasks check --staged`
+   refuses). Under `[git] commit = true`, the CLI commits each task write as it lands
+   and defers (`commit_deferred:`) writes that link an uncommitted records document;
+   resolve deferred linking records together with the new document using
+   `tasks -C <root> commit <id>... <doc-path>... -m "docs(<prefix>): <summary>"` (or
+   commit `<doc-path>...` first, then `tasks -C <root> commit <id>...`), and resolve
+   any other `commit_deferred:` or `commit_failed:` warning with
+   `tasks -C <root> commit <id>...` plus `tasks -C <root> commit <doc-path>... -m "docs(<prefix>): <summary>"`
+   for any remaining updated document; otherwise commit
    only the records and documents the pass wrote with
    `tasks -C <root> commit <id>... <doc-path>... -m "chore(tasks): scope pass"` (or
    `tasks -C <root> commit <id>... -m "chore(tasks): scope pass"` when no documents were

@@ -339,7 +339,12 @@ unstage on cleanup, the next commit in that worktree recovers its own staged
 entries while still deferring on foreign staging.
 
 `commit_unavailable`, `commit_deferred`, `commit_failed` and cleanup warnings do
-not undo the record write or change its success exit status. Inspect paths/index,
+not undo the record write or change its success exit status. An automatic record
+commit also defers with `commit_deferred` when a write adds or changes a local
+`--spec`, `--plan`, or `input`/`context` `--ref` pointing to a records document
+that is absent from the Git index, leaving both the record and document unstaged
+and naming the combined `tasks commit <id> <doc-path> -m "<msg>"` recovery command.
+Inspect paths/index,
 clear the cause, then run `tasks commit [--project <p>] [<id|path>...] [-m <msg>]`
 to commit specific task IDs (`tasks/<id>.md` plus `tasks/files/<id>/`),
 records-relative paths (such as `docs/specs/...` or `docs/plans/...`, which

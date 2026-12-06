@@ -164,6 +164,7 @@ pub fn run(
         attribution.origin,
         attribution.session,
     )?;
+    super::record_new_local_doc_links(&ctx, &task, None, false, false, &[])?;
     let warnings = create(&ctx.project, &ctx.registry, &mut task, |draft| {
         crate::related::link_citations(
             &ctx.project,

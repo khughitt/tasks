@@ -1495,3 +1495,39 @@ fn lock_wait_redirected_stderr_preserves_log() {
     assert_eq!(log.matches("waiting ").count(), 1, "{log}");
     assert_eq!(log.matches("acquired ").count(), 1, "{log}");
 }
+
+#[test]
+fn editor_edit_linking_uncommitted_doc_defers_auto_commit_in_tree() {
+    let mut env = TestEnv::new();
+    let root = project(&mut env, "tst", true);
+    let id = add(&env, &root, "Editor task");
+    let spec_rel = "docs/specs/editor-draft.md";
+    let spec = root.join(spec_rel);
+    std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
+    std::fs::write(&spec, "# Editor draft\n").unwrap();
+
+    let before = subjects(&root).len();
+    let out = env
+        .cmd(&root)
+        .env(
+            "EDITOR",
+            format!("python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p,\"w\").write(s.replace(\"priority: 2\\n\", \"priority: 2\\nspec: {spec_rel}\\n\", 1))'"),
+        )
+        .args(["edit", &id, "--editor"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warning = parsed["warnings"][0].as_str().unwrap();
+    assert!(warning.starts_with("commit_deferred:"), "{warning}");
+    assert!(
+        warning.contains(&format!("tasks commit {id} {spec_rel} -m \"<msg>\"")),
+        "{warning}"
+    );
+    assert_eq!(subjects(&root).len(), before);
+    assert_eq!(git(&root, &["diff", "--cached", "--name-only"]).trim(), "");
+
+    let committed = env.json(&root, &["commit", &id, spec_rel, "-m", "docs(tst): spec"]);
+    assert_eq!(committed["committed"], 2, "{committed}");
+    assert!(clean(&root));
+}

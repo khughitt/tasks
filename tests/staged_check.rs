@@ -927,3 +927,194 @@ fn a_guard_that_cannot_read_the_index_refuses_rather_than_skips() {
         "{text}"
     );
 }
+
+#[test]
+fn linking_uncommitted_spec_or_ref_defers_auto_commit_until_combined_commit() {
+    let fx = Fx::new();
+
+    // 1. Linking an uncommitted spec via `edit --spec` skips the doomed auto-commit
+    //    instead of failing in `tasks check --staged`, leaves the index clean, and
+    //    recovers via the named combined `tasks commit`.
+    let spec_id = fx.add("Spec task", &[]);
+    let spec_rel = "docs/specs/2026-12-06-draft.md";
+    let spec_path = fx.project.join(spec_rel);
+    std::fs::create_dir_all(spec_path.parent().unwrap()).unwrap();
+    std::fs::write(&spec_path, "# Draft spec\n").unwrap();
+
+    let head_before = fx.git(&["rev-parse", "HEAD"]);
+    let edit_out = fx
+        .env
+        .json(&fx.code, &["edit", &spec_id, "--spec", spec_rel]);
+    let warnings = edit_out["warnings"]
+        .as_array()
+        .expect("warnings array")
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1, "{edit_out}");
+    let warning = warnings[0];
+    assert!(warning.starts_with("commit_deferred:"), "{warning}");
+    assert!(!warning.contains("commit_failed"), "{warning}");
+    assert!(warning.contains(spec_rel), "{warning}");
+    assert!(
+        warning.contains(&format!("tasks commit {spec_id} {spec_rel} -m \"<msg>\"")),
+        "{warning}"
+    );
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head_before);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]).trim(), "");
+    assert_eq!(
+        fx.env.json(&fx.code, &["show", &spec_id])["task"]["spec"],
+        spec_rel
+    );
+
+    let committed = fx.env.json(
+        &fx.code,
+        &["commit", &spec_id, spec_rel, "-m", "docs(st): add spec"],
+    );
+    assert_eq!(committed["committed"], 2, "{committed}");
+    assert_eq!(committed["warnings"], serde_json::json!([]), "{committed}");
+    assert_eq!(fx.git(&["status", "--porcelain"]).trim(), "");
+    assert!(
+        fx.env
+            .cmd(&fx.project)
+            .args(["check", "--staged"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    // 2. Adding a task with an `input` ref to an uncommitted brief leaves both
+    //    uncommitted with the same combined recovery hint, and the combined commit passes.
+    let brief_rel = "docs/notes/2026-12-06-topic-brief.md";
+    let brief_path = fx.project.join(brief_rel);
+    std::fs::create_dir_all(brief_path.parent().unwrap()).unwrap();
+    std::fs::write(&brief_path, "# Topic brief\n").unwrap();
+
+    let head_before = fx.git(&["rev-parse", "HEAD"]);
+    let add_out = fx.env.json(
+        &fx.code,
+        &[
+            "add",
+            "Brief follow-up",
+            "--ref",
+            &format!("brief (input, required, kind=brief): {brief_rel} — context"),
+        ],
+    );
+    let ref_id = common::id_of(add_out.clone());
+    let warnings = add_out["warnings"]
+        .as_array()
+        .expect("warnings array")
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1, "{add_out}");
+    let warning = warnings[0];
+    assert!(warning.starts_with("commit_deferred:"), "{warning}");
+    assert!(!warning.contains("commit_failed"), "{warning}");
+    assert!(warning.contains(brief_rel), "{warning}");
+    assert!(
+        warning.contains(&format!("tasks commit {ref_id} {brief_rel} -m \"<msg>\"")),
+        "{warning}"
+    );
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head_before);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]).trim(), "");
+
+    let committed = fx.env.json(
+        &fx.code,
+        &["commit", &ref_id, brief_rel, "-m", "docs(st): add brief"],
+    );
+    assert_eq!(committed["committed"], 2, "{committed}");
+    assert_eq!(committed["warnings"], serde_json::json!([]), "{committed}");
+    assert_eq!(fx.git(&["status", "--porcelain"]).trim(), "");
+    assert!(
+        fx.env
+            .cmd(&fx.project)
+            .args(["check", "--staged"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    // 3. Uncommitted `--plan` and `context` `--ref` also defer cleanly, while an
+    //    `output` ref, a committed doc, and a code-tree doc still auto-commit.
+    let plan_rel = "docs/plans/2026-12-06-plan.md";
+    let plan_path = fx.project.join(plan_rel);
+    std::fs::create_dir_all(plan_path.parent().unwrap()).unwrap();
+    std::fs::write(&plan_path, "# Plan\n\n### Task 1: step\n").unwrap();
+    let ctx_rel = "docs/notes/2026-12-06-bg.md";
+    let ctx_path = fx.project.join(ctx_rel);
+    std::fs::write(&ctx_path, "# Background\n").unwrap();
+
+    let plan_out = fx.env.json(
+        &fx.code,
+        &[
+            "add",
+            "Plan step",
+            "--plan",
+            plan_rel,
+            "--step",
+            "Task 1: step",
+            "--ref",
+            &format!("bg (context): {ctx_rel}"),
+        ],
+    );
+    let plan_id = common::id_of(plan_out.clone());
+    let plan_warning = plan_out["warnings"][0].as_str().unwrap();
+    assert!(
+        plan_warning.starts_with("commit_deferred:"),
+        "{plan_warning}"
+    );
+    assert!(plan_warning.contains(plan_rel), "{plan_warning}");
+    assert!(plan_warning.contains(ctx_rel), "{plan_warning}");
+    assert!(
+        plan_warning.contains(&format!(
+            "tasks commit {plan_id} {ctx_rel} {plan_rel} -m \"<msg>\""
+        )),
+        "{plan_warning}"
+    );
+    fx.env.json(
+        &fx.code,
+        &[
+            "commit",
+            &plan_id,
+            ctx_rel,
+            plan_rel,
+            "-m",
+            "docs(st): plan and context",
+        ],
+    );
+
+    // An `output` ref (even with an uncommitted file on disk) still auto-commits.
+    let out_rel = "docs/notes/2026-12-06-report.md";
+    std::fs::write(fx.project.join(out_rel), "# Draft report\n").unwrap();
+    let output_ref = fx.env.json(
+        &fx.code,
+        &[
+            "add",
+            "Output task",
+            "--ref",
+            &format!("report (output): {out_rel}"),
+        ],
+    );
+    assert_eq!(
+        output_ref["warnings"],
+        serde_json::json!([]),
+        "{output_ref}"
+    );
+
+    // A code-tree reference document (not under records) still auto-commits.
+    let code_doc_rel = "docs/specs/code-kept.md";
+    let code_doc = fx.code.join(code_doc_rel);
+    std::fs::create_dir_all(code_doc.parent().unwrap()).unwrap();
+    std::fs::write(&code_doc, "# Kept in code\n").unwrap();
+    let code_out = fx
+        .env
+        .json(&fx.code, &["add", "Code doc task", "--spec", code_doc_rel]);
+    assert_eq!(code_out["warnings"], serde_json::json!([]), "{code_out}");
+    assert_eq!(
+        fx.git(&["status", "--porcelain"]).trim(),
+        format!("?? {PREFIX}/{out_rel}")
+    );
+}

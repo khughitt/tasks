@@ -231,6 +231,77 @@ pub fn apply_fields(
     Ok(())
 }
 
+/// Records newly added or changed local records-document links (`--spec`, `--plan`, and
+/// `input`/`context` `--ref` entries) that resolve inside `ctx.project.records`, so the
+/// automatic record commit can defer with a combined recovery command when any linked
+/// document is not yet in the records Git index.
+pub fn record_new_local_doc_links(
+    ctx: &Ctx,
+    task: &Task,
+    original: Option<&Task>,
+    explicit_spec: bool,
+    explicit_plan: bool,
+    explicit_ref_handles: &[String],
+) -> Result<()> {
+    if !task.status.is_open() {
+        return Ok(());
+    }
+    let resolver = Resolver::new(&ctx.project, &ctx.registry, &ctx.host);
+    let task_id = task.id.to_string();
+
+    for (link, before, explicit) in [
+        (
+            &task.spec,
+            original.and_then(|old| old.spec.as_ref()),
+            explicit_spec,
+        ),
+        (
+            &task.plan,
+            original.and_then(|old| old.plan.as_ref()),
+            explicit_plan,
+        ),
+    ] {
+        let Some(rel) = link else { continue };
+        if !explicit && before == Some(rel) {
+            continue;
+        }
+        if crate::format::external_doc(rel)?.is_some() {
+            continue;
+        }
+        if matches!(resolver.locate(rel)?, crate::resolve::Located::Here(_)) {
+            crate::written::record_linked_doc(&ctx.project.records, &task_id, rel);
+        }
+    }
+
+    for entry in &task.refs {
+        if entry.relation == crate::model::Relation::Output {
+            continue;
+        }
+        let crate::refs::Location::Path(rel) = crate::refs::location(&entry.reference)? else {
+            continue;
+        };
+        let explicit = explicit_ref_handles
+            .iter()
+            .any(|handle| handle == &entry.handle);
+        let unchanged = original.is_some_and(|old| {
+            old.refs.iter().any(|before| {
+                before.reference == entry.reference && before.relation == entry.relation
+            })
+        });
+        if !explicit && unchanged {
+            continue;
+        }
+        if matches!(
+            resolver.locate_entry(rel)?,
+            crate::resolve::LocatedEntry::Here(_)
+        ) {
+            crate::written::record_linked_doc(&ctx.project.records, &task_id, rel);
+        }
+    }
+
+    Ok(())
+}
+
 /// `save` for a task that does not exist yet: validates, then creates exclusively. Takes
 /// the project rather than `Ctx` because the feedback command creates in another project.
 pub(super) fn create<T>(
