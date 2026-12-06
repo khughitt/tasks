@@ -392,7 +392,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    resumes the task writes it. For a run the person started from a TTY, or one launched
    detached, take the times from the run's own output. Example:
    `run: 69 min (est 40, idle); preflight 1, build 4, smoke 64; hung: trace export`.
-   Tools that compare estimates with actuals parse this form, so keep it exact.
+   `<needs>` is `headless` when the park required `tty`, otherwise `idle`; any other
+   condition belongs in the next step, not in this note. Tools that compare estimates with
+   actuals parse this form, so keep it exact.
    `prime` lists parked work first with where it was left; a park this host kept after
    the record closed elsewhere is a warning naming the command that clears it (`tasks done
    <id>`, or `tasks drop <id> "<why>"`), not a row. `ready` omits work waiting on

@@ -112,6 +112,9 @@ attempt records:
 run: <actual> min (est <n>, <needs>); <phase> <m>, …; passed|failed|refused|hung|aborted[: <cause>]
 ```
 
+`<needs>` is `headless` when the park required `tty`, otherwise `idle`. Tools that compare
+estimates with actuals parse this form, so other conditions stay out of the note.
+
 Parks can outlive a close on another host. Prime warns and names the repeated
 close that clears a closed park; a read never silently deletes it. Agent-waiting
 parks are visible to every agent, not an exclusive handoff.
