@@ -5,6 +5,7 @@ use super::{
 use crate::error::{Error, Result};
 use crate::model::{Status, Task, TaskId};
 use crate::output::Output;
+use crate::pin::ValidityStatus;
 
 pub fn start(
     mut ctx: Ctx,
@@ -82,6 +83,36 @@ pub fn start(
             "{id} is stopped by halt {ids}; override with `tasks start {id} --force --reason \"...\"`"
         )));
     }
+    // The park this start clears: pins that no longer hold refuse it, `--force --reason`
+    // starts it anyway, and pins that cannot be checked only warn.
+    let pin_check = ctx.park_pin_check(&task.id)?;
+    let stale_pins = pin_check
+        .as_ref()
+        .filter(|check| check.status == ValidityStatus::Invalidated);
+    if let Some(stale) = stale_pins {
+        if !force {
+            return Err(super::ownership::park_invalidated(&task.id, stale));
+        }
+        if reason
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(Error::Validation(
+                "--force past an invalidated park pin requires --reason".into(),
+            ));
+        }
+    }
+    if let Some(unknown) = pin_check
+        .as_ref()
+        .filter(|check| check.status == ValidityStatus::Unknown)
+    {
+        ctx.warnings.push(format!(
+            "{}: park pin could not be verified ({}); starting anyway",
+            task.id,
+            unknown.describe_with(ValidityStatus::Unknown)
+        ));
+    }
+    let pin_override = stale_pins.map(|stale| stale.describe_with(ValidityStatus::Invalidated));
     // Current contract (docs/user-guide.md): the same reason lets --force past a held need.
     ctx.need_reason = reason.clone();
     transition(&mut ctx, &mut task, Status::Doing, force)?;
@@ -134,6 +165,14 @@ pub fn start(
         }
         append_note(&mut task, &owner, &target_note)?;
     }
+    if let Some(pins) = &pin_override {
+        let reason = reason.as_deref().expect("override reason was validated");
+        let note = format!(
+            "park pin override: started past invalidated pin {pins} by {session}: {reason}"
+        );
+        crate::format::validate_note_text(&note)?;
+        append_note(&mut task, &owner, &note)?;
+    }
     let holder_notes = super::record_need_overrides(&mut ctx, &mut task)?;
     let overriding_need = holder_notes.is_some();
     // Persist the redacted takeover summary, adding the reason when supplied.
@@ -147,7 +186,12 @@ pub fn start(
         };
         append_note(&mut task, &owner, &note)?;
     }
-    if reason.is_some() && !reason_used && !overriding_halt && !overriding_need {
+    if reason.is_some()
+        && !reason_used
+        && !overriding_halt
+        && !overriding_need
+        && pin_override.is_none()
+    {
         ctx.warnings
             .push("--reason was unused because no override or takeover was needed".into());
     }

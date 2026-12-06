@@ -924,6 +924,14 @@ impl ClaimSnapshot {
         }
     }
 
+    /// A snapshot whose pin checks are the given ones, for tests of readers that only
+    /// branch on them.
+    #[cfg(test)]
+    pub fn with_validities(mut self, validities: BTreeMap<String, ParkValidity>) -> ClaimSnapshot {
+        self.validities = validities;
+        self
+    }
+
     /// Checks the pins of every park that declares any, once for this read: one `PinCache`
     /// serves them all, and a park without pins costs no Git call. Run after the repairs
     /// that drop or hand off parks, so a park the read no longer shows is not checked.

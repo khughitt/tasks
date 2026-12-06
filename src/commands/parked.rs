@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::filter::{Fields, TaskFilter};
 use crate::model::{Phase, Status, Task, TaskId};
 use crate::output::{ParkedRow, TaskSummary};
+use crate::pin::{ParkValidity, ValidityStatus};
 use crate::registry::Registry;
 use crate::repo::Project;
 use std::path::Path;
@@ -316,6 +317,28 @@ pub(super) fn resumable_lifecycle(task: &Task) -> bool {
     task.status.is_open() && !matches!(task.status, Status::Blocked | Status::Shelved)
 }
 
+/// The pin check of `id`'s park when a pin no longer holds: a picker leaves such a task
+/// out, as `start` refuses it. A pin that cannot be checked is not a reason to.
+pub(super) fn invalidated_park<'a>(
+    claims: &'a ClaimSnapshot,
+    id: &TaskId,
+) -> Option<&'a ParkValidity> {
+    claims
+        .park_validity(id)
+        .filter(|validity| validity.status == ValidityStatus::Invalidated)
+}
+
+/// Names a task a picker left out for its park's pins, once however many pickers ask.
+pub(super) fn warn_invalidated(ctx: &mut ReadCtx, id: &TaskId, validity: &ParkValidity) {
+    let warning = format!(
+        "{id} omitted: park pin no longer holds ({}); see `tasks show {id}`",
+        validity.describe_with(ValidityStatus::Invalidated)
+    );
+    if !ctx.warnings.contains(&warning) {
+        ctx.warnings.push(warning);
+    }
+}
+
 /// `deps` is `all`'s dependency view (docs/user-guide.md).
 pub fn candidates(
     ctx: &mut ReadCtx,
@@ -369,7 +392,10 @@ pub fn candidates(
             (true, true) => {}
             (true, false) => deferred.push(task.clone()),
             (false, true) => paused.push(task.clone()),
-            (false, false) => found.push((park.at.clone(), task.clone())),
+            (false, false) => match invalidated_park(claims, &task.id) {
+                Some(validity) => warn_invalidated(ctx, &task.id, validity),
+                None => found.push((park.at.clone(), task.clone())),
+            },
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));

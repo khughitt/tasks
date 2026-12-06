@@ -693,6 +693,15 @@ pub fn ready_tasks(
         }
         _ => true,
     });
+    ready.retain(
+        |task| match super::parked::invalidated_park(claims, &task.id) {
+            Some(validity) => {
+                super::parked::warn_invalidated(ctx, &task.id, validity);
+                false
+            }
+            None => true,
+        },
+    );
     deferred.retain(|task| {
         claims.held(&task.id).is_none()
             && !claims

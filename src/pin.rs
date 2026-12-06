@@ -210,11 +210,52 @@ impl ParkValidity {
         Some(ParkValidity { status, checks })
     }
 
+    /// The checks with `status`, in declaration order.
+    pub fn checks_with(&self, status: ValidityStatus) -> impl Iterator<Item = &ValidityCheck> {
+        self.checks
+            .iter()
+            .filter(move |check| check.status() == status)
+    }
+
+    /// `ValidityCheck::describe` of every check with `status`, joined by `; `.
+    pub fn describe_with(&self, status: ValidityStatus) -> String {
+        self.checks_with(status)
+            .map(ValidityCheck::describe)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     /// The checks that are not valid, in declaration order.
     pub fn failing(&self) -> impl Iterator<Item = &ValidityCheck> {
         self.checks
             .iter()
             .filter(|check| check.status() != ValidityStatus::Valid)
+    }
+}
+
+#[cfg(test)]
+impl ParkValidity {
+    /// One pin check with `status`, for tests of readers that only branch on the roll-up.
+    pub(crate) fn fixture(status: ValidityStatus) -> ParkValidity {
+        let (reason, observed_commit) = match status {
+            ValidityStatus::Valid => (None, None),
+            ValidityStatus::Invalidated => {
+                (Some(PinInvalidReason::RefMoved), Some("9aa1c2d3".repeat(5)))
+            }
+            ValidityStatus::Unknown => (Some(PinInvalidReason::OtherHost), None),
+        };
+        ParkValidity::of(vec![ValidityCheck::Pin {
+            status,
+            project: None,
+            ref_name: "main".into(),
+            commit: "5b5be749".repeat(5),
+            paths: Vec::new(),
+            observed_commit,
+            reason,
+            changed_paths: Vec::new(),
+            changed_paths_truncated: false,
+        }])
+        .expect("a fixture declares one check")
     }
 }
 
