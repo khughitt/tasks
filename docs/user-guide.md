@@ -70,6 +70,28 @@ nonrecurring task with `edit --status todo` before starting it again; a recurrin
 done task can be started directly for its next occurrence. A moved record is a
 redirect to its successor, not editable work.
 
+A quiet park (`--reason quiet --minutes <n>`) queues prepared work for a window and
+declares what that window needs with repeatable `--require`: `idle`, `user-present`,
+`tty`, `wayland`, `records-exclusive`, `sessions-idle=all`, `sessions-exited=<harness>`,
+`stop-service=<name>` and `host=all|<name>`. With none it needs an idle host and no
+person. Any park may add `--pin <ref>@<commit>[:<path>,...]` to record the ref it was
+prepared against; the park shows a `validity` that turns `invalidated` when the ref moves
+(or, with paths, when those paths change). `tasks quiet` lists the queue with a
+`requires` column and a `[STALE]` or `[?]` flag, and narrows it with `--overnight` (runs
+an unattended session can carry out on this host tonight), `--require`, `--host`, `--stale`
+and `--valid-only`:
+
+```sh
+tasks park <id> "<next step>" --reason quiet --waiting-on user --minutes 40 \
+  --require idle --require tty --pin main@1a2b3c4:src/engine
+tasks quiet --overnight --pretty
+tasks quiet --stale
+```
+
+`next`, `ready` and lanes skip a park whose pin is invalidated, and `start` refuses it
+with `park_invalidated`; `tasks start <id> --force --reason "<why>"` starts past it and
+notes the override. See [ownership](ownership.md#acquire-refresh-and-release) for the full grammar.
+
 For a goal, `prime` offers closeout when its direct dependencies and effective
 members are closed. Both the offer and `done` follow children and foreign pieces
 through done subgoals and stop at dropped ones. If a foreign piece is offline,

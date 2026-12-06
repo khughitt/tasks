@@ -99,6 +99,8 @@ tasks goals                      # user/mixed goals across projects, counting de
 tasks start <id>                 # claim before work
 tasks note <id> "<evidence>"
 tasks park <id> "<next action>"   # releases claim, keeps status
+tasks park <id> "<next action>" --reason quiet --minutes 30 --require idle --pin main@<commit>:src
+tasks quiet --overnight          # queued runs an unattended session can carry out tonight
 tasks done <id> "<result>"
 tasks check
 ```

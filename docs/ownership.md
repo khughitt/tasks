@@ -79,8 +79,34 @@ overwriting a newer park linked to a different decision. An accepted `drop`
 clears local claims and parks. Existing pre-Stage-B unlinked user request parks
 continue to appear in `list --pending` and drain normally on `start`/`done`.
 A capability park can escalate complexity. A quiet
-park requires `--minutes` and `--needs idle|headless`. `tasks quiet` reports those
-resume recipes. A quiet attempt records:
+park requires `--minutes` and declares the conditions its queued run needs with
+repeatable `--require` (valid only with `--reason quiet`): `idle`, `unattended` or
+`user-present`, `tty`, `tty-preferred` or `wayland`, `records-exclusive`,
+`sessions-idle[=all|<harness>,...]`, `sessions-exited[=all|<harness>,...]`,
+`stop-service=<name>,...` and `host=current|all|<name>`. Without `--require` the run
+needs an idle host and no person; with any, each axis not named takes its neutral value
+(no `idle`). Conflicting tokens (two displays, two presences, a harness both exited and
+idle) are refused. The park's `--waiting-on` and the presence condition are separate:
+`user` keeps daytime pickers from taking the work, while `user-present` says a person
+must run it. The store keeps the result as `conditions` (parks written with the earlier
+`needs idle|headless` are read as `idle` and `idle` plus `tty`, and rewritten that way).
+`tasks quiet` reports those resume recipes and filters them with `--overnight`,
+`--require`, `--host`, `--stale` and `--valid-only`.
+
+Any park may carry `--pin [<project>:]<ref>@<commit>[:<path>,...]` pins, recorded as
+`pins` with the commit expanded to a full hash. Park refuses a pin whose checkout, commit
+or ref cannot be verified or that is already invalidated. Pins are never written back:
+every read that emits a park evaluates them on the host that wrote the park and reports
+`validity` as `valid`, `invalidated` or `unknown`, with one `checks` entry per pin
+(`reason` is one of `other_host`, `repo_unreachable`, `check_failed`, `ref_missing`,
+`ref_moved`, `commit_missing`, `history_diverged` or `paths_changed`, and a path-scoped pin
+lists its `changed_paths`). The roll-up is `invalidated` if any pin is, else `unknown` if
+any is. `validity` is absent when the park has no pins. An invalidated park is skipped by
+`next`, `ready` and lanes, reported by `actions` and `frontier` as `park_invalidated`, and
+refused by `start` and by `edit --status doing` with `park_invalidated`. `start <id> --force
+--reason "<why>"` is the only override: it appends a `park pin override` note to the task,
+takes the claim and clears the park. An `unknown` park starts with a warning. A quiet
+attempt records:
 
 ```text
 run: <actual> min (est <n>, <needs>); <phase> <m>, …; passed|failed|refused|hung|aborted[: <cause>]
