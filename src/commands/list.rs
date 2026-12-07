@@ -253,6 +253,7 @@ fn scan_for_listing(
         let now = crate::time::parse(&crate::time::now())?;
         let mut claims = crate::claims::ClaimSnapshot::load_at(ctx.scope.prefixes().iter(), now)?;
         claims.repair_resolved_parks(&scan, &mut ctx.warnings);
+        claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
         Ok((scan, claims, now))
     } else {
         let (scan, claims) = ctx.scan_with_claims()?;
@@ -285,6 +286,7 @@ fn list_pending(
     let prefixes = ctx.scope.prefixes();
     let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
     claims.repair_resolved_parks(&all, &mut ctx.warnings);
+    claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     check_parent(&filter, &all, |_| false)?;
     filter.resolve_under(&hierarchy, &ctx.registry)?;
@@ -691,6 +693,15 @@ pub fn ready_tasks(
         }
         _ => true,
     });
+    ready.retain(
+        |task| match super::parked::invalidated_park(claims, &task.id) {
+            Some(validity) => {
+                super::parked::warn_invalidated(ctx, &task.id, validity);
+                false
+            }
+            None => true,
+        },
+    );
     deferred.retain(|task| {
         claims.held(&task.id).is_none()
             && !claims

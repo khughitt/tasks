@@ -5,26 +5,34 @@ use crate::error::{Error, Result};
 use crate::format::parse_physical_admitting_titles;
 use crate::model::{Note, Status, Task, TaskId};
 use crate::output::Output;
+use crate::pin::ValidityStatus;
 use crate::resolve::{DocKind, Resolver};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-fn guard_new_start(ctx: &Ctx, task: &Task) -> Result<()> {
+/// A transition into `doing` that takes a claim and clears the park passes the same two
+/// gates `start` applies: the project's halts, and the pins of the park it would clear.
+fn guard_new_start(ctx: &mut Ctx, task: &Task) -> Result<()> {
     let local = ctx.project.scan_mixed()?.tasks;
     let snapshot = crate::halt::snapshot(&ctx.project, &ctx.registry, &local)?;
-    if snapshot.allows(task) {
-        return Ok(());
+    if !snapshot.allows(task) {
+        let ids = snapshot
+            .blocking(task)
+            .iter()
+            .map(|halt| halt.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::Halted(format!(
+            "{} is stopped by halt {ids}; override with `tasks start {} --force --reason \"...\"`",
+            task.id, task.id
+        )));
     }
-    let ids = snapshot
-        .blocking(task)
-        .iter()
-        .map(|halt| halt.id.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(Error::Halted(format!(
-        "{} is stopped by halt {ids}; override with `tasks start {} --force --reason \"...\"`",
-        task.id, task.id
-    )))
+    match ctx.park_pin_check(&task.id)? {
+        Some(validity) if validity.status == ValidityStatus::Invalidated => {
+            Err(super::ownership::park_invalidated(&task.id, &validity))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn check_invariants(original: &Task, edited: &Task) -> Result<()> {
@@ -466,7 +474,7 @@ pub fn run(mut ctx: Ctx, id: String, args: EditArgs) -> Result<Output> {
                 refuse_shelving(&task.id)?;
             }
             if to == Status::Doing {
-                guard_new_start(&ctx, &task)?;
+                guard_new_start(&mut ctx, &task)?;
             }
             transition(&mut ctx, &mut task, to, args.force)?;
         }
@@ -736,7 +744,7 @@ fn editor(mut ctx: Ctx, id: String) -> Result<Output> {
             refuse_shelving(&original.id).map_err(keep)?;
         }
         if status == Status::Doing {
-            guard_new_start(&ctx, &edited).map_err(keep)?;
+            guard_new_start(&mut ctx, &edited).map_err(keep)?;
         }
         transition(&mut ctx, &mut edited, status, false).map_err(keep)?;
     }

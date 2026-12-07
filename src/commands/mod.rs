@@ -437,7 +437,8 @@ fn dispatch(
                 waiting_on,
                 reason,
                 complexity,
-                needs,
+                require,
+                pin,
                 minutes,
                 decision,
                 decision_kind,
@@ -458,7 +459,8 @@ fn dispatch(
                     waiting_on,
                     reason,
                     complexity,
-                    needs,
+                    require,
+                    pin,
                     minutes,
                     decision,
                     decision_kind,
@@ -561,18 +563,26 @@ fn dispatch(
             }
         }
         Command::Claims { all_projects: _ } => claims::run(format == crate::output::Format::Pretty),
-        Command::Quiet {
-            limit,
-            project,
-            all_projects: _,
-            group,
-        } => {
+        Command::Quiet(args) => {
+            let crate::cli::QuietArgs {
+                limit,
+                project,
+                all_projects: _,
+                group,
+                overnight,
+                require,
+                host: on_host,
+                stale,
+                valid_only,
+            } = *args;
             let scope = ScopeArgs {
                 all_projects: project.is_none() && group.is_none(),
                 project,
                 group,
             };
-            quiet::run(open_read_ctx(dir, &scope, host.clone())?, limit)
+            let filters =
+                quiet::QuietFilters::parse(overnight, &require, on_host, stale, valid_only)?;
+            quiet::run(open_read_ctx(dir, &scope, host.clone())?, limit, filters)
         }
         Command::Goals {
             sort,

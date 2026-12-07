@@ -1081,7 +1081,12 @@ pub struct ParkInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::claims::Reason>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub needs: Option<crate::claims::Needs>,
+    pub conditions: Option<crate::conditions::RunConditions>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<crate::pin::RefPin>,
+    /// Present whenever the park declares pins; absent when it declares no check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validity: Option<crate::pin::ParkValidity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

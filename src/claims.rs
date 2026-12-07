@@ -1,8 +1,11 @@
 //! Host-local ownership claims and serialized record mutations.
 pub mod fence;
 mod wait;
+use crate::conditions::{DisplayMode, HostLoad, RunConditions};
 use crate::error::{Error, Result};
 use crate::model::TaskId;
+use crate::pin::{ParkValidity, PinCache, RefPin};
+use crate::registry::Registry;
 use crate::repo::atomic_write;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -287,6 +290,8 @@ impl Reason {
     }
 }
 
+/// The `needs` a park carried before `conditions`: read from old store files only, and
+/// folded into `conditions` when a park enters a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Needs {
@@ -295,47 +300,50 @@ pub enum Needs {
 }
 
 impl Needs {
-    pub const ALL: [Needs; 2] = [Needs::Idle, Needs::Headless];
-
-    pub fn parse(s: &str) -> Result<Needs> {
-        Needs::ALL
-            .into_iter()
-            .find(|needs| needs.as_str() == s)
-            .ok_or_else(|| {
-                let accepted: Vec<&str> = Needs::ALL.iter().map(|needs| needs.as_str()).collect();
-                Error::Validation(format!(
-                    "--needs must be one of {}, got {s:?}",
-                    accepted.join(", ")
-                ))
-            })
-    }
-
-    pub fn as_str(self) -> &'static str {
+    /// The run conditions this need stands for.
+    pub fn run_conditions(self) -> RunConditions {
+        let idle = RunConditions {
+            host_load: HostLoad::Idle,
+            ..RunConditions::default()
+        };
         match self {
-            Needs::Idle => "idle",
-            Needs::Headless => "headless",
+            Needs::Idle => idle,
+            Needs::Headless => RunConditions {
+                display: DisplayMode::Tty,
+                ..idle
+            },
         }
     }
 }
 
+/// The stop parenthetical of a park: who it waits on and why, then the run conditions and
+/// minutes it declared, then `pin ...` for its ref pins (records
+/// docs/specs/2026-12-06-park-run-conditions-design.md §7.2).
 pub fn describe_stop(
     who: WaitingOn,
     reason: Option<Reason>,
-    needs: Option<Needs>,
+    conditions: Option<&RunConditions>,
     minutes: Option<u32>,
+    pins: &[RefPin],
 ) -> String {
     let mut text = match reason {
         Some(reason) => format!("{}, {}", who.as_str(), reason.as_str()),
         None => who.as_str().to_string(),
     };
-    let recipe: Vec<String> = needs
-        .map(|needs| needs.as_str().to_string())
+    let recipe: Vec<String> = conditions
+        .map(RunConditions::compact_badges)
+        .unwrap_or_default()
         .into_iter()
         .chain(minutes.map(|minutes| format!("{minutes} min")))
         .collect();
     if !recipe.is_empty() {
         text.push_str("; ");
         text.push_str(&recipe.join(", "));
+    }
+    if !pins.is_empty() {
+        let summaries: Vec<String> = pins.iter().map(RefPin::short_summary).collect();
+        text.push_str("; pin ");
+        text.push_str(&summaries.join(", "));
     }
     text
 }
@@ -357,8 +365,16 @@ pub struct Park {
     /// before the vocabulary existed and whenever `park` ran without `--reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<Reason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read only from store files written before `conditions`: never serialized, and
+    /// folded into `conditions` wherever a park enters a store (`normalize_legacy`), so a
+    /// rewrite of the store cannot drop it.
+    #[serde(default, skip_serializing)]
     pub needs: Option<Needs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<RunConditions>,
+    /// Refs the queued work was prepared against; checked at read time, never written back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<RefPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// Linked human decision UUIDv4 for `--waiting-on user --reason review|decision|approval`.
@@ -366,6 +382,27 @@ pub struct Park {
     pub decision_id: Option<String>,
     /// Snapshot at park time, for rows whose task file is unreachable (docs/ownership.md).
     pub title: String,
+}
+
+impl Park {
+    /// The run conditions this park declares: stored ones, else those its legacy `needs`
+    /// or a pre-`needs` quiet reason implied (spec §5.2).
+    pub fn effective_conditions(&self) -> Option<RunConditions> {
+        if let Some(conditions) = &self.conditions {
+            return Some(conditions.clone());
+        }
+        match self.needs {
+            Some(needs) => Some(needs.run_conditions()),
+            None if self.reason == Some(Reason::Quiet) => Some(Needs::Idle.run_conditions()),
+            None => None,
+        }
+    }
+
+    /// Store `needs` as `conditions` and clear it, so the next save keeps what it meant.
+    pub fn normalize_legacy(&mut self) {
+        self.conditions = self.effective_conditions();
+        self.needs = None;
+    }
 }
 
 /// A session under a cutoff found the task needs more reasoning than it could supply and
@@ -440,9 +477,12 @@ impl ClaimStore {
         let StoreFile {
             adopted_from,
             claims,
-            parks,
+            mut parks,
             escalations,
         } = file;
+        for park in parks.values_mut() {
+            park.normalize_legacy();
+        }
         for (id, claim) in &claims {
             if let Some(root) = &claim.root_session {
                 match root.strip_prefix("codex:") {
@@ -535,8 +575,10 @@ impl ClaimStore {
         self.claims.insert(key, claim);
     }
 
-    /// A park displaces a claim on the same id.
-    pub fn insert_park(&mut self, id: &TaskId, park: Park) {
+    /// A park displaces a claim on the same id. Every park enters the store normalized, here
+    /// or in `load_from`, so saves and `carried_renamed_text` never meet a legacy `needs`.
+    pub fn insert_park(&mut self, id: &TaskId, mut park: Park) {
+        park.normalize_legacy();
         let key = id.to_string();
         self.claims.remove(&key);
         self.parks.insert(key, park);
@@ -775,6 +817,9 @@ pub struct ClaimSnapshot {
     parks: BTreeMap<String, Park>,
     escalations: BTreeMap<String, Escalation>,
     store_paths: BTreeMap<String, PathBuf>,
+    /// Pin checks per park key, filled by `evaluate_park_validities` for the parks that
+    /// declare pins; empty until a read asks.
+    validities: BTreeMap<String, ParkValidity>,
 }
 
 impl ClaimSnapshot {
@@ -839,6 +884,7 @@ impl ClaimSnapshot {
             parks,
             escalations,
             store_paths,
+            validities: BTreeMap::new(),
         })
     }
 
@@ -854,7 +900,44 @@ impl ClaimSnapshot {
             parks,
             escalations,
             store_paths: BTreeMap::new(),
+            validities: BTreeMap::new(),
         }
+    }
+
+    /// A snapshot whose pin checks are the given ones, for tests of readers that only
+    /// branch on them.
+    #[cfg(test)]
+    pub fn with_validities(mut self, validities: BTreeMap<String, ParkValidity>) -> ClaimSnapshot {
+        self.validities = validities;
+        self
+    }
+
+    /// Checks the pins of every park that declares any, once for this read: one `PinCache`
+    /// serves them all, and a park without pins costs no Git call. Run after the repairs
+    /// that drop or hand off parks, so a park the read no longer shows is not checked.
+    /// `current_host` is the host the read runs on; pins of parks written elsewhere are
+    /// unknown, not stale.
+    pub fn evaluate_park_validities(&mut self, registry: &Registry, current_host: &str) {
+        let mut cache = PinCache::new();
+        self.validities = self
+            .parks
+            .iter()
+            .filter_map(|(key, park)| {
+                let id = TaskId::parse(key).ok();
+                cache
+                    .evaluate_park(id.as_ref(), park, registry, current_host)
+                    .map(|validity| (key.clone(), validity))
+            })
+            .collect();
+    }
+
+    pub fn park_validity(&self, id: &TaskId) -> Option<&ParkValidity> {
+        self.park_validity_by_key(&id.to_string())
+    }
+
+    /// For a store key that need not be a task id.
+    pub fn park_validity_by_key(&self, key: &str) -> Option<&ParkValidity> {
+        self.validities.get(key)
     }
 
     /// Derive and lazily repair local linked user parks whose durable decision has been resolved
@@ -1324,6 +1407,7 @@ pub fn proves_ownership(claim: &Claim, caller: &crate::whoami::Caller) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conditions::{DisplayMode, HostLoad, Presence, RunConditions};
     use std::ffi::OsString;
 
     #[test]
@@ -2424,6 +2508,8 @@ mod tests {
             waiting_on: WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "T".into(),
@@ -2496,56 +2582,137 @@ mod tests {
     }
 
     #[test]
-    fn needs_parses_its_two_values_only() {
-        assert_eq!(Needs::parse("idle").unwrap(), Needs::Idle);
-        assert_eq!(Needs::parse("headless").unwrap(), Needs::Headless);
-        assert_eq!(Needs::Idle.as_str(), "idle");
-        assert_eq!(Needs::Headless.as_str(), "headless");
-        match Needs::parse("sometimes") {
-            Err(Error::Validation(detail)) => {
-                assert!(detail.contains("idle, headless"), "{detail}");
-                assert!(detail.contains("\"sometimes\""), "{detail}");
-            }
-            other => panic!("expected a validation error, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn describe_stop_appends_the_recipe_when_present() {
-        assert_eq!(describe_stop(WaitingOn::User, None, None, None), "user");
+        let idle = RunConditions {
+            host_load: HostLoad::Idle,
+            ..RunConditions::default()
+        };
         assert_eq!(
-            describe_stop(WaitingOn::Agent, Some(Reason::Session), None, None),
+            describe_stop(WaitingOn::User, None, None, None, &[]),
+            "user"
+        );
+        assert_eq!(
+            describe_stop(WaitingOn::Agent, Some(Reason::Session), None, None, &[]),
             "agent, session"
         );
         assert_eq!(
             describe_stop(
                 WaitingOn::User,
                 Some(Reason::Quiet),
-                Some(Needs::Idle),
-                Some(50)
+                Some(&idle),
+                Some(50),
+                &[]
             ),
             "user, quiet; idle, 50 min"
+        );
+        let tty = RunConditions {
+            display: DisplayMode::Tty,
+            ..idle.clone()
+        };
+        assert_eq!(
+            describe_stop(WaitingOn::User, Some(Reason::Quiet), Some(&tty), None, &[]),
+            "user, quiet; idle, tty"
         );
         assert_eq!(
             describe_stop(
                 WaitingOn::User,
                 Some(Reason::Quiet),
-                Some(Needs::Headless),
-                None
+                Some(&RunConditions::default()),
+                Some(5),
+                &[]
             ),
-            "user, quiet; headless"
+            "user, quiet; 5 min",
+            "default conditions add no badge"
+        );
+        let rich = RunConditions {
+            presence: Presence::UserPresent,
+            display: DisplayMode::Tty,
+            host_load: HostLoad::Idle,
+            sessions: Some(crate::conditions::SessionConditions {
+                exited: Some(crate::conditions::HarnessScope::Harnesses {
+                    harnesses: vec!["claude-code".into(), "codex".into()],
+                }),
+                idle: None,
+            }),
+            ..RunConditions::default()
+        };
+        assert_eq!(
+            describe_stop(
+                WaitingOn::User,
+                Some(Reason::Quiet),
+                Some(&rich),
+                Some(35),
+                &[]
+            ),
+            "user, quiet; idle, tty, user-present, sessions-exited=claude-code,codex, 35 min"
+        );
+        let pins = [
+            RefPin {
+                project: Some("obs".into()),
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: vec!["src/a.rs".into()],
+            },
+            RefPin {
+                project: None,
+                ref_name: "dev".into(),
+                commit: "0123abcd".repeat(5),
+                paths: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            describe_stop(WaitingOn::Agent, None, None, None, &pins),
+            "agent; pin obs:main@5b5be749[src/a.rs], dev@0123abcd"
         );
         assert_eq!(
-            describe_stop(WaitingOn::User, Some(Reason::Quiet), None, Some(5)),
-            "user, quiet; 5 min"
+            describe_stop(
+                WaitingOn::User,
+                Some(Reason::Quiet),
+                Some(&idle),
+                Some(50),
+                &pins[..1]
+            ),
+            "user, quiet; idle, 50 min; pin obs:main@5b5be749[src/a.rs]"
         );
+    }
+
+    #[test]
+    fn park_pins_round_trip_through_the_store() {
+        let (dir, mut store) = store_from("");
+        let id = TaskId::parse("sci-000007").unwrap();
+        let mut park = sample_park();
+        park.pins = vec![
+            RefPin {
+                project: Some("obs".into()),
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: vec!["src/a.rs".into(), "src/b.rs".into()],
+            },
+            RefPin {
+                project: None,
+                ref_name: "dev".into(),
+                commit: "0123abcd".repeat(5),
+                paths: Vec::new(),
+            },
+        ];
+        store.insert_park(&id, park.clone());
+        store.save().unwrap();
+        let path = dir.path().join("sci.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ref = \"main\""), "{text}");
+        let reloaded = ClaimStore::load_from(&path).unwrap();
+        assert_eq!(reloaded.park(&id).unwrap().pins, park.pins);
+        let unpinned = sample_park();
+        store.insert_park(&id, unpinned);
+        store.save().unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("pins"));
     }
 
     #[test]
     fn a_quiet_park_round_trips_its_recipe_and_old_files_load() {
         let (dir, mut store) = store_from(A_PARK);
         let two = TaskId::parse("sci-000002").unwrap();
-        assert_eq!(store.park(&two).unwrap().needs, None);
+        assert_eq!(store.park(&two).unwrap().conditions, None);
         assert_eq!(store.park(&two).unwrap().minutes, None);
 
         let three = TaskId::parse("sci-000003").unwrap();
@@ -2561,6 +2728,8 @@ mod tests {
                 waiting_on: WaitingOn::User,
                 reason: Some(Reason::Quiet),
                 needs: Some(Needs::Headless),
+                conditions: None,
+                pins: Vec::new(),
                 minutes: Some(50),
                 decision_id: None,
                 title: "T".into(),
@@ -2570,11 +2739,23 @@ mod tests {
         let path = dir.path().join("sci.toml");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("reason = \"quiet\""), "{text}");
-        assert!(text.contains("needs = \"headless\""), "{text}");
+        assert!(
+            !text.contains("needs ="),
+            "the legacy key is never written: {text}"
+        );
+        assert!(text.contains("display = \"tty\""), "{text}");
         assert!(text.contains("minutes = 50"), "{text}");
         let reloaded = ClaimStore::load_from(&path).unwrap();
         let park = reloaded.park(&three).unwrap();
-        assert_eq!(park.needs, Some(Needs::Headless));
+        assert_eq!(park.needs, None);
+        assert_eq!(
+            park.conditions,
+            Some(RunConditions {
+                display: DisplayMode::Tty,
+                host_load: HostLoad::Idle,
+                ..RunConditions::default()
+            })
+        );
         assert_eq!(park.minutes, Some(50));
     }
 
@@ -2585,8 +2766,116 @@ mod tests {
         let two = TaskId::parse("sci-000002").unwrap();
         let park = store.park(&two).unwrap();
         assert_eq!(park.reason, None);
-        assert_eq!(park.needs, Some(Needs::Idle));
+        assert_eq!(park.needs, None, "normalized on load");
+        assert_eq!(
+            park.conditions,
+            Some(RunConditions {
+                host_load: HostLoad::Idle,
+                ..RunConditions::default()
+            })
+        );
         assert_eq!(park.minutes, Some(20));
+    }
+
+    /// A legacy quiet park as an older binary wrote it: `needs`, no `conditions`.
+    fn legacy_park(id: &str, needs: &str) -> String {
+        format!(
+            "[parks.\"{id}\"]\nowner = \"o\"\nsession = \"claude:x\"\nhost = \"h\"\n\
+             worktree = \"/w\"\nat = \"2026-09-09T21:00:00Z\"\nnext_step = \"rerun\"\n\
+             waiting_on = \"user\"\nreason = \"quiet\"\nneeds = \"{needs}\"\nminutes = 30\n\
+             title = \"T\"\n"
+        )
+    }
+
+    #[test]
+    fn legacy_store_normalization_survives_unrelated_save() {
+        let text = format!(
+            "{}{}",
+            legacy_park("sci-000004", "headless"),
+            legacy_park("sci-000005", "idle")
+        );
+        let (dir, mut store) = store_from(&text);
+        store.insert(&TaskId::parse("sci-000009").unwrap(), sample_claim());
+        store.save().unwrap();
+        let path = dir.path().join("sci.toml");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("needs ="), "{saved}");
+
+        let reloaded = ClaimStore::load_from(&path).unwrap();
+        let headless = reloaded
+            .park(&TaskId::parse("sci-000004").unwrap())
+            .unwrap()
+            .conditions
+            .clone()
+            .expect("headless park keeps its conditions");
+        assert_eq!(headless.display, DisplayMode::Tty);
+        assert_eq!(headless.host_load, HostLoad::Idle);
+        let idle = reloaded
+            .park(&TaskId::parse("sci-000005").unwrap())
+            .unwrap()
+            .conditions
+            .clone()
+            .expect("idle park keeps its conditions");
+        assert_eq!(idle.display, DisplayMode::Any);
+        assert_eq!(idle.host_load, HostLoad::Idle);
+    }
+
+    #[test]
+    fn carried_renamed_text_normalizes_legacy_headless_park() {
+        let (_dir, store) = store_from(&legacy_park("old-000004", "headless"));
+        let text = store.carried_renamed_text("old", "new").unwrap();
+        assert!(text.contains("display = \"tty\""), "{text}");
+        assert!(text.contains("host_load = \"idle\""), "{text}");
+        assert!(!text.contains("needs ="), "{text}");
+    }
+
+    #[test]
+    fn effective_conditions_follow_conditions_then_needs_then_reason() {
+        let mut park = sample_park();
+        assert_eq!(park.effective_conditions(), None, "no reason, no needs");
+        park.reason = Some(Reason::Quiet);
+        assert_eq!(
+            park.effective_conditions(),
+            Some(RunConditions {
+                host_load: HostLoad::Idle,
+                ..RunConditions::default()
+            }),
+            "a pre-needs quiet park is an idle run"
+        );
+        park.needs = Some(Needs::Headless);
+        assert_eq!(
+            park.effective_conditions().map(|c| c.display),
+            Some(DisplayMode::Tty)
+        );
+        let stored = RunConditions {
+            presence: Presence::UserPresent,
+            ..RunConditions::default()
+        };
+        park.conditions = Some(stored.clone());
+        assert_eq!(
+            park.effective_conditions(),
+            Some(stored.clone()),
+            "stored wins"
+        );
+        park.normalize_legacy();
+        assert_eq!(park.needs, None);
+        assert_eq!(park.conditions, Some(stored));
+    }
+
+    #[test]
+    fn inserting_a_legacy_park_normalizes_it() {
+        let (_dir, mut store) = store_from("");
+        let id = TaskId::parse("sci-000006").unwrap();
+        let mut park = sample_park();
+        park.reason = Some(Reason::Quiet);
+        park.needs = Some(Needs::Headless);
+        store.insert_park(&id, park);
+        let stored = store.park(&id).unwrap();
+        assert_eq!(stored.needs, None);
+        assert_eq!(
+            stored.conditions.as_ref().map(|c| c.display),
+            Some(DisplayMode::Tty)
+        );
     }
 
     #[test]
@@ -2612,6 +2901,8 @@ mod tests {
                 waiting_on: WaitingOn::User,
                 reason: Some(Reason::Review),
                 needs: None,
+                conditions: None,
+                pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
                 title: "T".into(),
@@ -2646,6 +2937,8 @@ mod tests {
                 waiting_on: WaitingOn::User,
                 reason: None,
                 needs: None,
+                conditions: None,
+                pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
                 title: "T".into(),

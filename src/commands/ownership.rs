@@ -1,9 +1,10 @@
 use super::{Ctx, append_note, guard_write, owner_name};
-use crate::claims::{ClaimStore, Liveness};
+use crate::claims::{ClaimStore, Liveness, hostname};
 use crate::config::HostConfig;
 use crate::error::{Error, Result};
 use crate::format::validate_task;
 use crate::model::{Complexity, Status, Task, TaskId};
+use crate::pin::{ParkValidity, PinCache, ValidityStatus};
 
 /// What `save` must do to the claim store once every validation has passed. Recorded by the
 /// guard in `transition` (or by `park`); **nothing is persisted until `save` acts on it.**
@@ -51,6 +52,15 @@ impl Ctx {
             self.claims = Some(ClaimStore::load(&self.project.prefix)?);
         }
         Ok(self.claims.as_mut().expect("just loaded"))
+    }
+
+    /// The pin check of the park `id` carries, which starting it would clear: `None` when
+    /// it has no park or no pins. Evaluated now, under the lock, against this host.
+    pub(super) fn park_pin_check(&mut self, id: &TaskId) -> Result<Option<ParkValidity>> {
+        let Some(park) = self.claims_mut()?.park(id).cloned() else {
+            return Ok(None);
+        };
+        Ok(PinCache::new().evaluate_park(Some(id), &park, &self.registry, &hostname()))
     }
 
     /// What a task record keeps of a takeover: the displaced logical session and owner
@@ -793,6 +803,16 @@ pub fn retained_owner(ctx: &mut Ctx, id: &TaskId) -> Result<()> {
         return Err(Error::RetainedHistoryBlocked(ctx.warnings.join("; ")));
     }
     Ok(())
+}
+
+/// The refusal of a start past a park whose pins no longer hold. `start --force --reason`
+/// is the override both `start` and `edit` name.
+pub(super) fn park_invalidated(id: &TaskId, validity: &ParkValidity) -> Error {
+    Error::ParkInvalidated(format!(
+        "{id} is parked on a pin that no longer holds: {}; see `tasks show {id}`, or start it \
+         anyway with `tasks start {id} --force --reason \"...\"`",
+        validity.describe_with(ValidityStatus::Invalidated)
+    ))
 }
 
 #[cfg(test)]

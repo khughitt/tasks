@@ -248,13 +248,17 @@ impl ClaimInfo {
 }
 
 impl ParkInfo {
-    pub fn of(park: &crate::claims::Park) -> ParkInfo {
+    /// `validity` is the park's pin check from the read's `ClaimSnapshot`, `None` for a
+    /// park without pins.
+    pub fn of(park: &crate::claims::Park, validity: Option<&crate::pin::ParkValidity>) -> ParkInfo {
         ParkInfo {
             at: park.at.clone(),
             next_step: park.next_step.clone(),
             waiting_on: park.waiting_on,
             reason: park.reason,
-            needs: park.needs,
+            conditions: park.effective_conditions(),
+            pins: park.pins.clone(),
+            validity: validity.cloned(),
             minutes: park.minutes,
             decision_id: park.decision_id.clone(),
             session: park.session.clone(),
@@ -381,9 +385,11 @@ impl TaskSummary {
             claim: claims
                 .and_then(|snapshot| snapshot.get(&task.id))
                 .map(|(claim, live)| ClaimInfo::of(claim, live)),
-            park: claims
-                .and_then(|snapshot| snapshot.park(&task.id))
-                .map(ParkInfo::of),
+            park: claims.and_then(|snapshot| {
+                snapshot
+                    .park(&task.id)
+                    .map(|park| ParkInfo::of(park, snapshot.park_validity(&task.id)))
+            }),
             escalation: claims
                 .and_then(|snapshot| snapshot.escalation(&task.id))
                 .cloned(),
@@ -438,7 +444,11 @@ impl ParkedRow {
             deferred: summary.deferred,
         }
     }
-    pub fn unresolved(id: &str, park: &crate::claims::Park) -> ParkedRow {
+    pub fn unresolved(
+        id: &str,
+        park: &crate::claims::Park,
+        validity: Option<&crate::pin::ParkValidity>,
+    ) -> ParkedRow {
         ParkedRow {
             actions: None,
             id: id.into(),
@@ -476,7 +486,7 @@ impl ParkedRow {
             child_count: None,
             open_descendant_count: None,
             claim: None,
-            park: Some(ParkInfo::of(park)),
+            park: Some(ParkInfo::of(park, validity)),
             escalation: None,
             phase: None,
             deferred: None,

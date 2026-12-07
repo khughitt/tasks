@@ -157,12 +157,20 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    agent, else the first ready task, in full; `tasks next --all-projects` does the same
    across every registered project, and `tasks next
    --project <prefix>` reads one of them.
-   `tasks quiet` lists work parked waiting for an idle host across every registered
+   `tasks quiet` lists work parked waiting for the run conditions it declared (an idle
+   host, a TTY, exclusive records, closed or quiescent sessions) across every registered
    project, priority first, as resume briefs with the checkout to open; `-n 1` is the
    top of the queue, and `--project <prefix>`
    or `--group <name>` narrows it. It is the person's bedtime
    view, not a picker: resume an entry by opening a session in the checkout it names
-   and running `tasks start <id>` there.
+   and running `tasks start <id>` there. Each entry shows its `requires` badges and, when
+   it pins refs, a `[STALE]` (invalidated) or `[?]` (unknown) flag from its `validity`.
+   Filters all apply together: `--overnight` keeps runs an unattended session can carry
+   out here tonight (no person present, no desktop session, not every harness session
+   closed, this host covered, no invalidated pin); `--require <cond>` (repeatable, in
+   `park --require`'s grammar) keeps runs declaring every condition; `--host <name>`
+   keeps runs that cover that host; `--stale` keeps only invalidated entries and
+   `--valid-only` drops them. `--stale` conflicts with `--valid-only` and `--overnight`.
    `tasks goals` is the person's goals report, not a picker: user or mixed-origin
    goals across registered projects (`--project <prefix>` or `--group <name>` narrows
    it; `--all-projects` is the default), grouped by canonical project prefix A–Z and
@@ -319,7 +327,7 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    decide), `approval` (you hold a recommendation and want it confirmed), `environment`
    (the checkout or machine cannot run the work), `dependency` (another task or project
    must land first), `session` (the session is ending before the work is), `capability`
-   (the work needs more reasoning than this session can supply), `quiet` (the host is in use; the work is prepared and unattended and needs only an idle machine).
+   (the work needs more reasoning than this session can supply), `quiet` (the work is prepared and waits for declared execution-environment conditions: an idle host, a TTY or an active Wayland session, exclusive records access, quiescent or exited agent sessions, stopped background services, or a person present).
    Escalate on an observable trigger, not a feeling: the implementation needs a decision
    the spec or plan leaves unresolved; investigation reveals interacting behaviour outside
    the assessed scope; a bounded attempt makes no progress or has no way to establish
@@ -335,11 +343,43 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    parked), rerun the same command; the rerun adds a second note.
    When a preflight or benchmark refuses on host load (CPU, GPU, load average, a
    competing application), park with
-   `tasks park <id> "<the check to rerun, then what follows>" --reason quiet --waiting-on user --minutes <n>`,
-   adding `--needs headless` when the desktop session itself is the load and must be
-   stopped first (`idle`, the default, means the desktop may stay up but nothing else
-   runs). `--minutes` is the expected wall-clock length once started and is required;
-   the queue is read before bed. The next step lists the run's phases and their minutes
+   `tasks park <id> "<the check to rerun, then what follows>" --reason quiet --waiting-on user --minutes <n>`.
+   `--waiting-on user` is what keeps `ready` and `next` from handing the window-queued
+   work to an agent by day; it does not say a person must attend. That is the
+   presence condition: the default `unattended` means a runner can carry the work out
+   once the window opens, and `--require user-present` means a person must run or attend
+   it. `--minutes` is the expected wall-clock length once started and is required;
+   the queue is read before bed. Without `--require`, the run needs an idle host and no
+   person (the desktop may stay up but nothing else runs). Name conditions with
+   repeatable `--require` instead; any `--require` leaves every axis it does not name
+   neutral, so `idle` is no longer implied:
+   - `--require idle --require tty`: the desktop session itself is the load and must be
+     stopped first (`tty-preferred` suggests it; `wayland` needs an active desktop).
+   - `--require idle --require sessions-idle=all`: unattended, with every other harness
+     session left open but quiescent (`sessions-idle=codex,pi` names harnesses).
+   - `--require idle --require user-present --require sessions-exited=all`: a person
+     runs it with no harness session open. `sessions-exited=all` means zero sessions, so
+     no agent can carry it out and `quiet --overnight` leaves it out; a scoped
+     `sessions-exited=<harnesses>` stays eligible. A harness cannot be both exited and
+     idle, and `sessions-idle=all` with `sessions-exited=all` is refused.
+   - `--require records-exclusive`: a records window that is not compute-bound (no
+     `idle`); `stop-service=<name>,...` and `host=all|<name>` add services to stop and
+     the hosts the run covers (default `host=current`).
+   `--require` is refused without `--reason quiet`.
+   Add `--pin [<project>:]<ref>@<commit>[:<path>,...]` (repeatable, valid with any
+   reason) when the queued work was prepared against a ref, so a stale park is caught
+   before the window is spent. A pin without paths goes stale when the ref moves at all;
+   with paths it goes stale only when those paths changed, including touch-and-revert
+   and merges. Prefer path-scoped pins (lore-eabf70); use an exact fixed-base pin only
+   when the work really needs that base. Park refuses a pin that is already stale or cannot be
+   checked, and two pins on one ref (list their paths on one `--pin`). A pin is checked
+   on the host that parked it, at read time, and shows in `validity`: a `[?]` unknown
+   park still starts, with a warning, while an invalidated one (`ref_moved`,
+   `paths_changed`, `history_diverged`, `ref_missing`, `commit_missing`) is skipped by
+   `next`, `ready` and lanes, and `start` and `edit --status doing` refuse it with
+   `park_invalidated`. Refresh or re-park it, or start past it deliberately with
+   `tasks start <id> --force --reason "<why>"`, which records the override as a note.
+   The next step lists the run's phases and their minutes
    (for example build, run, analysis), plus any refusal or hang an earlier attempt of the
    same recipe hit. The person then knows what can go wrong before they give up the
    machine. `quiet` is not `environment` (a missing tool or a restart) and not
@@ -352,7 +392,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    resumes the task writes it. For a run the person started from a TTY, or one launched
    detached, take the times from the run's own output. Example:
    `run: 69 min (est 40, idle); preflight 1, build 4, smoke 64; hung: trace export`.
-   Tools that compare estimates with actuals parse this form, so keep it exact.
+   `<needs>` is `headless` when the park required `tty`, otherwise `idle`; any other
+   condition belongs in the next step, not in this note. Tools that compare estimates with
+   actuals parse this form, so keep it exact.
    `prime` lists parked work first with where it was left; a park this host kept after
    the record closed elsewhere is a warning naming the command that clears it (`tasks done
    <id>`, or `tasks drop <id> "<why>"`), not a row. `ready` omits work waiting on

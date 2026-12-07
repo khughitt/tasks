@@ -76,12 +76,12 @@ so the tracker on `PATH` is not repointed at a worktree:
 - `src/` — `main.rs` / `cli.rs` (clap), `src/commands/` (one module per subcommand, including `resolver.rs` for ids and paths), `model.rs`
   (task record), `frontmatter.rs`, `repo.rs` (tasks/ dir), `registry.rs` (`~/.config/tasks/projects.toml`),
   `locations.rs` (registry location history, path normalization, and the location index behind `resolve`),
-  `claims.rs` (out-of-git work claims: the per-prefix store, liveness, and mutation lock),
+  `claims.rs` (out-of-git work claims: the per-prefix store, liveness, and mutation lock), `conditions.rs` and `pin.rs` (park run conditions and pin validity),
   `attachments.rs` (tasks/files/<id>/ storage, the attached:/detached: ledger, and the audit behind show and check),
   `clipboard.rs` (wl-paste input for attach),
   `resolve.rs` (spec/plan links), `complete.rs` (shell completion candidates; best-effort, never errors), `query.rs`, `src/output/` / `format.rs` (JSON default, `--pretty`),
   `hierarchy.rs` (parent validation, subtree walks, forest).
-- `tests/cli.rs` — end-to-end tests against the built binary in temp repos.
+- `tests/cli.rs`, `tests/park_conditions.rs` — end-to-end tests against the built binary in temp repos.
 - `src/whoami.rs` — native session identity from `relay whoami --json`; `src/relay_cli.rs` is the bounded
   relay subprocess it shares with `src/codex_model.rs`. Relay-on tests run the frozen relay in
   `tests/fixtures/relay/`, under Node.

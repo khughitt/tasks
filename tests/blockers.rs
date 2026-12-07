@@ -437,13 +437,15 @@ fn blockers_attention_claims_and_resources() {
             "quiet",
             "--minutes",
             "5",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
         ],
     );
     let out = blockers(&env, &sci, &[]);
     assert_eq!(strings(&row(&out, &needy)["task_needs"]), ["paid-calls"]);
-    assert_eq!(row(&out, &needy)["park"]["needs"], "headless");
+    assert_eq!(row(&out, &needy)["park"]["conditions"]["display"], "tty");
     assert_eq!(row(&out, &needy)["attention"], "user");
 
     // A reviewed idea waiting on the user is user attention without a park; an ordinary
@@ -706,8 +708,10 @@ fn blockers_pretty_contract_and_existing_reads() {
             "quiet",
             "--minutes",
             "5",
-            "--needs",
-            "headless",
+            "--require",
+            "idle",
+            "--require",
+            "tty",
         ],
     );
     let handed = blocker_of("Handed over", &[]);

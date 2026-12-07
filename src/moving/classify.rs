@@ -257,6 +257,8 @@ mod tests {
             waiting_on: WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "task".into(),

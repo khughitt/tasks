@@ -63,6 +63,7 @@ pub(super) fn run(mut ctx: ReadCtx, id: &str) -> Result<Output> {
     let now = crate::time::parse(&observed_at)?;
     let mut claims = ClaimSnapshot::load_at(prefixes.iter(), now)?;
     claims.observe_resolved_parks(&scan);
+    claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
     let hierarchy = crate::hierarchy::view_of(&scan, &prefixes, &ctx.registry);
     let mut engine = Actions::new(
         Observation {
@@ -239,7 +240,13 @@ impl Rows {
             }
         }
 
-        if let Some(park) = user_park.filter(|_| !park_answered) {
+        // A park whose pin no longer holds is not worth a host window: the agent refreshes
+        // or drops it first (its `park_invalidated` wait), so no user action is asked for.
+        let park_invalidated = explanations
+            .iter()
+            .flat_map(|action| &action.reasons)
+            .any(|reason| reason.code == "park_invalidated");
+        if let Some(park) = user_park.filter(|_| !park_answered && !park_invalidated) {
             let kind = match park.reason {
                 Some(Reason::Quiet | Reason::Environment) => "host_condition",
                 _ => "user_handoff",
@@ -271,7 +278,7 @@ impl Rows {
         let code = reason.code;
         let owner = match code {
             "resource_held" => Some(Owner::Host),
-            "already_active" | "claim_held" => Some(Owner::Agent),
+            "already_active" | "claim_held" | "park_invalidated" => Some(Owner::Agent),
             _ => None,
         };
         let category = match code {
@@ -286,6 +293,7 @@ impl Rows {
             "resource_held"
             | "already_active"
             | "claim_held"
+            | "park_invalidated"
             | "deferred"
             | "recurrence_not_due"
             | "shelf_sleeping"
@@ -553,6 +561,20 @@ fn wait_text(reason: &ActionEvidence) -> String {
             format!("{} holds the claim on {}", field("owner"), field("host"))
         }
         "claim_unknown" => format!("Claim on {} could not be verified", field("host")),
+        "park_invalidated" => format!(
+            "Park pin no longer holds ({}) · refresh, rebase or drop the park",
+            reason.evidence["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|check| {
+                    let text = |key| check[key].as_str().unwrap_or("");
+                    let short = |key| text(key).get(..8).unwrap_or(text(key)).to_string();
+                    format!("{} @ {}: {}", text("ref"), short("commit"), text("reason"))
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
         "resource_held" => format!(
             "Wait for {} on {} · held by {}",
             field("resource"),
@@ -583,6 +605,142 @@ fn wait_text(reason: &ActionEvidence) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pin::{ParkValidity, ValidityStatus};
+
+    const DECISION: &str = "1b4e28ba-2fa1-4d2f-9c83-2d3f9c0a1b2c";
+
+    /// An open task carrying one open named decision, independent of any park.
+    fn task_with_decision() -> Task {
+        crate::history::fixture(
+            &format!(
+                "---\nformat: 2\nid: xx-000001\ntitle: Queued run\nstatus: todo\npriority: 2\n\
+                 open_decisions: [{DECISION}]\n\
+                 created: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: []\ntags: []\n---\n\n\
+                 ## Entries\n\n\
+                 {DECISION} {{\"type\":\"decision\",\"at\":\"2026-11-21T08:00:00Z\",\"by\":\"author\",\"subject\":{{\"repo\":\"records\",\"path\":\"tasks/docs/plans/p.md\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}},\"data\":{{\"kind\":\"approval\",\"origin\":\"workflow\",\"text\":\"Approve?\"}}}}\n"
+            ),
+            "tasks/xx-000001.md",
+        )
+        .unwrap()
+    }
+
+    /// `xx-000001` projected with a quiet park waiting on `waiting_on`, checked as
+    /// `validity`.
+    fn projected(waiting_on: WaitingOn, validity: Option<ValidityStatus>) -> Rows {
+        let task = task_with_decision();
+        let all = vec![task.clone()];
+        let registry = crate::registry::Registry::default();
+        let host = crate::config::HostConfig::default();
+        let park = Park {
+            owner: "o".into(),
+            session: "s:a".into(),
+            host: "h".into(),
+            worktree: "/w".into(),
+            at: "2026-12-06T00:00:00Z".into(),
+            next_step: "rerun".into(),
+            waiting_on,
+            reason: Some(Reason::Quiet),
+            needs: None,
+            conditions: None,
+            pins: Vec::new(),
+            minutes: None,
+            decision_id: None,
+            title: "T".into(),
+        };
+        let claims = ClaimSnapshot::from_parts(
+            BTreeMap::new(),
+            BTreeMap::from([("xx-000001".to_string(), park.clone())]),
+            BTreeMap::new(),
+        )
+        .with_validities(
+            validity
+                .map(|status| {
+                    BTreeMap::from([("xx-000001".to_string(), ParkValidity::fixture(status))])
+                })
+                .unwrap_or_default(),
+        );
+        let hierarchy = crate::hierarchy::view_of(&all, &["xx".to_string()], &registry);
+        let mut engine = Actions::new(
+            Observation {
+                registry: &registry,
+                host: &host,
+                projects: &[],
+                scan: &all,
+                claims: &claims,
+                now: crate::time::parse("2026-12-06T12:00:00Z").unwrap(),
+            },
+            &hierarchy,
+        );
+        let explanations = engine.explain(&task, None);
+        let edges = [];
+        let closed = BTreeSet::new();
+        let paths = graph::Paths::new(&edges, BTreeSet::new(), &closed);
+        let mut rows = Rows::default();
+        let id = task.id.clone();
+        rows.project(&task, &id, &explanations, Some(&park), &paths, Vec::new());
+        rows
+    }
+
+    fn kinds(rows: &BTreeMap<RowKey, FrontierRow>) -> Vec<&'static str> {
+        rows.values().map(|row| row.kind).collect()
+    }
+
+    #[test]
+    fn frontier_suppresses_stale_host_condition_and_keeps_open_decision() {
+        let stale = projected(WaitingOn::User, Some(ValidityStatus::Invalidated));
+        assert_eq!(
+            kinds(&stale.actions),
+            ["answer"],
+            "the independent decision stays answerable; the stale host window is not asked for"
+        );
+        let wait = stale
+            .waits
+            .values()
+            .find(|row| row.kind == "park_invalidated")
+            .expect("the stale park is a wait");
+        assert_eq!(serde_json::to_value(wait).unwrap()["owner"], "agent");
+        // The fixture lists no project, so a project-evidence gap is expected; the wait
+        // adds none of its own (`tests/park_conditions.rs` asserts complete coverage).
+        assert!(
+            stale
+                .gaps
+                .values()
+                .all(|gap| gap.source.code != "park_invalidated"),
+            "a normal wait is no coverage gap"
+        );
+        assert!(
+            wait.text.contains("main @ 5b5be749"),
+            "the wait names the pin: {}",
+            wait.text
+        );
+
+        let agent = projected(WaitingOn::Agent, Some(ValidityStatus::Invalidated));
+        assert!(kinds(&agent.waits).contains(&"park_invalidated"));
+        assert!(
+            agent
+                .gaps
+                .values()
+                .all(|gap| gap.source.code != "park_invalidated")
+        );
+        assert_eq!(kinds(&agent.actions), ["answer"]);
+    }
+
+    #[test]
+    fn frontier_still_asks_for_the_host_window_while_the_pin_holds() {
+        for status in [
+            None,
+            Some(ValidityStatus::Valid),
+            Some(ValidityStatus::Unknown),
+        ] {
+            let rows = projected(WaitingOn::User, status);
+            assert!(
+                kinds(&rows.actions).contains(&"host_condition"),
+                "{status:?}: {:?}",
+                kinds(&rows.actions)
+            );
+            assert!(!kinds(&rows.waits).contains(&"park_invalidated"));
+        }
+    }
 
     #[test]
     fn frontier_wait_order_is_independent_of_insertion_and_observation_time() {

@@ -69,7 +69,8 @@ pub fn run(mut ctx: ReadCtx, args: BlockersArgs) -> Result<Output> {
         .map(String::as_str)
         .chain(analysis.rows.iter().map(|row| row.task.id.prefix.as_str()))
         .collect();
-    let claims = ClaimSnapshot::load(prefixes.into_iter())?;
+    let mut claims = ClaimSnapshot::load(prefixes.into_iter())?;
+    claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
 
     let total = analysis.rows.len();
     let roots = analysis
@@ -201,7 +202,7 @@ fn row(rank: usize, impact: &Impact, claims: &ClaimSnapshot, now: OffsetDateTime
             .defer
             .filter(|_| task.status != Status::Shelved && crate::defer::is_deferred(task, now))
             .map(|defer| defer.to_string()),
-        park: park.map(ParkInfo::of),
+        park: park.map(|park| ParkInfo::of(park, claims.park_validity(&task.id))),
         claim: claims
             .get(&task.id)
             .filter(|(_, live)| !live.is_stale())

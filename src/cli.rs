@@ -163,6 +163,50 @@ pub(crate) struct RecentArgs {
     pub(crate) scope: ScopeArgs,
 }
 
+/// `quiet`: the parked runs waiting on a quiet host, and the conditions they are filtered by.
+#[derive(Args, Debug)]
+pub struct QuietArgs {
+    /// At most this many briefs.
+    #[arg(short = 'n', long, value_name = "N")]
+    pub limit: Option<usize>,
+    /// One registered project instead of all of them.
+    #[arg(
+        long,
+        conflicts_with_all = ["all_projects", "group"],
+        add = ArgValueCandidates::new(crate::complete::prefixes)
+    )]
+    pub project: Option<String>,
+    /// The default; accepted for consistency with other read commands.
+    #[arg(long)]
+    pub all_projects: bool,
+    /// The members of this project group instead of all of them.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with = "all_projects",
+        add = ArgValueCandidates::new(crate::complete::groups)
+    )]
+    pub group: Option<String>,
+    /// Only runs an unattended session can carry out here tonight: no person present,
+    /// no desktop session, not every harness session closed, this host covered, and no
+    /// invalidated pin.
+    #[arg(long, conflicts_with = "stale")]
+    pub overnight: bool,
+    /// Only runs declaring this condition, in `park --require`'s grammar (repeatable);
+    /// a run must declare every one.
+    #[arg(long, value_name = "COND", add = ArgValueCompleter::new(crate::complete::require))]
+    pub require: Vec<String>,
+    /// Only runs that cover this host.
+    #[arg(long, value_name = "NAME")]
+    pub host: Option<String>,
+    /// Only runs with an invalidated pin.
+    #[arg(long, conflicts_with_all = ["valid_only", "overnight"])]
+    pub stale: bool,
+    /// Leave out runs with an invalidated pin.
+    #[arg(long)]
+    pub valid_only: bool,
+}
+
 /// `park`: set a task down with its next step, waiting party, reason, and optional linked decision.
 #[derive(Args, Debug)]
 pub struct ParkArgs {
@@ -200,17 +244,17 @@ pub struct ParkArgs {
         value_parser = ValueSet
     )]
     pub complexity: Option<String>,
-    /// With --reason quiet: what a free host means for this work, idle (the desktop
-    /// may stay up but nothing else runs; the default) or headless (the ordinary
-    /// desktop session is stopped first).
-    #[arg(
-        long,
-        value_name = "COND",
-        add = ArgValueCandidates::new(crate::complete::needs),
-        add = ValueSet,
-        value_parser = ValueSet
-    )]
-    pub needs: Option<String>,
+    /// With --reason quiet: a condition the queued run needs (repeatable). Without any,
+    /// the run needs an idle host and no person. Tokens: idle, unattended, user-present,
+    /// tty, tty-preferred, wayland, records-exclusive, sessions-idle[=all|HARNESS,...],
+    /// sessions-exited[=all|HARNESS,...], stop-service=NAME,..., host=current|all|NAME.
+    #[arg(long, value_name = "COND", add = ArgValueCompleter::new(crate::complete::require))]
+    pub require: Vec<String>,
+    /// A ref the queued work was prepared against (repeatable), as
+    /// [PROJECT:]REF@COMMIT[:PATH,...]. The park is flagged stale when the ref moves past
+    /// COMMIT, or touches a PATH when paths are given. Valid with any reason.
+    #[arg(long, value_name = "SPEC")]
+    pub pin: Vec<String>,
     /// With --reason quiet: expected wall-clock minutes once started, 1 to 1440.
     /// Required with that reason; refused with any other.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1440))]
@@ -1347,29 +1391,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
     /// Tag usage by project or effective definitions for one project.
     Tags(TagsArgs),
     /// Work parked waiting for an idle host, as resume briefs.
-    Quiet {
-        /// At most this many briefs.
-        #[arg(short = 'n', long, value_name = "N")]
-        limit: Option<usize>,
-        /// One registered project instead of all of them.
-        #[arg(
-            long,
-            conflicts_with_all = ["all_projects", "group"],
-            add = ArgValueCandidates::new(crate::complete::prefixes)
-        )]
-        project: Option<String>,
-        /// The default; accepted for consistency with other read commands.
-        #[arg(long)]
-        all_projects: bool,
-        /// The members of this project group instead of all of them.
-        #[arg(
-            long,
-            value_name = "NAME",
-            conflicts_with = "all_projects",
-            add = ArgValueCandidates::new(crate::complete::groups)
-        )]
-        group: Option<String>,
-    },
+    Quiet(Box<QuietArgs>),
     /// The goals you asked for across projects: progress, recent activity, and what needs
     /// attention.
     Goals {

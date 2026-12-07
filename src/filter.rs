@@ -515,11 +515,13 @@ mod tests {
             waiting_on: crate::claims::WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "T".into(),
         };
-        let row = ParkedRow::unresolved("sci-ffffff", &park);
+        let row = ParkedRow::unresolved("sci-ffffff", &park, None);
         assert!(Fields::of_row(&row, &Registry::default()).is_none());
     }
 }

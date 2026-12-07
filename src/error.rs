@@ -147,6 +147,8 @@ pub enum Error {
     #[error("{0}")]
     Halted(String),
     #[error("{0}")]
+    ParkInvalidated(String),
+    #[error("{0}")]
     NestedLane(String),
     #[error("{0}")]
     NeedHeld(String),
@@ -296,6 +298,7 @@ impl Error {
             Error::RecordsUnpaired(detail) => Error::RecordsUnpaired(detail + suffix),
             Error::RecordsInTree(detail) => Error::RecordsInTree(detail + suffix),
             Error::Halted(detail) => Error::Halted(detail + suffix),
+            Error::ParkInvalidated(detail) => Error::ParkInvalidated(detail + suffix),
             Error::NestedLane(detail) => Error::NestedLane(detail + suffix),
             Error::NeedHeld(detail) => Error::NeedHeld(detail + suffix),
             Error::UnknownNeed(detail) => Error::UnknownNeed(detail + suffix),
@@ -428,6 +431,7 @@ impl Error {
             Error::RecordsUnpaired(_) => "records_unpaired",
             Error::RecordsInTree(_) => "records_in_tree",
             Error::Halted(_) => "halted",
+            Error::ParkInvalidated(_) => "park_invalidated",
             Error::NestedLane(_) => "nested_lane",
             Error::NeedHeld(_) => "need_held",
             Error::UnknownNeed(_) => "unknown_need",

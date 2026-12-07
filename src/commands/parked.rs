@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::filter::{Fields, TaskFilter};
 use crate::model::{Phase, Status, Task, TaskId};
 use crate::output::{ParkedRow, TaskSummary};
+use crate::pin::{ParkValidity, ValidityStatus};
 use crate::registry::Registry;
 use crate::repo::Project;
 use std::path::Path;
@@ -131,7 +132,7 @@ fn sourced_rows(
                 ctx.warnings.push(format!(
                     "park entry {key:?} is not a task id ({error}); shown as is"
                 ));
-                rows.push((ParkedRow::unresolved(key, park), None));
+                rows.push((unresolved_row(claims, key, park), None));
                 continue;
             }
         };
@@ -159,10 +160,15 @@ fn sourced_rows(
         };
         rows.push(match row {
             Some((row, task)) => (row, Some(task)),
-            None => (ParkedRow::unresolved(key, park), None),
+            None => (unresolved_row(claims, key, park), None),
         });
     }
     Ok(rows)
+}
+
+/// The row for a park whose task cannot be read: the park entry alone, with its pin check.
+fn unresolved_row(claims: &ClaimSnapshot, key: &str, park: &Park) -> ParkedRow {
+    ParkedRow::unresolved(key, park, claims.park_validity_by_key(key))
 }
 
 fn resolved_row(
@@ -311,6 +317,28 @@ pub(super) fn resumable_lifecycle(task: &Task) -> bool {
     task.status.is_open() && !matches!(task.status, Status::Blocked | Status::Shelved)
 }
 
+/// The pin check of `id`'s park when a pin no longer holds: a picker leaves such a task
+/// out, as `start` refuses it. A pin that cannot be checked is not a reason to.
+pub(super) fn invalidated_park<'a>(
+    claims: &'a ClaimSnapshot,
+    id: &TaskId,
+) -> Option<&'a ParkValidity> {
+    claims
+        .park_validity(id)
+        .filter(|validity| validity.status == ValidityStatus::Invalidated)
+}
+
+/// Names a task a picker left out for its park's pins, once however many pickers ask.
+pub(super) fn warn_invalidated(ctx: &mut ReadCtx, id: &TaskId, validity: &ParkValidity) {
+    let warning = format!(
+        "{id} omitted: park pin no longer holds ({}); see `tasks show {id}`",
+        validity.describe_with(ValidityStatus::Invalidated)
+    );
+    if !ctx.warnings.contains(&warning) {
+        ctx.warnings.push(warning);
+    }
+}
+
 /// `deps` is `all`'s dependency view (docs/user-guide.md).
 pub fn candidates(
     ctx: &mut ReadCtx,
@@ -364,7 +392,10 @@ pub fn candidates(
             (true, true) => {}
             (true, false) => deferred.push(task.clone()),
             (false, true) => paused.push(task.clone()),
-            (false, false) => found.push((park.at.clone(), task.clone())),
+            (false, false) => match invalidated_park(claims, &task.id) {
+                Some(validity) => warn_invalidated(ctx, &task.id, validity),
+                None => found.push((park.at.clone(), task.clone())),
+            },
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
@@ -373,4 +404,84 @@ pub fn candidates(
         deferred,
         paused,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pin::{PinInvalidReason, RefPin, ValidityCheck, ValidityStatus};
+    use std::collections::BTreeMap;
+
+    fn pinned_park() -> Park {
+        Park {
+            owner: "o".into(),
+            session: "s:a".into(),
+            host: "a-host-that-is-not-this-one".into(),
+            worktree: "/w".into(),
+            at: "2026-12-06T00:00:00Z".into(),
+            next_step: "n".into(),
+            waiting_on: WaitingOn::Agent,
+            reason: None,
+            needs: None,
+            conditions: None,
+            pins: vec![RefPin {
+                project: None,
+                ref_name: "main".into(),
+                commit: "5b5be749".repeat(5),
+                paths: Vec::new(),
+            }],
+            minutes: None,
+            decision_id: None,
+            title: "T".into(),
+        }
+    }
+
+    fn reason_of(row: &ParkedRow) -> (ValidityStatus, Option<PinInvalidReason>) {
+        let validity = row
+            .park
+            .as_ref()
+            .and_then(|park| park.validity.as_ref())
+            .expect("the row carries its validity");
+        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0];
+        assert_eq!(validity.status, *status);
+        (*status, *reason)
+    }
+
+    #[test]
+    fn store_only_unresolved_park_carries_validity() {
+        let here = Park {
+            host: "this-host".into(),
+            ..pinned_park()
+        };
+        let parks = BTreeMap::from([
+            ("sci-000001".to_string(), pinned_park()),
+            ("not-a-task-id".to_string(), here),
+            (
+                "sci-000002".to_string(),
+                Park {
+                    pins: Vec::new(),
+                    ..pinned_park()
+                },
+            ),
+        ]);
+        let mut claims = ClaimSnapshot::from_parts(BTreeMap::new(), parks, BTreeMap::new());
+        claims.evaluate_park_validities(&Registry::default(), "this-host");
+        let rows: BTreeMap<String, ParkedRow> = claims
+            .parks()
+            .map(|(key, park)| (key.clone(), unresolved_row(&claims, key, park)))
+            .collect();
+        assert_eq!(
+            reason_of(&rows["sci-000001"]),
+            (ValidityStatus::Unknown, Some(PinInvalidReason::OtherHost))
+        );
+        assert_eq!(
+            reason_of(&rows["not-a-task-id"]),
+            (
+                ValidityStatus::Unknown,
+                Some(PinInvalidReason::RepoUnreachable)
+            ),
+            "a key that is not a task id has no checkout to ask"
+        );
+        assert!(rows["sci-000002"].park.as_ref().unwrap().validity.is_none());
+    }
 }

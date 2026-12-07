@@ -9,6 +9,7 @@ use crate::holds::{HoldSnapshot, Mine};
 use crate::model::{Complexity, Status, Task, TaskId};
 use crate::needs::{Vocabularies, Without};
 use crate::output::TaskSummary;
+use crate::pin::ValidityStatus;
 use crate::registry::Registry;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -71,6 +72,8 @@ pub struct Causes {
     #[serde(skip_serializing_if = "is_zero")]
     pub user: usize,
     #[serde(skip_serializing_if = "is_zero")]
+    pub invalidated: usize,
+    #[serde(skip_serializing_if = "is_zero")]
     pub blocked: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub depends: usize,
@@ -96,6 +99,7 @@ impl Causes {
             ("deferred", self.deferred),
             ("periodic", self.periodic),
             ("user", self.user),
+            ("invalidated", self.invalidated),
             ("blocked", self.blocked),
             ("depends", self.depends),
             ("goal", self.goal),
@@ -119,6 +123,7 @@ impl Causes {
             Cause::Deferred => &mut self.deferred,
             Cause::Periodic => &mut self.periodic,
             Cause::User => &mut self.user,
+            Cause::Invalidated => &mut self.invalidated,
             Cause::Blocked => &mut self.blocked,
             Cause::Depends => &mut self.depends,
             Cause::Goal => &mut self.goal,
@@ -138,6 +143,7 @@ enum Cause {
     Deferred,
     Periodic,
     User,
+    Invalidated,
     Blocked,
     Depends,
     Goal,
@@ -313,6 +319,13 @@ fn classify<'a>(inputs: &Inputs<'a>, task: &Task) -> Class<'a> {
         Some(Cause::Periodic)
     } else if user_parked {
         Some(Cause::User)
+    } else if gated
+        && claims
+            .park_validity(&task.id)
+            .is_some_and(|validity| validity.status == ValidityStatus::Invalidated)
+    {
+        // A step whose park pin no longer holds: `next` leaves it out as `start` refuses it.
+        Some(Cause::Invalidated)
     } else if task.status == Status::Blocked {
         Some(Cause::Blocked)
     } else if gated
@@ -539,6 +552,8 @@ mod tests {
             waiting_on: WaitingOn::Agent,
             reason: None,
             needs: None,
+            conditions: None,
+            pins: Vec::new(),
             minutes: None,
             decision_id: None,
             title: "T".into(),
@@ -675,6 +690,58 @@ mod tests {
         let rows = run(&all, &world(claims));
         assert_eq!(pick(&rows[0]), "xx-000002");
         assert_eq!(rows[0].steps, 1);
+    }
+
+    #[test]
+    fn invalidated_park_is_skipped_and_counted_under_invalidated() {
+        use crate::pin::{ParkValidity, ValidityStatus};
+        let all = vec![
+            lane("xx-0000a1", 0),
+            task("xx-000001", Some("xx-0000a1"), Status::Todo, 0),
+            task("xx-000002", Some("xx-0000a1"), Status::Todo, 1),
+            task("xx-000003", Some("xx-0000a1"), Status::Todo, 2),
+            task("xx-000004", Some("xx-0000a1"), Status::Todo, 3),
+        ];
+        let user_park = Park {
+            waiting_on: WaitingOn::User,
+            reason: Some(crate::claims::Reason::Quiet),
+            ..agent_park()
+        };
+        let claims = ClaimSnapshot::from_parts(
+            BTreeMap::new(),
+            BTreeMap::from([
+                ("xx-000001".to_string(), agent_park()),
+                ("xx-000002".to_string(), agent_park()),
+                ("xx-000004".to_string(), user_park),
+            ]),
+            BTreeMap::new(),
+        )
+        .with_validities(BTreeMap::from([
+            (
+                "xx-000001".to_string(),
+                ParkValidity::fixture(ValidityStatus::Invalidated),
+            ),
+            (
+                "xx-000002".to_string(),
+                ParkValidity::fixture(ValidityStatus::Unknown),
+            ),
+            (
+                "xx-000004".to_string(),
+                ParkValidity::fixture(ValidityStatus::Invalidated),
+            ),
+        ]));
+        let rows = run(&all, &world(claims));
+        assert_eq!(
+            pick(&rows[0]),
+            "xx-000002",
+            "an unknown pin is still offered, parked first"
+        );
+        assert_eq!(rows[0].steps, 1, "the unparked todo is the one other step");
+        assert_eq!(
+            rows[0].causes.entries(),
+            vec![("user", 1), ("invalidated", 1)],
+            "a stale agent park counts under invalidated, after user; a user park stays user"
+        );
     }
 
     #[test]

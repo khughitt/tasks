@@ -7,6 +7,7 @@ use crate::model::{Status, Task, TaskId};
 use crate::output::{
     ActionActor, ActionEvidence, ActionExplanation, ActionKind, AnswerSubject, CurateWindow,
 };
+use crate::pin::ValidityStatus;
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::review::{DepState, ReviewReason};
@@ -295,6 +296,7 @@ impl<'a> Actions<'a> {
         claim: Option<&ActionEvidence>,
     ) -> Vec<ActionEvidence> {
         let mut reasons = self.dependency_reasons(&task.depends);
+        let validity = self.observation.claims.park_validity(&task.id);
         for (entry, _) in crate::decisions::actionable_open_decisions(task)
             .into_iter()
             .filter(|(_, data)| data.kind == crate::entries::DecisionKind::Drop)
@@ -322,11 +324,28 @@ impl<'a> Actions<'a> {
             } else {
                 "user_handoff"
             };
+            let mut fact = json!({
+                "task":id, "host":park.host, "observed_at":self.observed_at, "at":park.at,
+                "next_step":park.next_step
+            });
+            if code == "host_condition" {
+                if let Some(conditions) = &park.conditions {
+                    fact["conditions"] = json!(conditions);
+                }
+                if let Some(validity) = validity {
+                    fact["validity_status"] = json!(validity.status);
+                }
+            }
+            reasons.push(evidence(code, fact));
+        }
+        if let Some(park) = park
+            && let Some(validity) = validity.filter(|v| v.status == ValidityStatus::Invalidated)
+        {
             reasons.push(evidence(
-                code,
+                "park_invalidated",
                 json!({
                     "task":id, "host":park.host, "observed_at":self.observed_at, "at":park.at,
-                    "next_step":park.next_step
+                    "checks":validity.checks_with(ValidityStatus::Invalidated).collect::<Vec<_>>()
                 }),
             ));
         }
@@ -635,4 +654,137 @@ fn answer(subject: AnswerSubject) -> ActionExplanation {
     let mut action = explanation(ActionKind::Answer, vec![], vec![]);
     action.subject = Some(subject);
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conditions::{DisplayMode, RunConditions};
+    use crate::output::ActionExplanation;
+    use crate::pin::{ParkValidity, ValidityStatus};
+    use std::collections::BTreeMap;
+
+    const ID: &str = "xx-000001";
+
+    fn park(waiting_on: WaitingOn) -> Park {
+        Park {
+            owner: "o".into(),
+            session: "s:a".into(),
+            host: "h".into(),
+            worktree: "/w".into(),
+            at: "2026-12-06T00:00:00Z".into(),
+            next_step: "rerun".into(),
+            waiting_on,
+            reason: Some(Reason::Quiet),
+            needs: None,
+            conditions: Some(RunConditions {
+                display: DisplayMode::Tty,
+                ..RunConditions::default()
+            }),
+            pins: Vec::new(),
+            minutes: None,
+            decision_id: None,
+            title: "T".into(),
+        }
+    }
+
+    /// The execution actions of `xx-000001` parked with `park` and checked as `validity`.
+    fn explain(park: Park, validity: Option<ParkValidity>) -> Vec<ActionExplanation> {
+        let all = vec![crate::hierarchy::tests::task(ID, None, Status::Todo)];
+        let registry = Registry::default();
+        let host = crate::config::HostConfig::default();
+        let claims = ClaimSnapshot::from_parts(
+            BTreeMap::new(),
+            BTreeMap::from([(ID.to_string(), park)]),
+            BTreeMap::new(),
+        )
+        .with_validities(
+            validity
+                .map(|validity| BTreeMap::from([(ID.to_string(), validity)]))
+                .unwrap_or_default(),
+        );
+        let hierarchy = crate::hierarchy::view_of(&all, &["xx".to_string()], &registry);
+        let mut engine = Actions::new(
+            Observation {
+                registry: &registry,
+                host: &host,
+                projects: &[],
+                scan: &all,
+                claims: &claims,
+                now: crate::time::parse("2026-12-06T12:00:00Z").unwrap(),
+            },
+            &hierarchy,
+        );
+        engine.explain_execution(&all[0])
+    }
+
+    fn codes(action: &ActionExplanation) -> Vec<&'static str> {
+        action.reasons.iter().map(|reason| reason.code).collect()
+    }
+
+    fn reason<'a>(action: &'a ActionExplanation, code: &str) -> Option<&'a ActionEvidence> {
+        action.reasons.iter().find(|reason| reason.code == code)
+    }
+
+    #[test]
+    fn invalidated_park_blocks_pickup_and_resume_and_enriches_host_condition() {
+        let mixed = ParkValidity::of(vec![
+            ParkValidity::fixture(ValidityStatus::Valid).checks[0].clone(),
+            ParkValidity::fixture(ValidityStatus::Invalidated).checks[0].clone(),
+        ]);
+        let actions = explain(park(WaitingOn::User), mixed);
+        assert_eq!(
+            actions
+                .iter()
+                .map(|action| action.action.as_str())
+                .collect::<Vec<_>>(),
+            ["pick_up", "resume"]
+        );
+        for action in &actions {
+            assert!(!action.available, "{}", action.action.as_str());
+            let stale = reason(action, "park_invalidated")
+                .unwrap_or_else(|| panic!("{}: {:?}", action.action.as_str(), codes(action)));
+            assert_eq!(stale.evidence["task"], ID);
+            assert_eq!(stale.evidence["host"], "h");
+            assert_eq!(stale.evidence["at"], "2026-12-06T00:00:00Z");
+            assert!(stale.evidence["observed_at"].is_string());
+            let checks = stale.evidence["checks"].as_array().unwrap();
+            assert_eq!(checks.len(), 1, "only the invalidated check: {checks:?}");
+            assert_eq!(checks[0]["status"], "invalidated");
+            assert_eq!(checks[0]["reason"], "ref_moved");
+            let host = reason(action, "host_condition").expect("a quiet user park");
+            assert_eq!(host.evidence["validity_status"], "invalidated");
+            assert_eq!(host.evidence["conditions"]["display"], "tty");
+        }
+    }
+
+    #[test]
+    fn unknown_and_unpinned_parks_do_not_report_park_invalidated() {
+        let unknown = explain(
+            park(WaitingOn::User),
+            Some(ParkValidity::fixture(ValidityStatus::Unknown)),
+        );
+        let unpinned = explain(park(WaitingOn::User), None);
+        for action in unknown.iter().chain(&unpinned) {
+            assert!(reason(action, "park_invalidated").is_none());
+        }
+        let host = reason(&unknown[0], "host_condition").unwrap();
+        assert_eq!(host.evidence["validity_status"], "unknown");
+        let host = reason(&unpinned[0], "host_condition").unwrap();
+        assert!(host.evidence.get("validity_status").is_none());
+        assert_eq!(host.evidence["conditions"]["display"], "tty");
+    }
+
+    #[test]
+    fn invalidated_agent_park_blocks_resume_too() {
+        let actions = explain(
+            park(WaitingOn::Agent),
+            Some(ParkValidity::fixture(ValidityStatus::Invalidated)),
+        );
+        for action in &actions {
+            assert!(!action.available);
+            assert!(reason(action, "park_invalidated").is_some());
+            assert!(reason(action, "host_condition").is_none());
+        }
+    }
 }
