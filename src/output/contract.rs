@@ -1896,6 +1896,7 @@ pub struct AttachmentEligibilityOut {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Output {
+    RecordsPush(crate::records_sync::PushReceipt),
     RetainedState(crate::retained::state::RetainedState),
     RetainedMutation(crate::retained::model::MutationResult),
     AttachmentEligibility(AttachmentEligibilityOut),

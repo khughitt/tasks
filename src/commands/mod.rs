@@ -35,6 +35,7 @@ pub mod parked;
 pub mod projects;
 pub mod quiet;
 mod recent;
+mod records;
 mod recovery;
 pub mod register;
 pub mod release;
@@ -83,6 +84,9 @@ fn dispatch(
     if let Command::Attachments { paths } = cli.command {
         return attachments::run(cli.dir.as_deref(), paths);
     }
+    if let Command::Records { action } = &cli.command {
+        return records::run(cli.dir.as_deref(), action);
+    }
     let host =
         host.ok_or_else(|| Error::Config("ordinary invocation has no host configuration".into()))?;
     let dir = cli.dir.as_deref();
@@ -90,6 +94,7 @@ fn dispatch(
         Command::Hook { .. } => Err(Error::Config(
             "hook invocation missed protocol entry".into(),
         )),
+        Command::Records { action } => records::run(dir, &action),
         Command::Retained { action } => retained::dispatch(dir, action, host.clone()),
         Command::Decision { action } => decision::dispatch(dir, action, host.clone()),
         Command::Attachments { paths } => attachments::run(dir, paths),

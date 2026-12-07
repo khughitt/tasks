@@ -41,6 +41,7 @@ impl OutputMeta {
 impl Output {
     pub fn meta(&self) -> OutputMeta {
         match self {
+            Output::RecordsPush(_) => OutputMeta::plain(&[]),
             Output::RetainedState(o) => OutputMeta::plain(&o.warnings),
             Output::RetainedMutation(o) => OutputMeta::plain(&o.warnings),
             Output::AttachmentEligibility(_) => OutputMeta::plain(&[]),
@@ -177,6 +178,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Dep { .. }
         | Command::Decision { .. }
         | Command::Commit { .. }
+        | Command::Records { .. }
         | Command::Feedback { .. } => false,
     }
 }

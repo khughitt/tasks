@@ -3,7 +3,16 @@ use std::process::Command;
 
 /// A hook's repository and index must not redirect Git calls aimed at another path.
 pub fn at(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    configure(Command::new("git"), dir)
+}
+
+pub(crate) fn bounded_at(dir: &Path) -> Command {
+    let mut command = Command::new("timeout");
+    command.args(["--kill-after=5s", "120s", "git"]);
+    configure(command, dir)
+}
+
+fn configure(mut command: Command, dir: &Path) -> Command {
     command
         .current_dir(dir)
         .env("LC_ALL", "C")

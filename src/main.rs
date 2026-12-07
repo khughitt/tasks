@@ -57,6 +57,7 @@ mod query;
 mod recent;
 mod recipe;
 mod record_commit;
+mod records_sync;
 mod recovery;
 mod refs;
 mod registry;
@@ -275,7 +276,10 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             std::process::exit(1);
         }
     };
-    let host = if matches!(&cli.command, cli::Command::Attachments { .. }) {
+    let host = if matches!(
+        &cli.command,
+        cli::Command::Attachments { .. } | cli::Command::Records { .. }
+    ) {
         None
     } else {
         match config::HostConfig::load() {

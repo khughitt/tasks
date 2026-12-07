@@ -1,0 +1,243 @@
+//! Disposable repositories for the committed-records publication entry point.
+
+mod common;
+
+use common::{TestEnv, git_fixture};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+struct Publisher {
+    env: TestEnv,
+    source: PathBuf,
+    remote: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl Publisher {
+    fn new() -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let env = TestEnv::new();
+        let source = env.home.path().join("source");
+        let remote = env.home.path().join("origin");
+        let state = env.home.path().join("publisher");
+        let config = env.home.path().join("publisher.toml");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&remote).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let publisher = Self {
+            env,
+            source,
+            remote,
+            state,
+            config,
+        };
+        publisher.git(&publisher.source, &["init", "-q", "-b", "main"]);
+        publisher.git(&publisher.remote, &["init", "-q", "-b", "main"]);
+        for dir in [&publisher.source, &publisher.remote] {
+            git_fixture::assert_repo(publisher.env.home.path(), dir);
+        }
+        publisher.git(
+            &publisher.remote,
+            &["config", "receive.denyCurrentBranch", "ignore"],
+        );
+        publisher.git(
+            &publisher.source,
+            &["remote", "add", "origin", &publisher.url()],
+        );
+        publisher.commit(&publisher.source, "chore: initial records");
+        publisher.git(
+            &publisher.source,
+            &["push", "--no-verify", "origin", "main"],
+        );
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        fs::write(
+            &publisher.config,
+            format!(
+                "source = {:?}\nstate_dir = {:?}\norigin = {:?}\nhost = {:?}\n",
+                publisher.source.to_str().unwrap(),
+                publisher.state.to_str().unwrap(),
+                publisher.url(),
+                host.trim(),
+            ),
+        )
+        .unwrap();
+        publisher
+    }
+
+    fn url(&self) -> String {
+        format!("file://{}", self.remote.display())
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = git_fixture::command(self.env.home.path(), dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit(&self, dir: &Path, subject: &str) -> String {
+        self.git(dir, &["commit", "--allow-empty", "-qm", subject]);
+        self.tip(dir)
+    }
+
+    fn tip(&self, dir: &Path) -> String {
+        self.git(dir, &["rev-parse", "refs/heads/main"])
+    }
+
+    fn command(&self) -> std::process::Command {
+        let mut cmd = self.env.raw(&self.source);
+        cmd.args(["records", "push", "--config"]).arg(&self.config);
+        cmd
+    }
+
+    fn publish(&self) -> serde_json::Value {
+        let out = self.command().output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn refuse(&self, detail: &str) {
+        let out = self.command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(common::err_detail(&out).contains(detail), "{out:?}");
+    }
+}
+
+#[test]
+fn publication_preserves_source_and_confirms_only_pinned_main() {
+    let p = Publisher::new();
+    let old_remote = p.tip(&p.remote);
+    let new = p.commit(&p.source, "chore: task record");
+    fs::write(p.source.join("draft.md"), "private draft\n").unwrap();
+    p.git(&p.source, &["add", "draft.md"]);
+    p.git(&p.source, &["tag", "private-pin"]);
+    let index = fs::read(p.source.join(".git/index")).unwrap();
+    let config = fs::read(p.source.join(".git/config")).unwrap();
+
+    let published = p.publish();
+    assert_eq!(published["status"], "published");
+    assert_eq!(published["revision"], new);
+    assert_eq!(p.tip(&p.remote), new);
+    assert_eq!(p.git(&p.remote, &["tag", "-l"]), "");
+    assert_eq!(
+        p.git(&p.source, &["rev-parse", "refs/remotes/origin/main"]),
+        old_remote
+    );
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(p.source.join(".git/config")).unwrap(), config);
+    assert_eq!(
+        fs::read_to_string(p.source.join("draft.md")).unwrap(),
+        "private draft\n"
+    );
+    assert_eq!(p.publish()["status"], "already-current");
+}
+
+#[test]
+fn publication_refuses_an_effective_push_destination_override() {
+    let p = Publisher::new();
+    let old = p.tip(&p.remote);
+    p.commit(&p.source, "chore: new records");
+    p.git(
+        &p.source,
+        &["config", "remote.origin.pushurl", "file:///other-target"],
+    );
+    p.refuse("effective origin");
+    p.git(&p.source, &["config", "--unset", "remote.origin.pushurl"]);
+    let override_key = "url.file:///other-target.pushInsteadOf";
+    p.git(&p.source, &["config", override_key, &p.url()]);
+    p.refuse("effective origin");
+    assert_eq!(p.tip(&p.remote), old);
+}
+
+#[test]
+fn rejected_publication_preserves_previous_confirmation() {
+    let p = Publisher::new();
+    p.publish();
+    let receipt = fs::read(p.state.join("push.json")).unwrap();
+    let remote = p.commit(&p.remote, "chore: independent remote record");
+    p.commit(&p.source, "chore: independent local record");
+
+    p.refuse("fast-forward");
+    assert_eq!(p.tip(&p.remote), remote);
+    assert_eq!(fs::read(p.state.join("push.json")).unwrap(), receipt);
+}
+
+#[test]
+fn missing_source_object_never_updates_the_remote() {
+    let p = Publisher::new();
+    let old = p.tip(&p.remote);
+    let new = p.commit(&p.source, "chore: missing record object");
+    fs::remove_file(
+        p.source
+            .join(".git/objects")
+            .join(&new[..2])
+            .join(&new[2..]),
+    )
+    .unwrap();
+    let out = p.command().output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(p.tip(&p.remote), old);
+    assert!(!p.state.join("push.json").exists());
+}
+
+#[test]
+fn an_unacknowledged_push_is_confirmed_by_reading_the_destination() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Publisher::new();
+    let new = p.commit(&p.source, "chore: records before a lost acknowledgement");
+    let wrapper = p.env.fake_bin().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = push ]; then
+        command -p git "$@" || exit $?
+        exit 1
+    fi
+done
+exec /bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(p.publish()["revision"], new);
+    assert_eq!(p.tip(&p.remote), new);
+}
+
+#[test]
+fn overlapping_publisher_invocations_cannot_change_state() {
+    let p = Publisher::new();
+    let original = p.publish();
+    p.commit(
+        &p.source,
+        "chore: records while another invocation holds the lock",
+    );
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(p.state.join("publish.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    p.refuse("publisher lock");
+    assert_eq!(p.tip(&p.remote), original["revision"]);
+    drop(lock);
+    assert_eq!(p.publish()["status"], "published");
+}
+
+#[test]
+fn staging_with_alternate_object_storage_is_refused() {
+    let p = Publisher::new();
+    p.publish();
+    let alternates = p.state.join("stage.git/objects/info/alternates");
+    fs::write(
+        &alternates,
+        format!("{}\n", p.source.join(".git/objects").display()),
+    )
+    .unwrap();
+    p.refuse("alternate object storage");
+}

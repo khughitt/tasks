@@ -184,6 +184,15 @@ default_output = "json"
 env = "TASKS"
 
 [[cli.tasks.commands]]
+path = ["records"]
+summary = "Protect and synchronize committed records"
+
+[[cli.tasks.commands]]
+path = ["records", "push"]
+summary = "Publish a verified committed records revision"
+options = [{ shared = "config", value = "path", required = true }]
+
+[[cli.tasks.commands]]
 path = ["retained"]
 summary = "Query retained state and execute verified lifecycle operations"
 

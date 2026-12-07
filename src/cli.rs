@@ -722,6 +722,11 @@ pub struct EditArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Protect and synchronize committed records.
+    Records {
+        #[command(subcommand)]
+        action: RecordsAction,
+    },
     /// Agent session policy subscribers
     Hook {
         #[command(subcommand)]
@@ -1644,6 +1649,16 @@ pub enum DecisionAction {
         /// Original source citation for relayed withdrawals; requires explicit --by.
         #[arg(long, value_name = "SOURCE")]
         source: Option<String>,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum RecordsAction {
+    /// Publish a verified committed records revision.
+    Push {
+        /// Read the host-local publisher configuration.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
     },
 }
 
