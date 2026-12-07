@@ -132,6 +132,7 @@ impl PushConfig {
                 "records push: source and state_dir must be absolute".into(),
             ));
         }
+        super::route::check_path(&config.source)?;
         config.source = config.source.canonicalize()?;
         config.state_dir = config.state_dir.canonicalize()?;
         let state = fs::metadata(&config.state_dir)?;

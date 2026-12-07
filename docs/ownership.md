@@ -226,6 +226,14 @@ worker-specific completion before forced controller takeover.
 
 ## Failure and recovery
 
+In a single-authority records deployment, the client connects to the authority
+to start the harness. Claim liveness belongs to that harness process. A lost
+connection can leave it alive and a write committed. On reconnect, inspect
+the exact task and claim on the authority before retrying the write or taking
+over. During cutover preserve old claim files as evidence and recreate each
+needed park only after its host, worktree, quiet conditions, pin, and decision
+link have been revalidated.
+
 `stale_copy` means another checkout has a newer record or conflicting bytes at
 the same stamp. A parked worktree with no live or unverifiable foreign claim
 offers the `-C` retry. When another session actively works in the newer

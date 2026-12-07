@@ -624,9 +624,11 @@ pub(crate) fn resolve_registered_canonical(
     registry: &Registry,
     id: &TaskId,
 ) -> Result<Option<Task>> {
+    crate::records_sync::route::check_prefix(&id.prefix)?;
     let Some(dir) = crate::scope::config_dir(registry, &id.prefix) else {
         return Ok(None);
     };
+    crate::records_sync::route::check_path(&dir)?;
     if !crate::scope::has_config(&dir)? {
         return Ok(None);
     }

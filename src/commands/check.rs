@@ -725,6 +725,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         }
         for dependency in &task.depends {
             let dependency_id = ctx.registry.canonical_id(dependency);
+            crate::records_sync::route::check_prefix(&dependency_id.prefix)?;
             if &dependency_id != dependency {
                 warnings.push(finding(
                     Some(task),

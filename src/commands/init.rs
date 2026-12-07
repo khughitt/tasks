@@ -13,7 +13,9 @@ pub fn run(
     records: Option<PathBuf>,
     force: bool,
 ) -> Result<Output> {
-    let root = crate::repo::canonical_start(&super::start_dir(dir)?)?;
+    let start = super::start_dir(dir)?;
+    crate::records_sync::route::check_checkout(&start)?;
+    let root = crate::repo::canonical_start(&start)?;
     let prefix = match prefix {
         Some(prefix) => prefix,
         None => default_prefix(&root)?,
@@ -23,6 +25,14 @@ pub fn run(
         return Err(Error::Config(format!(
             "prefix {prefix:?} must match [a-z][a-z0-9]{{1,7}}"
         )));
+    }
+    crate::records_sync::route::check_prefix(&prefix)?;
+    if let Some(records) = &records {
+        crate::records_sync::route::check_path(&root.join(records))?;
+        crate::records_sync::route::check_path(&root.join(records).join(&prefix))?;
+    }
+    if let Some(checkout) = &checkout {
+        crate::records_sync::route::check_checkout(&root.join(checkout))?;
     }
     // Lock order (retired-projects plan): the project lock, then the registry lock, as
     // rename takes them. `init --force` repoints the root `retire` and every writer consult.

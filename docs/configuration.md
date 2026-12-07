@@ -242,6 +242,44 @@ them. That holds for `output.text_sizing` and for records carrying `long_title` 
 before any of them writes either. Existing project settings and the registry remain separate contracts. The
 cross-tool convention is in ops's `docs/user-preferences.md`.
 
+### Single-host records routing
+
+An enrolled host keeps `tasks/records-route.enrolled` and `tasks/records-route.toml`
+beside its Tasks host configuration. The marker contains `1`. The descriptor
+names the current host, the records authority, the former roots that must stay
+closed, and the moved checkout identities. For example:
+
+```toml
+version = 1
+host = "records-client"
+authority_host = "records-authority"
+retired_roots = ["/example/sync/records"]
+
+[projects.demo]
+checkout = "/example/sync/demo"
+common_git_dir = "/example/sync/demo/.git"
+aliases = ["olddemo"]
+```
+
+Use absolute paths. Record the checkout and Git common directory even when its
+registration has been removed. The common directory covers linked Git worktrees.
+The optional aliases cover former prefixes as well as the canonical name. Keep
+the old root in the descriptor even when it is absent. A distinct checkout on
+the same host remains accessible if its records are independent of the move.
+
+Install or restore the descriptor and marker together under the writer freeze.
+Only absence of both leaves the host unenrolled. Missing, invalid or misbound
+configuration refuses before any records access. On a client host a moved-route
+refusal has kind `records_on_titan`, including through `tasks where`. On the
+authority the descriptor fences retired roots.
+
+To qualify a candidate before installing it, run
+`tasks -C <checkout> records route --config <candidate> --operation session`.
+The supported operations are `session`, `test`, `commit`, and `maintenance`.
+Supply the exact `--destination` for maintenance. The command reads the
+descriptor and checkout identity, and returns `{"version":1,"status":"local"}`
+for a permitted route.
+
 ## Environment and precedence
 
 | Variable | Meaning |

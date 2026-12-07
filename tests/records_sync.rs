@@ -1151,3 +1151,427 @@ fn eligible_catchup_prune_proceeds_to_capture_the_new_tip() {
     assert_eq!(fresh["pruned"], id);
     assert_eq!(b.uploads(), 18);
 }
+
+struct RouteFixture {
+    code: Publisher,
+    policy: PathBuf,
+    enrollment: PathBuf,
+    old: PathBuf,
+}
+
+impl RouteFixture {
+    fn new() -> Self {
+        let code = Publisher::new();
+        let home = code.env.home.path();
+        let old = home.join("former-records");
+        let config = home.join(".config/tasks");
+        fs::create_dir_all(&config).unwrap();
+        let policy = config.join("records-route.toml");
+        let enrollment = config.join("records-route.enrolled");
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        fs::write(
+            &policy,
+            format!(
+                "version = 1\nhost = {:?}\nauthority_host = 'records-authority-fixture'\nretired_roots = [{old:?}]\n[projects.moved]\ncheckout = {:?}\ncommon_git_dir = {:?}\naliases = ['stale']\n",
+                host.trim(), code.source, code.source.join(".git"),
+            ),
+        )
+        .unwrap();
+        fs::write(&enrollment, "1\n").unwrap();
+        Self {
+            code,
+            policy,
+            enrollment,
+            old,
+        }
+    }
+
+    fn denied(output: std::process::Output) {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "records_on_titan", "{output:?}");
+        assert!(
+            error["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Records are on Titan"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn route_enrolled_where_refuses_moved_worktrees_even_without_registration() {
+    let route = RouteFixture::new();
+    let linked = route.code.env.home.path().join("linked");
+    route.code.git(
+        &route.code.source,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "fixture-linked",
+            linked.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        Path::new(&route.code.git(&linked, &["rev-parse", "--show-toplevel"])),
+        linked
+    );
+    assert!(
+        Path::new(
+            &route
+                .code
+                .git(&linked, &["rev-parse", "--absolute-git-dir"])
+        )
+        .starts_with(route.code.source.join(".git/worktrees"))
+    );
+    for checkout in [&route.code.source, &linked] {
+        RouteFixture::denied(route.code.env.raw(checkout).arg("where").output().unwrap());
+    }
+    let independent = route.code.env.home.path().join("independent");
+    fs::create_dir(&independent).unwrap();
+    let independent_config = independent.join("tasks");
+    fs::create_dir(&independent_config).unwrap();
+    fs::write(
+        independent_config.join(".config.toml"),
+        "prefix = 'local'\nstage = 'experimental'\n",
+    )
+    .unwrap();
+    let allowed = route
+        .code
+        .env
+        .raw(&independent)
+        .arg("where")
+        .output()
+        .unwrap();
+    assert!(allowed.status.success(), "{allowed:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(receipt["project"]["prefix"], "local");
+}
+
+#[test]
+fn route_existing_tt_refuses_before_launch_with_a_checkout_policy() {
+    let route = RouteFixture::new();
+    fs::write(
+        route.code.source.join(".tt.toml"),
+        "automatic_broad = false\nbroad_targets = ['test']\n",
+    )
+    .unwrap();
+    let task = assert_cmd::cargo::cargo_bin("tasks");
+    std::os::unix::fs::symlink(task, route.code.env.fake_bin().join("tasks")).unwrap();
+    let canary = route.code.env.home.path().join("test-launched");
+    let out = std::process::Command::new("python3")
+        .env_clear()
+        .envs(common::isolated_env(route.code.env.home.path()))
+        .current_dir(&route.code.source)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/tt"))
+        .args(["test-one", "--", "touch"])
+        .arg(&canary)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("records_on_titan"),
+        "{out:?}"
+    );
+    assert!(!canary.exists());
+}
+
+#[test]
+fn route_explicit_maintenance_refuses_retired_destination_via_alias() {
+    let route = RouteFixture::new();
+    fs::create_dir(&route.old).unwrap();
+    let alias = route.code.env.home.path().join("old-alias");
+    std::os::unix::fs::symlink(&route.old, &alias).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(route.code.env.home.path())
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(alias)
+        .output()
+        .unwrap();
+    RouteFixture::denied(out);
+
+    let local = route.code.env.home.path().join("former-records-other");
+    fs::create_dir(&local).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(route.code.env.home.path())
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(local)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["status"], "local");
+}
+
+#[test]
+fn route_reappeared_retired_path_cannot_claim_an_independent_store() {
+    let mut route = RouteFixture::new();
+    let independent = route.code.env.init("local");
+    std::os::unix::fs::symlink(&independent, &route.old).unwrap();
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(&independent)
+            .arg("where")
+            .arg(&route.old)
+            .output()
+            .unwrap(),
+    );
+    let result = route
+        .code
+        .env
+        .raw(&independent)
+        .arg("where")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["project"]["prefix"], "local");
+}
+
+#[test]
+fn route_refuses_a_retired_path_under_an_aliased_parent_before_init() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let revived = home.join("revived-target");
+    fs::create_dir(&revived).unwrap();
+    std::os::unix::fs::symlink(&revived, &route.old).unwrap();
+    let alias = home.join("synced-alias");
+    std::os::unix::fs::symlink(home, &alias).unwrap();
+    let destination = alias.join(route.old.file_name().unwrap());
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["records", "route", "--config"])
+            .arg(&route.policy)
+            .args(["--operation", "maintenance", "--destination"])
+            .arg(&destination)
+            .output()
+            .unwrap(),
+    );
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["init", "--prefix", "local", "--records"])
+            .arg(&destination)
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read_dir(&revived).unwrap().next().is_none());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+}
+
+#[test]
+fn route_refuses_a_symlink_chain_through_a_revived_retired_root() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let revived = home.join("revived-target");
+    fs::create_dir(&revived).unwrap();
+    std::os::unix::fs::symlink(&revived, &route.old).unwrap();
+    let alias = home.join("old-alias");
+    std::os::unix::fs::symlink(route.old.file_name().unwrap(), &alias).unwrap();
+
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["records", "route", "--config"])
+            .arg(&route.policy)
+            .args(["--operation", "maintenance", "--destination"])
+            .arg(&alias)
+            .output()
+            .unwrap(),
+    );
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["init", "--prefix", "local", "--records"])
+            .arg(&alias)
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read_dir(&revived).unwrap().next().is_none());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+
+    let independent = home.join("independent-alias");
+    std::os::unix::fs::symlink(&revived, &independent).unwrap();
+    let admitted = home.join("admitted-alias");
+    std::os::unix::fs::symlink(&independent, &admitted).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(home)
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(admitted)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn route_refuses_a_dangling_alias_to_an_absent_retired_parent() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let parent = home.join("absent-parent");
+    let retired = parent.join("records");
+    let policy = fs::read_to_string(&route.policy)
+        .unwrap()
+        .replace(&format!("{:?}", route.old), &format!("{retired:?}"));
+    assert!(policy.contains(&format!("{retired:?}")));
+    fs::write(&route.policy, policy).unwrap();
+    let alias = home.join("dangling-parent");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let chained = home.join("dangling-chain");
+    std::os::unix::fs::symlink(&alias, &chained).unwrap();
+
+    for destination in [alias.join("records"), chained.join("records/sub")] {
+        RouteFixture::denied(
+            route
+                .code
+                .env
+                .raw(home)
+                .args(["records", "route", "--config"])
+                .arg(&route.policy)
+                .args(["--operation", "maintenance", "--destination"])
+                .arg(&destination)
+                .output()
+                .unwrap(),
+        );
+    }
+    assert!(!parent.exists());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+
+    let unrelated = home.join("dangling-elsewhere");
+    std::os::unix::fs::symlink(home.join("absent-other"), &unrelated).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(home)
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(unrelated.join("records"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn route_missing_descriptor_after_enrollment_does_not_publish() {
+    let route = RouteFixture::new();
+    fs::remove_file(&route.policy).unwrap();
+    assert!(route.enrollment.is_file());
+    let prior = route.code.tip(&route.code.remote);
+    route
+        .code
+        .commit(&route.code.source, "chore: future records");
+    let refused = route.code.command().output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        common::err_detail(&refused).contains("records-route.toml"),
+        "{refused:?}"
+    );
+    assert_eq!(route.code.tip(&route.code.remote), prior);
+    assert!(!route.code.state.join("push.json").exists());
+}
+
+#[test]
+fn route_refuses_direct_ids_and_old_records_init_without_creating_state() {
+    let route = RouteFixture::new();
+    let independent = route.code.env.home.path().join("neutral");
+    fs::create_dir(&independent).unwrap();
+    for id in ["moved-123456", "stale-123456"] {
+        RouteFixture::denied(
+            route
+                .code
+                .env
+                .raw(&independent)
+                .args(["start", id])
+                .output()
+                .unwrap(),
+        );
+    }
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(&route.code.source)
+            .args(["init", "--prefix", "moved", "--records"])
+            .arg(&route.old)
+            .output()
+            .unwrap(),
+    );
+    assert!(!route.old.exists());
+    let registry = route
+        .code
+        .env
+        .home
+        .path()
+        .join(".config/tasks/projects.toml");
+    assert!(!registry.exists());
+}
+
+#[test]
+fn route_independent_checks_fail_only_when_they_require_moved_records() {
+    let mut route = RouteFixture::new();
+    let independent = route.code.env.init("local");
+    let check = || {
+        route
+            .code
+            .env
+            .raw(&independent)
+            .arg("check")
+            .output()
+            .unwrap()
+    };
+    let allowed = check();
+    assert!(allowed.status.success(), "{allowed:?}");
+    let task = route
+        .code
+        .env
+        .cmd(&independent)
+        .args(["add", "Check a cross-store dependency"])
+        .output()
+        .unwrap();
+    assert!(task.status.success(), "{task:?}");
+    let record: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
+    let id = record["id"].as_str().unwrap();
+    let file = independent.join(format!("tasks/{id}.md"));
+    let before = fs::read_to_string(&file).unwrap();
+    assert!(before.contains("depends: []"));
+    let required = before.replace("depends: []", "depends: [moved-123456]");
+    fs::write(&file, &required).unwrap();
+    RouteFixture::denied(check());
+    assert_eq!(fs::read_to_string(&file).unwrap(), required);
+
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(&independent)
+            .args(["search", "dependency", "--projects", "local,moved"])
+            .output()
+            .unwrap(),
+    );
+}

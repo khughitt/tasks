@@ -31,6 +31,8 @@ pub enum Error {
     NoProjectNext { dir: PathBuf, next: String },
     #[error("{0}")]
     Config(String),
+    #[error("Records are on Titan. Start the project session there.")]
+    RecordsOnTitan,
     #[error("{0}")]
     IdentityInvalid(String),
     #[error("{0}")]
@@ -343,6 +345,7 @@ impl Error {
                 detail: detail + suffix,
             },
             error @ (Error::NoProject(_)
+            | Error::RecordsOnTitan
             | Error::SummaryRequiresJson
             | Error::SummaryTooLarge
             | Error::ShowSummaryRequiresJson
@@ -376,6 +379,7 @@ impl Error {
             Error::ShowSummaryTooLarge => "show_summary_too_large",
             Error::NoProject(_) | Error::NoProjectNext { .. } => "no_project",
             Error::Config(_) => "config",
+            Error::RecordsOnTitan => "records_on_titan",
             Error::IdentityInvalid(_) => "identity_invalid",
             Error::IdentityPrefixMismatch(_) => "identity_prefix_mismatch",
             Error::IdentityCommitted(_) => "identity_committed",

@@ -577,8 +577,12 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
         .reserve_bytes
         .filter(|bytes| *bytes != 0)
         .ok_or_else(|| invalid("backup requires a positive reserve_bytes"))?;
+    if let Some(source) = &config.source {
+        super::route::check_path(source)?;
+    }
     let source = canonical_directory(config.source.as_deref(), "source")?;
     let seed = if let Some(seed) = &config.seed_repo {
+        super::route::check_path(seed)?;
         canonical_directory(Some(seed), "seed_repo")?
     } else {
         source.clone()
@@ -742,6 +746,7 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
 }
 
 pub(crate) fn restore(path: &Path, capture: &str, destination: &Path) -> Result<BackupReceipt> {
+    super::route::check_path(destination)?;
     require_id(capture)?;
     let config = Config::load(path)?;
     let name = destination
