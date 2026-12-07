@@ -64,7 +64,22 @@ suggests `tasks ready --under <goal-id>` to find eligible work. The claim is on
 the goal you started.
 `park` records an actionable continuation and releases the active claim without
 changing status. Read [ownership](ownership.md) before takeover, release or
-automation. `block` records an explicit obstacle; dependencies alone do not
+automation. Parking with `--reason dependency` binds the park to live open `depends`
+edges and/or (for `--waiting-on agent`) a foreign open decision via
+`--on-decision <task>:<uuid>`:
+
+```sh
+tasks dep <id> --on <prereq>
+tasks park <id> "<next step>" --reason dependency
+tasks park <id> "<next step>" --reason dependency --on-decision <other-task>:<decision-uuid>
+```
+
+`prime` and `list --parked` show the reconciled wait status (`wait` in JSON; e.g.
+`recorded dependencies met`, open prerequisite ids, watched decision state, or a cycle
+path in `--pretty`) without mutating any record or claim store. While an
+`awaited_decision` is open or unknown, `ready`, `next`, and `lanes` hold the task from
+agent pickup even if its `depends` list is empty or already closed; `user` dependency
+parks stay user-held regardless of wait state. `block` records an explicit obstacle; dependencies alone do not
 change a task's status. `drop` closes abandoned work. Reopen a done or dropped
 nonrecurring task with `edit --status todo` before starting it again; a recurring
 done task can be started directly for its next occurrence. A moved record is a
