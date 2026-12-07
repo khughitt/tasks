@@ -295,6 +295,10 @@ pub struct ParkArgs {
     /// Source citation for a relayed inline-open decision; requires explicit --by.
     #[arg(long, value_name = "SOURCE")]
     pub source: Option<String>,
+    /// With --waiting-on agent --reason dependency: watch one open decision on a foreign task,
+    /// formatted as `<task-id>:<decision-uuid>`.
+    #[arg(long, value_name = "TARGET")]
+    pub on_decision: Option<String>,
 }
 
 /// `blockers`: the scope it counts dependents in, and how many ranked rows to show.

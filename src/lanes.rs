@@ -179,6 +179,8 @@ pub struct Inputs<'a> {
     /// `Some(closed?)` for a reachable dependency, `None` for an unreachable one. Only
     /// the dependencies of `dependency_readers` are ever asked for.
     pub dependency: &'a dyn Fn(&TaskId) -> Option<bool>,
+    /// True when an agent park's watched decision holds this task (`Open` or `Unknown`).
+    pub decision_watch_held: &'a dyn Fn(&TaskId) -> bool,
     /// Per prefix; a prefix without one gates nothing.
     pub halts: &'a HashMap<String, HaltSnapshot>,
     pub cutoff: Option<Complexity>,
@@ -329,10 +331,11 @@ fn classify<'a>(inputs: &Inputs<'a>, task: &Task) -> Class<'a> {
     } else if task.status == Status::Blocked {
         Some(Cause::Blocked)
     } else if gated
-        && !task
+        && (!task
             .depends
             .iter()
             .all(|dependency| (inputs.dependency)(dependency) == Some(true))
+            || (inputs.decision_watch_held)(&task.id))
     {
         // Asked only of `gated` records, all among `dependency_readers`, whose
         // dependencies were resolved; a sub-goal or any other non-step falls through to
@@ -556,6 +559,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         }
     }
@@ -612,6 +616,7 @@ mod tests {
             registry: &world.registry,
             deps: &deps,
             dependency: &dependency,
+            decision_watch_held: &|_| false,
             halts: &halts,
             cutoff,
             without: &world.without,
@@ -742,6 +747,60 @@ mod tests {
             vec![("user", 1), ("invalidated", 1)],
             "a stale agent park counts under invalidated, after user; a user park stays user"
         );
+    }
+
+    #[test]
+    fn decision_watch_holds_step_under_depends_cause() {
+        let all = vec![
+            lane("xx-0000a1", 0),
+            task("xx-000001", Some("xx-0000a1"), Status::Doing, 0),
+            task("xx-000002", Some("xx-0000a1"), Status::Todo, 1),
+        ];
+        let claims = ClaimSnapshot::from_parts(
+            BTreeMap::new(),
+            BTreeMap::from([(
+                "xx-000001".to_string(),
+                Park {
+                    reason: Some(crate::claims::Reason::Dependency),
+                    awaited_decision: Some(crate::claims::AwaitedDecision {
+                        task: "bb-000009".into(),
+                        decision: "11111111-1111-4111-8111-111111111111".into(),
+                    }),
+                    ..agent_park()
+                },
+            )]),
+            BTreeMap::new(),
+        );
+        let world = world(claims);
+        let dependency = |_: &TaskId| Some(true);
+        let held_id = TaskId::parse("xx-000001").unwrap();
+        let deps = crate::review::Deps::of_scan(&all, |id| {
+            Ok(all.iter().find(|task| task.id == *id).cloned())
+        })
+        .unwrap();
+        let halts = HashMap::new();
+        let vocabularies = HashMap::from([("xx", &world.vocabulary)]);
+        let mine = world.holds.mine(|claim| Ok(claim.session == "me")).unwrap();
+        let hierarchy = crate::hierarchy::view_of(&all, &["xx".to_string()], &world.registry);
+        let rows = build(&Inputs {
+            all: &all,
+            hierarchy: &hierarchy,
+            claims: &world.claims,
+            registry: &world.registry,
+            deps: &deps,
+            dependency: &dependency,
+            decision_watch_held: &|id| *id == held_id,
+            halts: &halts,
+            cutoff: None,
+            without: &world.without,
+            holds: &world.holds,
+            vocabularies: &vocabularies,
+            mine: &mine,
+            now: at(NOW),
+        });
+        assert_eq!(pick(&rows[0]), "xx-000002");
+        assert_eq!(rows[0].steps, 0);
+        assert_eq!(rows[0].causes.entries(), vec![("depends", 1)]);
     }
 
     #[test]

@@ -326,8 +326,24 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    `review` (the user must inspect and judge an artifact), `decision` (only the user can
    decide), `approval` (you hold a recommendation and want it confirmed), `environment`
    (the checkout or machine cannot run the work), `dependency` (another task or project
-   must land first), `session` (the session is ending before the work is), `capability`
+   must land first, or an open decision on another task must settle first), `session`
+   (the session is ending before the work is), `capability`
    (the work needs more reasoning than this session can supply), `quiet` (the work is prepared and waits for declared execution-environment conditions: an idle host, a TTY or an active Wayland session, exclusive records access, quiescent or exited agent sessions, stopped background services, or a person present).
+   A `--reason dependency` park must bind to live state before anything is written:
+   the task must have at least one open `depends` edge, or—with `--waiting-on agent`—watch
+   an open named decision on a different open task via `--on-decision <task>:<uuid>`.
+   `park` refuses before mutating the record or claim store when no open dependency or
+   decision watch exists, when any direct `depends` edge is unresolvable, when
+   `--on-decision` targets the same task or a missing/closed/resolved decision, or when
+   open dependency edges form a cycle back to the parked task. The stamped stop note
+   records open direct prerequisites (`; open deps: ...`) and any watched decision
+   (`; on decision <task>:<uuid>`). `prime`, `prime --summary`, and `list --parked`
+   reconcile dependency parks against live edges and watched decisions read-only,
+   exposing `wait` (`cycle`, `unknown`, `open`, `met`, `unbound`) without modifying
+   task records or claim stores; an open or unknown `awaited_decision` holds agent
+   pickers (`ready`, `next`, `lanes`) and appears as `park_wait` in `actions` `reasons`
+   (moving to `signals` once met or unbound). Re-parking without `--on-decision` clears
+   a prior watch. Non-dependency waits belong under `--reason environment` or `edit --defer`.
    Escalate on an observable trigger, not a feeling: the implementation needs a decision
    the spec or plan leaves unresolved; investigation reveals interacting behaviour outside
    the assessed scope; a bounded attempt makes no progress or has no way to establish

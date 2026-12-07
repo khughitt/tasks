@@ -45,6 +45,7 @@ mod native;
 mod needs;
 mod output;
 mod palette;
+mod park_wait;
 mod periodic;
 mod pidview;
 mod pieces;

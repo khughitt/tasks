@@ -643,6 +643,8 @@ fn dependency_and_quiet_parks_never_stall() {
     let aa = env.init("aa");
     let (g, waits) = goal_with_child(&env, &aa, "G");
     let quiet = add(&env, &aa, "quiet", &["--parent", &g]);
+    let blocker = add(&env, &aa, "external blocker", &[]);
+    env.json(&aa, &["dep", &waits, "--on", &blocker]);
     park(&env, &aa, &waits, &["--reason", "dependency"]);
     park(&env, &aa, &quiet, &["--reason", "quiet", "--minutes", "30"]);
     let stamp = ago(5);
@@ -1299,6 +1301,8 @@ fn doing_goal_waiting_on_dependency_park_is_not_stalled() {
     let mut env = TestEnv::new();
     let aa = env.init("aa");
     let (g, leaf) = goal_with_child(&env, &aa, "G");
+    let blocker = add(&env, &aa, "external blocker", &[]);
+    env.json(&aa, &["dep", &leaf, "--on", &blocker]);
     doing(&env, &aa, "aa", &g);
     park(&env, &aa, &leaf, &["--reason", "dependency"]);
     let stamp = ago(4);

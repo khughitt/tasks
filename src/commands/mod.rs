@@ -455,6 +455,7 @@ fn dispatch(
                 artifact_sha256,
                 by,
                 source,
+                on_decision,
             } = *args;
             park::run(
                 open_id_write_ctx(dir, &id, host.clone())?,
@@ -477,6 +478,7 @@ fn dispatch(
                     artifact_sha256,
                     by,
                     source,
+                    on_decision,
                 },
             )
         }

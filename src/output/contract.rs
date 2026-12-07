@@ -1091,6 +1091,8 @@ pub struct ParkInfo {
     pub minutes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaited_decision: Option<crate::claims::AwaitedDecision>,
     pub session: String,
     pub owner: String,
     pub host: String,
@@ -1353,6 +1355,8 @@ pub struct ParkedRow {
     pub claim: Option<ClaimInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub park: Option<ParkInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<crate::park_wait::ParkWait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation: Option<crate::claims::Escalation>,
     #[serde(skip_serializing_if = "Option::is_none")]

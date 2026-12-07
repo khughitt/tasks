@@ -519,6 +519,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         };
         let row = ParkedRow::unresolved("sci-ffffff", &park, None);

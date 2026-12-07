@@ -478,9 +478,12 @@ fn list_parked(
     let (all, claims, now) = scan_for_listing(&mut ctx, actions)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
     let rows = super::parked::rows_with_records(
-        &mut ctx, &all, &hierarchy, &claims, now, waiting_on, actions,
+        &mut ctx, &all, &hierarchy, &claims, now, waiting_on, actions, &mut wait,
     )?;
+    wait.emit_metrics_if_enabled("list --parked");
     let warnings = std::mem::take(&mut ctx.warnings);
     check_parent(&filter, &all, |parent| {
         rows.iter().any(|(row, _)| {
@@ -595,7 +598,9 @@ pub fn ready_tasks(
     snapshots: &HashMap<String, HaltSnapshot>,
     filter: &TaskFilter,
     now: OffsetDateTime,
+    mut wait: Option<&mut crate::park_wait::WaitEvaluator>,
 ) -> Result<Picked> {
+    let mut local_wait: Option<crate::park_wait::WaitEvaluator> = None;
     let mut warnings = Vec::new();
     let mut closed: HashMap<TaskId, Option<bool>> = HashMap::new();
     let selected: Vec<&Task> = all
@@ -635,7 +640,38 @@ pub fn ready_tasks(
         // A lane is a goal even before its first child exists.
         let canonical = ctx.registry.canonical_id(&task.id);
         let goal = crate::hierarchy::is_goal(task, hierarchy.child_count(&canonical) > 0);
-        match readiness(task, goal, &lookup, now) {
+        let readiness_state = readiness(task, goal, &lookup, now);
+        if readiness_state == Readiness::Not {
+            continue;
+        }
+        if let Some(park) = claims.park(&task.id)
+            && park.waiting_on == WaitingOn::Agent
+            && park.awaited_decision.is_some()
+        {
+            let eval: &mut crate::park_wait::WaitEvaluator = match wait.as_deref_mut() {
+                Some(eval) => eval,
+                None => local_wait.get_or_insert_with(|| {
+                    let mut w = crate::park_wait::WaitEvaluator::new();
+                    w.seed_scan(&ctx.registry, ctx.scope.projects(), all);
+                    w
+                }),
+            };
+            let authority = crate::park_wait::WaitEvaluator::authority_for(
+                &ctx.registry,
+                ctx.scope.projects(),
+                &task.id.prefix,
+            );
+            if let Some(wd) = eval.decision_watch_holds(&ctx.registry, &authority, park) {
+                if wd.state == crate::park_wait::ItemWaitState::Unknown {
+                    let warning = crate::park_wait::decision_watch_unknown_warning(&task.id, &wd);
+                    if !ctx.warnings.contains(&warning) && !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                continue;
+            }
+        }
+        match readiness_state {
             Readiness::Ready => ready.push(task.clone()),
             Readiness::Deferred => deferred.push(task.clone()),
             Readiness::Not => {}
@@ -901,7 +937,7 @@ pub fn ready(
     let deps = review_deps(&mut ctx, &all)?;
     let snapshots = halt_snapshots(&mut ctx, &all);
     let mut picked = ready_tasks(
-        &mut ctx, &all, &hierarchy, &deps, &claims, &snapshots, &filter, now,
+        &mut ctx, &all, &hierarchy, &deps, &claims, &snapshots, &filter, now, None,
     )?;
     let halts = halt_rows(&snapshots, &all);
     let hidden = retain_allowed(&mut picked.tasks, &snapshots);
@@ -985,12 +1021,30 @@ pub fn next(
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     filter.resolve_under(&hierarchy, &ctx.registry)?;
     let deps = review_deps(&mut ctx, &all)?;
-    let _ = super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now)?;
-    let candidates =
-        super::parked::candidates(&mut ctx, &all, &hierarchy, &deps, &claims, &filter, now)?;
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
+    let _ = super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now, &mut wait)?;
+    let candidates = super::parked::candidates(
+        &mut ctx,
+        &all,
+        &hierarchy,
+        &deps,
+        &claims,
+        &filter,
+        now,
+        Some(&mut wait),
+    )?;
     let snapshots = halt_snapshots(&mut ctx, &all);
     let ready = ready_tasks(
-        &mut ctx, &all, &hierarchy, &deps, &claims, &snapshots, &filter, now,
+        &mut ctx,
+        &all,
+        &hierarchy,
+        &deps,
+        &claims,
+        &snapshots,
+        &filter,
+        now,
+        Some(&mut wait),
     )?;
     // One pool in pick order — parked candidates first, then the ready list — with each
     // task once, so a parked todo that is also ready is hidden and counted once.
@@ -1241,8 +1295,10 @@ pub fn prime(
             .count(),
     };
     let counts = Counts::of(&all);
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
     let (left, parked): (Vec<ParkedRow>, Vec<ParkedRow>) =
-        super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now)?
+        super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now, &mut wait)?
             .into_iter()
             .partition(closed_after_park);
     for row in &left {
@@ -1266,6 +1322,7 @@ pub fn prime(
         &snapshots,
         &TaskFilter::default(),
         now,
+        Some(&mut wait),
     )?
     .tasks;
     let halts = halt_rows(&snapshots, &all);
@@ -1375,8 +1432,18 @@ pub fn prime(
     ctx.warnings.extend(held);
     // The same builder as `tasks lanes`, under this session's cutoff and `--without`.
     let mut lanes = super::lanes::rows(
-        &mut ctx, &all, &hierarchy, &deps, &claims, &snapshots, cutoff, &without, now,
+        &mut ctx,
+        &all,
+        &hierarchy,
+        &deps,
+        &claims,
+        &snapshots,
+        cutoff,
+        &without,
+        now,
+        Some(&mut wait),
     )?;
+    wait.emit_metrics_if_enabled("prime");
     let wide = matches!(ctx.scope, Scope::All { .. });
     for project in ctx.scope.projects() {
         if let Some(files) = project.uncommitted_task_files()?
