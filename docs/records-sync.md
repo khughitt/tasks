@@ -11,6 +11,13 @@ writer freeze, service operations, retry allowance, and rollback. Keep the
 GitHub publisher and encrypted Drive job independently usable while the
 move is pending.
 
+Before asking for the live grant, record the combined peak session count,
+then check host headroom and the available build and test budget with
+`host-load` and `host-budget`. If the real peak exceeds the rehearsal, repeat
+the relevant load trial at that count. Resolve the effective installed
+executables, the existing authenticated session route, and each rollback
+preimage before the freeze. Bind the same paths to the authorization request.
+
 ### Freeze and bind the inventory
 
 1. Record the resolved checkout and installed binary for each host and profile.
