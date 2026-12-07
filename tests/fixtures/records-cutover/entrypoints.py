@@ -12,7 +12,6 @@ def install_candidates(world, ops, dots, lore, wrapper):
         bindir = home / "bin"
         for target, source in {
             "ops-policy": ops / "bin/ops-policy",
-            "git": dots / "bin/git",
             "git-identity-check": lore / "bin/git-identity-check",
             "lore": lore / "bin/lore",
         }.items():
@@ -31,6 +30,7 @@ gh_account = "fixture-work"
 """)
         if role == "client":
             # The installed Ops and identity hook commands are the candidate files.
+            (bindir / "git").symlink_to((dots / "bin/git").resolve())
             git_config = home / "gitconfig"
             git_config.write_text((dots / "git/config").read_text())
             env["GIT_CONFIG_GLOBAL"] = str(git_config)
@@ -53,6 +53,8 @@ def verify_entrypoints(world, frozen, ops, dots, lore):
     linked = world.code / "linked"
     local = world.code / "local"
     client = world.roles["client"]
+    require(not (Path(world.roles["authority"]["HOME"]) / "bin/git").exists(),
+            "the authority must use its native Git executable")
     hook = lore / "hooks/claude-profile"
     payload = json.dumps({
         "cwd": str(linked),
