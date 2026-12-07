@@ -4,11 +4,13 @@
 use crate::claims::{AwaitedDecision, Park, Reason, WaitingOn};
 use crate::decisions::find_resolution;
 use crate::dependency::{self, Verdict};
-use crate::entries::ResolutionOutcome;
+use crate::entries::{ResolutionOutcome, parse_uuidv4};
+use crate::error::{Error, Result};
 use crate::model::{Status, Task, TaskId};
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::scope::{Origin, config_dir, open_registered};
+use crate::shorthand::Shorthand;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -133,7 +135,7 @@ fn edge_authority(current: &RecordAuthority, canonical_prefix: &str) -> RecordAu
 
 #[derive(Debug, Default)]
 pub struct WaitEvaluator {
-    projects: HashMap<(RecordAuthority, String), Result<Project, String>>,
+    projects: HashMap<(RecordAuthority, String), std::result::Result<Project, String>>,
     tasks: HashMap<(RecordAuthority, TaskId), CachedTask>,
     decisions: HashMap<(RecordAuthority, TaskId, String), WaitDecision>,
     stats: LookupStats,
@@ -786,6 +788,165 @@ pub fn decision_watch_unknown_warning(id: &TaskId, wd: &WaitDecision) -> String 
         "{id}: watched decision {}:{} is unavailable ({detail})",
         wd.task, wd.decision
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyParkValidation {
+    pub open_direct: Vec<TaskId>,
+    pub awaited_decision: Option<AwaitedDecision>,
+}
+
+/// Parse `<task-id>:<decision-uuid>` for `park --on-decision`.
+pub fn parse_on_decision(
+    raw: &str,
+    registry: &Registry,
+    shorthand: &Shorthand,
+) -> Result<(TaskId, String)> {
+    let Some((task_part, uuid_part)) = raw.split_once(':') else {
+        return Err(Error::Validation(format!(
+            "--on-decision must be formatted as `<task-id>:<decision-uuid>`, got {raw:?}"
+        )));
+    };
+    if task_part.is_empty() || uuid_part.is_empty() || uuid_part.contains(':') {
+        return Err(Error::Validation(format!(
+            "--on-decision must be formatted as `<task-id>:<decision-uuid>`, got {raw:?}"
+        )));
+    }
+    let owner = shorthand
+        .parse(registry, task_part)
+        .map(|id| registry.canonical_id(&id))
+        .map_err(|error| {
+            Error::Validation(format!(
+                "--on-decision has invalid task id {task_part:?}: {error}"
+            ))
+        })?;
+    let uuid = parse_uuidv4(uuid_part).map_err(|error| {
+        Error::Validation(format!(
+            "--on-decision has invalid decision UUID {uuid_part:?}: {error}"
+        ))
+    })?;
+    Ok((owner, uuid))
+}
+
+/// Validate `park --reason dependency` and optional `--on-decision <task>:<uuid>` before any
+/// record, related-link, or claim-store mutation occurs.
+pub fn validate_dependency_park(
+    project: &Project,
+    registry: &Registry,
+    shorthand: &Shorthand,
+    task: &Task,
+    waiting_on: WaitingOn,
+    reason: Option<Reason>,
+    on_decision: Option<&str>,
+) -> Result<Option<DependencyParkValidation>> {
+    if on_decision.is_some()
+        && (waiting_on != WaitingOn::Agent || reason != Some(Reason::Dependency))
+    {
+        return Err(Error::Validation(
+            "--on-decision on park is only valid with --waiting-on agent --reason dependency"
+                .into(),
+        ));
+    }
+    if reason != Some(Reason::Dependency) {
+        return Ok(None);
+    }
+
+    let canonical_self = registry.canonical_id(&task.id);
+    let authority =
+        WaitEvaluator::authority_for(registry, std::slice::from_ref(project), &task.id.prefix);
+
+    let awaited_decision = match on_decision {
+        Some(raw) => {
+            let (owner_id, uuid) = parse_on_decision(raw, registry, shorthand)?;
+            if owner_id == canonical_self {
+                return Err(Error::Validation(
+                    "--on-decision must target a foreign task; use --decision to link this task's own decision".into(),
+                ));
+            }
+            let owner_task = if owner_id.prefix == registry.canonical_prefix(&project.prefix) {
+                project.read_task(&owner_id)?
+            } else {
+                open_registered(registry, &owner_id.prefix, Origin::Prefix)?.read_task(&owner_id)?
+            };
+            crate::tombstone::refuse_reference(&owner_task, "--on-decision target")?;
+            if !owner_task.status.is_open() {
+                return Err(Error::Validation(format!(
+                    "--on-decision target {} is closed ({})",
+                    owner_task.id,
+                    owner_task.status.as_str()
+                )));
+            }
+            let Some(entry) = owner_task.entries.iter().find(|entry| entry.id == uuid) else {
+                return Err(Error::DecisionNotFound(format!(
+                    "decision {uuid} not found on {}",
+                    owner_task.id
+                )));
+            };
+            if entry.as_decision().is_none() {
+                return Err(Error::DecisionConflict(format!(
+                    "entry {uuid} on {} is not a decision",
+                    owner_task.id
+                )));
+            }
+            if !owner_task.open_decisions.iter().any(|id| id == &uuid)
+                || find_resolution(&owner_task, &uuid).is_some()
+            {
+                return Err(Error::DecisionConflict(format!(
+                    "decision {uuid} on {} is already resolved and cannot be watched",
+                    owner_task.id
+                )));
+            }
+            Some(AwaitedDecision {
+                task: registry.canonical_id(&owner_task.id).to_string(),
+                decision: uuid,
+            })
+        }
+        None => None,
+    };
+
+    let mut eval = WaitEvaluator::new();
+    eval.seed_scan(
+        registry,
+        std::slice::from_ref(project),
+        std::slice::from_ref(task),
+    );
+
+    let mut open_direct = Vec::new();
+    let mut seen_open = HashSet::new();
+    for raw_dep in &task.depends {
+        match eval.resolve_target(registry, &authority, raw_dep) {
+            ResolvedTarget::Unknown { id, detail } => {
+                return Err(Error::UnresolvableId(format!(
+                    "direct dependency {id} could not be resolved ({detail})"
+                )));
+            }
+            ResolvedTarget::Found {
+                id, task: dep_task, ..
+            } => {
+                if dependency::verdict(Some(&dep_task)) == Verdict::Open
+                    && seen_open.insert(id.clone())
+                {
+                    open_direct.push(id);
+                }
+            }
+        }
+    }
+
+    if open_direct.is_empty() && awaited_decision.is_none() {
+        return Err(Error::Validation(
+            "parking with --reason dependency requires at least one open direct dependency or a valid --on-decision watch; record a prerequisite with `tasks dep <id> --on <prereq>`, watch a foreign decision with `--on-decision <task>:<uuid>`, or use a non-dependency reason such as `--reason environment` or `--reason session`".into(),
+        ));
+    }
+
+    if let Some(cycle) = eval.cycle_through(registry, &authority, &canonical_self, task) {
+        let joined: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+        return Err(Error::Cycle(joined.join(" -> ")));
+    }
+
+    Ok(Some(DependencyParkValidation {
+        open_direct,
+        awaited_decision,
+    }))
 }
 
 fn reconstruct_cycle(

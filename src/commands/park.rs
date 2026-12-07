@@ -25,6 +25,7 @@ pub struct ParkRequest {
     pub artifact_sha256: Option<String>,
     pub by: Option<String>,
     pub source: Option<String>,
+    pub on_decision: Option<String>,
 }
 
 /// Set a task down (docs/ownership.md). Validate everything, refuse a foreign live claim, then let
@@ -49,6 +50,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         artifact_sha256,
         by,
         source,
+        on_decision,
     } = req;
     let mut task = load(&mut ctx, &id)?;
     if !task.status.is_open() {
@@ -210,6 +212,15 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
             .unwrap_or(&ctx.project.checkout),
         &crate::claims::hostname(),
     )?;
+    let dep_validation = crate::park_wait::validate_dependency_park(
+        &ctx.project,
+        &ctx.registry,
+        &ctx.shorthand,
+        &task,
+        waiting_on,
+        reason,
+        on_decision.as_deref(),
+    )?;
 
     // Stage B human-request park linkage:
     // `--waiting-on user --reason review|decision|approval` must link an open decision on this task
@@ -330,15 +341,23 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         task.complexity = Some(level);
     }
 
+    let mut stop_desc = describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &pins);
+    if let Some(val) = &dep_validation {
+        if !val.open_direct.is_empty() {
+            let ids: Vec<String> = val.open_direct.iter().map(ToString::to_string).collect();
+            stop_desc.push_str("; open deps: ");
+            stop_desc.push_str(&ids.join(", "));
+        }
+        if let Some(watched) = &val.awaited_decision {
+            stop_desc.push_str(&format!(
+                "; on decision {}:{}",
+                watched.task, watched.decision
+            ));
+        }
+    }
     let stop_summary = match &decision_id {
-        Some(did) => format!(
-            "parked (waiting on {}, decision {did}): {next_step}",
-            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &pins)
-        ),
-        None => format!(
-            "parked (waiting on {}): {next_step}",
-            describe_stop(waiting_on, reason, conditions.as_ref(), minutes, &pins)
-        ),
+        Some(did) => format!("parked (waiting on {stop_desc}, decision {did}): {next_step}"),
+        None => format!("parked (waiting on {stop_desc}): {next_step}"),
     };
     append_stamped_note(&mut ctx, &mut task, &owner, &stop_summary)?;
     let resolver = crate::resolve::Resolver::new(&ctx.project, &ctx.registry, &ctx.host);
@@ -368,7 +387,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         pins,
         minutes,
         decision_id,
-        awaited_decision: None,
+        awaited_decision: dep_validation.and_then(|val| val.awaited_decision),
         title: task.title.clone(),
     };
     ctx.pending_claim = Some((task.id.clone(), ClaimIntent::Park { park, escalation }));
