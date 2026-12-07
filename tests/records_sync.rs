@@ -478,14 +478,17 @@ impl BackupFixture {
         let directory = repo.env.home.path().join("backup-remote");
         fs::create_dir(&directory).unwrap();
         let config = repo.env.home.path().join("backup.toml");
+        let rclone_config = directory.join("live-route");
+        fs::write(&rclone_config, "drive").unwrap();
         let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         fs::write(
             &config,
             format!(
-                "host = {:?}\nsource = {:?}\nstate_dir = {:?}\nremote = 'crypt:records-backup'\nquota_remote = 'drive'\nreserve_bytes = 1000000\ncapacity_bytes = 2000000\n",
+                "host = {:?}\nsource = {:?}\nstate_dir = {:?}\nremote = 'crypt:records-backup'\nquota_remote = 'drive'\nrclone_config = {:?}\nreserve_bytes = 1000000\ncapacity_bytes = 2000000\n",
                 host.trim(),
                 repo.source.to_str().unwrap(),
                 repo.state.to_str().unwrap(),
+                rclone_config.to_str().unwrap(),
             ),
         ).unwrap();
         fs::write(directory.join("quota"), "2000000\n").unwrap();
@@ -504,9 +507,14 @@ root = Path(os.environ["FIXTURE_BACKUP_REMOTE"])
 objects = root / "objects"
 objects.mkdir(exist_ok=True)
 op, *args = sys.argv[1:]
-if op not in ("config", "about") and "FIXTURE_BACKUP_CRYPT_CONFIG" in os.environ:
-    os.execvp("env", ["env", "PATH=/usr/bin:/bin", "rclone",
-                      "--config", os.environ["FIXTURE_BACKUP_CRYPT_CONFIG"], *sys.argv[1:]])
+route = root / "live-route"
+if route.exists():
+    effective_route = Path(os.environ["RCLONE_CONFIG"]).read_text().strip()
+    if effective_route == "other":
+        objects = root / "other-objects"
+        objects.mkdir(exist_ok=True)
+if op not in ("config", "about") and "FIXTURE_BACKUP_ACTUAL_CRYPT" in os.environ:
+    os.execvp("env", ["env", "PATH=/usr/bin:/bin", "rclone", *sys.argv[1:]])
 def object_path(argument):
     prefix = "crypt:records-backup/"
     assert argument.startswith(prefix), argument
@@ -515,7 +523,8 @@ def object_path(argument):
     return objects / value
 
 if op == "config" and args == ["dump"]:
-    print(json.dumps({"crypt": {"type":"crypt", "remote":"drive:vault"}, "drive":{"type":"drive"}}))
+    backing = "drive" if "FIXTURE_BACKUP_ACTUAL_CRYPT" in os.environ else effective_route
+    print(json.dumps({"crypt": {"type":"crypt", "remote": backing + ":vault"}, "drive":{"type":"drive"}, "other":{"type":"drive"}}))
 elif op == "about":
     assert args == ["drive:", "--json"], args
     answers = (root / "quota").read_text().splitlines()
@@ -532,6 +541,9 @@ elif op == "about":
     with (root / "quota-reads").open("a") as log:
         log.write(str(free) + "\n")
     print(json.dumps({"free": free}))
+    if (root / "route-switch").exists():
+        (root / "route-switch").unlink()
+        route.write_text("other")
     if len(answers) > 1:
         (root / "quota").write_text("\n".join(answers[1:]))
 elif op == "lsjson":
@@ -539,6 +551,9 @@ elif op == "lsjson":
     entries = [{"Name": p.name, "Size": p.stat().st_size} for p in objects.iterdir()]
     if (root / "duplicate").exists():
         entries.append(entries[0])
+    if (root / "duplicate-name").exists():
+        name = (root / "duplicate-name").read_text()
+        entries.append(next(entry for entry in entries if entry["Name"] == name))
     print(json.dumps(entries))
 elif op == "copyto":
     source, dest = args[:2]
@@ -617,6 +632,14 @@ fn encrypted_backup_restores_main_and_a_private_pin_without_origin() {
     let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
     writeln!(config, "[refs]\n\"refs/tags/private\" = {revision:?}").unwrap();
 
+    for name in [
+        "records-restore-in-progress",
+        "records-restore-in-progress-0",
+    ] {
+        b.repo.git(&b.repo.source, &["branch", name]);
+        writeln!(config, "\"refs/heads/{name}\" = {revision:?}").unwrap();
+    }
+
     let snapshot = b.capture();
     assert_eq!(snapshot["status"], "captured");
     assert_eq!(b.uploads(), 2);
@@ -651,6 +674,16 @@ fn encrypted_backup_restores_main_and_a_private_pin_without_origin() {
         ""
     );
     assert_eq!(b.repo.git(&target, &["remote"]), "");
+    for name in [
+        "records-restore-in-progress",
+        "records-restore-in-progress-0",
+    ] {
+        assert_eq!(
+            b.repo
+                .git(&target, &["rev-parse", &format!("refs/heads/{name}")]),
+            revision
+        );
+    }
 }
 
 #[test]
@@ -666,7 +699,10 @@ fn the_manifest_rechecks_quota_and_reuses_verified_payload_on_retry() {
     assert_eq!(b.uploads(), 1);
 
     fs::write(b.directory.join("quota"), "2000000\n").unwrap();
-    assert_eq!(b.capture()["status"], "captured");
+    let resumed = b.capture();
+    assert_eq!(resumed["status"], "captured");
+    assert_eq!(resumed["uploaded_objects"], 1);
+    assert_eq!(resumed["verified_objects"], 2);
     assert_eq!(b.uploads(), 2);
 }
 
@@ -949,9 +985,14 @@ fn actual_local_crypt_round_trip_with_cold_config() {
     ])
     .unwrap();
     assert!(setup.status.success(), "{setup:?}");
+    let config_text = fs::read_to_string(&b.config).unwrap().replace(
+        b.directory.join("live-route").to_str().unwrap(),
+        crypt.to_str().unwrap(),
+    );
+    fs::write(&b.config, config_text).unwrap();
     let backup = b
         .cmd("backup")
-        .env("FIXTURE_BACKUP_CRYPT_CONFIG", &crypt)
+        .env("FIXTURE_BACKUP_ACTUAL_CRYPT", "1")
         .output()
         .unwrap();
     assert!(backup.status.success(), "{backup:?}");
@@ -975,7 +1016,7 @@ fn actual_local_crypt_round_trip_with_cold_config() {
     let config = home.join("restore-only.toml");
     fs::write(
         &config,
-        "remote = 'crypt:records-backup'\nquota_remote = 'drive'\ncapacity_bytes = 2000000\n",
+        format!("remote = 'crypt:records-backup'\nquota_remote = 'drive'\nrclone_config = {:?}\ncapacity_bytes = 2000000\n", crypt.to_str().unwrap()),
     )
     .unwrap();
     let target = home.join("cold-crypt");
@@ -988,7 +1029,7 @@ fn actual_local_crypt_round_trip_with_cold_config() {
         .env
         .raw(home)
         .env("FIXTURE_BACKUP_REMOTE", &b.directory)
-        .env("FIXTURE_BACKUP_CRYPT_CONFIG", &crypt)
+        .env("FIXTURE_BACKUP_ACTUAL_CRYPT", "1")
         .args(["records", "restore", "--config"])
         .arg(config)
         .args([
@@ -1003,4 +1044,110 @@ fn actual_local_crypt_round_trip_with_cold_config() {
     git_fixture::assert_repo(home, &target);
     assert_eq!(b.repo.tip(&target), revision);
     eprintln!("local crypt fixture verified both ciphertext objects and a cold restore");
+}
+
+#[test]
+fn a_pending_capture_refuses_a_revoked_private_pin() {
+    use std::io::Write;
+
+    let b = BackupFixture::new();
+    let pin = b.repo.tip(&b.repo.source);
+    b.repo.git(&b.repo.source, &["tag", "revoked"]);
+    let original = fs::read(&b.config).unwrap();
+    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
+    writeln!(config, "[refs]\n\"refs/tags/revoked\" = {pin:?}").unwrap();
+    fs::write(b.directory.join("quota"), "1\n").unwrap();
+    assert_eq!(b.cmd("backup").output().unwrap().status.code(), Some(1));
+    assert_eq!(b.uploads(), 0);
+    fs::write(&b.config, original).unwrap();
+    fs::write(b.directory.join("quota"), "2000000\n").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(common::err_detail(&refused).contains("approved durable refs changed"));
+    assert_eq!(b.uploads(), 0);
+    assert!(b.repo.state.join("pending/bundle").is_file());
+}
+
+#[test]
+fn binding_quota_upload_and_readback_keep_one_rclone_config() {
+    let b = BackupFixture::new();
+    let config = b.directory.join("live-route");
+    fs::write(&config, "drive").unwrap();
+    fs::write(b.directory.join("route-switch"), "").unwrap();
+    let output = b
+        .cmd("backup")
+        .env("RCLONE_CONFIG", &config)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(config).unwrap(), "other");
+    assert_eq!(
+        fs::read_dir(b.directory.join("objects")).unwrap().count(),
+        2
+    );
+    assert!(!b.directory.join("other-objects").exists());
+}
+
+#[test]
+fn a_prior_restore_ignores_unrelated_partial_and_duplicate_objects() {
+    let b = BackupFixture::new();
+    let snapshot = b.capture();
+    let stray = format!("{}.bundle", "0".repeat(32));
+    fs::write(b.directory.join("objects").join(&stray), "").unwrap();
+    fs::write(b.directory.join("duplicate-name"), stray).unwrap();
+    let restore = b.repo.env.home.path().join("unrelated-strays");
+    let output = b
+        .cmd("restore")
+        .args([
+            "--capture",
+            snapshot["capture"].as_str().unwrap(),
+            "--destination",
+        ])
+        .arg(&restore)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let backup = b.cmd("backup").output().unwrap();
+    assert_eq!(backup.status.code(), Some(1), "{backup:?}");
+
+    let capture = snapshot["capture"].as_str().unwrap();
+    fs::write(
+        b.directory.join("duplicate-name"),
+        format!("{capture}.json"),
+    )
+    .unwrap();
+    let rejected = b.repo.env.home.path().join("ambiguous-restore");
+    let output = b
+        .cmd("restore")
+        .args(["--capture", capture, "--destination"])
+        .arg(&rejected)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(common::err_detail(&output).contains("duplicate backup object"));
+    assert!(!rejected.exists());
+}
+
+#[test]
+fn eligible_catchup_prune_proceeds_to_capture_the_new_tip() {
+    use std::io::Write;
+
+    let b = BackupFixture::new();
+    let first = b.capture();
+    for _ in 1..8 {
+        b.repo
+            .commit(&b.repo.source, "chore: recent recovery point");
+        b.capture();
+    }
+    let head = b
+        .repo
+        .commit(&b.repo.source, "chore: records after the old backup");
+    let id = first["capture"].as_str().unwrap();
+    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
+    writeln!(config, "prune_capture = {id:?}").unwrap();
+    let fresh = b.capture();
+    assert_eq!(fresh["status"], "captured");
+    assert_eq!(fresh["refs"]["refs/heads/main"], head);
+    assert_eq!(fresh["pruned"], id);
+    assert_eq!(b.uploads(), 18);
 }

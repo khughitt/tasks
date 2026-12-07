@@ -62,6 +62,7 @@ source = "/path/to/records"
 state_dir = "/path/to/private/local/backup-state"
 remote = "records-crypt:records-backup"
 quota_remote = "drive"
+rclone_config = "/path/to/host-local/rclone.conf"
 reserve_bytes = 107374182400
 capacity_bytes = 4294967296
 
@@ -73,6 +74,11 @@ Qualify the dedicated crypt binding, Drive account quota, fixed-cost overflow
 behavior, configured reserve for concurrent account use, and byte ceiling
 using the measured encrypted size. Each object upload checks the current
 account free bytes against the reserve and encrypted bytes still to send.
+The runner pins the named rclone configuration in a private temporary directory
+in memory for the duration of the run. Quota, transfers, verification and retention all use that
+copy. Keep the original credentials current and confirm that an expired access token can
+refresh in the pinned copy during live qualification. An encrypted rclone configuration
+can use the service's non-interactive `RCLONE_CONFIG_PASS` environment.
 The read-back of each object verifies decrypted bytes. Keep the secrets,
 salt, remote names, and recovery configuration accessible from a separate
 host before enabling the timer.
@@ -94,7 +100,8 @@ An unchanged inventory reads back the last capture and reports
 `already-verified`. If an upload result is uncertain, retry with the same
 configuration and state directory. The runner reconciles the pending names
 and hashes before sending a missing object. Keep the pending directory and
-`custody.json` intact. If there is an unresolved orphan, duplicate, or changed
+`custody.json` intact. A changed non-main ref inventory blocks pending uploads
+until the named candidate is reconciled. If there is an unresolved orphan, duplicate, or changed
 object, stop the timer and reconcile the named objects and custody record
 before resuming uploads.
 
@@ -115,8 +122,8 @@ disable and stop the timer and stop any running backup unit.
 ## Cold restore
 
 On the recovery host, configure rclone with the separately held credentials
-and crypt settings. The restore TOML requires `remote`, `quota_remote`, and
-`capacity_bytes`. Run the following with the identifier from the successful
+and crypt settings. The restore TOML requires `remote`, `quota_remote`, the absolute `rclone_config` path,
+and `capacity_bytes`. Run the following with the identifier from the successful
 backup receipt and a new destination under an existing directory.
 
 ```sh
@@ -128,3 +135,18 @@ and exact imported refs in an empty checkout. It creates the destination with
 `main` checked out after validation. Use isolated tasks registration to inspect
 a current record and a pinned historical document. Restore attachment blobs
 through their separate export route.
+
+
+## Backup and restore receipts
+
+Version 1 JSON receipts contain `version`, `status`, `capture`, the UTC
+`captured_at` and `verified_at` timestamps, the bundle's plaintext `bytes` and
+`sha256`, and the `refs` map of full Git ref names to object IDs. A new or
+resumed backup returns `captured`. A successful recheck of an unchanged
+snapshot returns `already-verified`. A cold restore returns `restored` with
+the new checkout's absolute `destination`.
+
+`uploaded_objects` counts successful uploads in the current invocation,
+from zero to two. `verified_objects` counts the verified manifest and bundle
+for the returned capture. If this invocation trashed an older named pair,
+the backup receipt includes its capture identifier in `pruned`.

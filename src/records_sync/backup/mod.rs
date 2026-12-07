@@ -24,6 +24,7 @@ type Refs = BTreeMap<String, String>;
 struct Config {
     remote: String,
     quota_remote: String,
+    rclone_config: PathBuf,
     capacity_bytes: u64,
     host: Option<String>,
     reserve_bytes: Option<u64>,
@@ -57,6 +58,8 @@ pub(crate) struct BackupReceipt {
     bytes: u64,
     sha256: String,
     refs: Refs,
+    uploaded_objects: u8,
+    verified_objects: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pruned: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +201,7 @@ impl Config {
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         };
         if config.capacity_bytes == 0
+            || !config.rclone_config.is_absolute()
             || !name(&config.quota_remote)
             || !config.remote.split_once(':').is_some_and(|(remote, path)| {
                 name(remote)
@@ -205,13 +209,18 @@ impl Config {
                     && path.rsplit('/').next() == Some("records-backup")
             })
         {
-            return Err(Error::Config("records backup: configure a dedicated crypt records-backup directory, matching quota remote, and positive capacity_bytes".into()));
+            return Err(Error::Config("records backup: configure a dedicated crypt records-backup directory, matching quota remote, absolute rclone_config path and positive capacity_bytes".into()));
         }
         Ok(config)
     }
 
     fn remote(&self, reserve: u64) -> Result<Remote<'_>> {
-        Remote::open(&self.remote, &self.quota_remote, reserve)
+        Remote::open(
+            &self.remote,
+            &self.quota_remote,
+            reserve,
+            &self.rclone_config,
+        )
     }
 }
 
@@ -288,6 +297,7 @@ impl Manifest {
     fn receipt(
         self,
         status: &'static str,
+        uploaded_objects: u8,
         pruned: Option<String>,
         destination: Option<PathBuf>,
     ) -> BackupReceipt {
@@ -300,6 +310,8 @@ impl Manifest {
             bytes: self.bytes,
             sha256: self.sha256,
             refs: self.refs,
+            uploaded_objects,
+            verified_objects: 2,
             pruned,
             destination,
         }
@@ -489,11 +501,12 @@ fn transfer(
     pending: &Path,
     file: &Path,
     limit: u64,
-) -> Result<Inventory> {
+) -> Result<(Inventory, u8)> {
     let name = manifest_name(&manifest.capture);
     let local_manifest = pending.join("manifest.json");
     let local_bundle = pending.join("bundle");
     let (manifest_bytes, manifest_digest) = digest(&local_manifest)?;
+    let mut uploaded = 0;
 
     let expected = [(&manifest.object, manifest.bytes), (&name, manifest_bytes)];
     let mut remaining = 0;
@@ -523,6 +536,7 @@ fn transfer(
     }
     if !entries.contains_key(&manifest.object) {
         remote.upload(&local_bundle, &manifest.object, encrypted(manifest_bytes)?)?;
+        uploaded += 1;
         entries = remote.list()?;
         custody.audit(&entries, Some(manifest))?;
         if entries.get(&manifest.object) != Some(&manifest.bytes) || entries.contains_key(&name) {
@@ -535,6 +549,7 @@ fn transfer(
     manifest.verify_payload(remote, file)?;
     if !entries.contains_key(&name) {
         remote.upload(&local_manifest, &name, 0)?;
+        uploaded += 1;
         entries = remote.list()?;
         custody.audit(&entries, Some(manifest))?;
     }
@@ -547,7 +562,7 @@ fn transfer(
             manifest.capture
         )));
     }
-    Ok(entries)
+    Ok((entries, uploaded))
 }
 
 pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
@@ -619,10 +634,22 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
         config.capacity_bytes,
     )?;
 
+    let refs = bundle::pin(&source, &seed, &config.refs)?;
+    let mut pruned = None;
     let manifest = if let Some(pending) = pending_capture {
+        if pending
+            .refs
+            .iter()
+            .filter(|(name, _)| name.as_str() != MAIN)
+            .ne(refs.iter().filter(|(name, _)| name.as_str() != MAIN))
+        {
+            return Err(invalid(format!(
+                "approved durable refs changed while candidate {} was pending; reconcile it before uploading",
+                pending.capture
+            )));
+        }
         pending
     } else {
-        let refs = bundle::pin(&source, &seed, &config.refs)?;
         if let Some((_, latest)) = captures.last() {
             let current = Manifest::from_remote(
                 &remote,
@@ -638,19 +665,22 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
                         "eight verified captures remain; a named retention grant is required before another upload",
                     ));
                 }
-                let pruned = custody.prune(
+                pruned = custody.prune(
                     &ledger,
                     config.prune_capture.as_deref(),
                     &captures,
                     &entries,
                     &remote,
                 )?;
-                if current.refs != refs && pruned.is_none() {
-                    return Err(invalid(
-                        "verified capture limit reached; the current retention grant removed no capture",
-                    ));
+                if current.refs == refs {
+                    return Ok(current.receipt("already-verified", 0, pruned, None));
                 }
-                return Ok(current.receipt("already-verified", pruned, None));
+                let removed = pruned.as_ref().ok_or_else(|| invalid(
+                    "verified capture limit reached; the current retention grant removed no capture",
+                ))?;
+                entries = remote.list()?;
+                custody.audit(&entries, None)?;
+                captures.retain(|(_, id)| id != removed);
             }
         }
         let used = sum(entries
@@ -670,7 +700,7 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
         build_pending(&work.0, &pending, &source, &seed, refs, limit)?
     };
 
-    entries = transfer(
+    let (entries, uploaded) = transfer(
         &remote,
         &custody,
         entries,
@@ -699,14 +729,16 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
     durable_json(&ledger, &custody)?;
     bundle::install(&pending, &work.0.join("complete"))?;
     File::open(&state)?.sync_all()?;
-    let pruned = custody.prune(
-        &ledger,
-        config.prune_capture.as_deref(),
-        &captures,
-        &entries,
-        &remote,
-    )?;
-    Ok(manifest.receipt("captured", pruned, None))
+    if pruned.is_none() {
+        pruned = custody.prune(
+            &ledger,
+            config.prune_capture.as_deref(),
+            &captures,
+            &entries,
+            &remote,
+        )?;
+    }
+    Ok(manifest.receipt("captured", uploaded, pruned, None))
 }
 
 pub(crate) fn restore(path: &Path, capture: &str, destination: &Path) -> Result<BackupReceipt> {
@@ -728,7 +760,7 @@ pub(crate) fn restore(path: &Path, capture: &str, destination: &Path) -> Result<
     }
     let work = Workspace::new(&parent)?;
     let remote = config.remote(0)?;
-    let entries = remote.list()?;
+    let entries = remote.list_capture(capture)?;
     let local_bundle = work.0.join("bundle");
     let manifest = Manifest::from_remote(
         &remote,
@@ -746,5 +778,5 @@ pub(crate) fn restore(path: &Path, capture: &str, destination: &Path) -> Result<
         config.capacity_bytes,
     )?;
     bundle::install(&checkout, &destination)?;
-    Ok(manifest.receipt("restored", None, Some(destination)))
+    Ok(manifest.receipt("restored", 0, None, Some(destination)))
 }

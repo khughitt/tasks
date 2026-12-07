@@ -256,12 +256,12 @@ pub(super) fn restore(path: &Path, bundle: &Path, refs: &Refs, bytes_limit: u64)
     init(path, refs, false)?;
     verify_bundle(path, bundle, refs)?;
     // Fetch can't update checked-out main. Point the unborn HEAD away until all refs are verified.
+    let unborn = (0..=refs.len())
+        .map(|index| format!("refs/heads/records-restore-in-progress-{index}"))
+        .find(|name| !refs.contains_key(name))
+        .ok_or_else(|| invalid("cannot select an unused restore branch"))?;
     run(
-        git(path).args([
-            "symbolic-ref",
-            "HEAD",
-            "refs/heads/records-restore-in-progress",
-        ]),
+        git(path).args(["symbolic-ref", "HEAD", &unborn]),
         "prepare blank checkout",
     )?;
     import(

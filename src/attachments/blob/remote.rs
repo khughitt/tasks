@@ -355,10 +355,13 @@ fn matches_digest_candidate(name: &str, sha256: &str) -> bool {
 }
 
 impl RcloneClient {
-    pub(crate) fn bounded() -> Self {
+    pub(crate) fn bounded_with_config(config: &Path) -> Self {
         Self {
             bin: PathBuf::from("rclone"),
-            extra_env: Vec::new(),
+            extra_env: vec![
+                ("RCLONE_CONFIG".into(), config.as_os_str().to_owned()),
+                ("RCLONE_ASK_PASSWORD".into(), "false".into()),
+            ],
             timeout: Some("300s"),
         }
     }
@@ -483,19 +486,22 @@ impl RcloneClient {
                 "crypt remote {crypt_name:?} targets underlying remote {underlying_name:?}, which does not match configured quota_remote {quota_name:?}"
             )));
         }
-        if require_drive
-            && (parsed
-                .get(quota_name)
-                .and_then(|section| section.get("type"))
-                .and_then(Value::as_str)
-                != Some("drive")
-                || section.get("no_data_encryption").is_some_and(|value| {
-                    value.as_str() != Some("false") && value.as_bool() != Some(false)
-                }))
-        {
-            return Err(RemoteError::BindingMismatch(
-                "records backups require data encryption over the configured Drive account".into(),
-            ));
+        if require_drive {
+            let drive = &parsed[quota_name];
+            let enabled = |value: &Value| {
+                !matches!(value.as_str(), Some("false" | "")) && value.as_bool() != Some(false)
+            };
+            if drive["type"].as_str() != Some("drive")
+                || section.get("no_data_encryption").is_some_and(enabled)
+                || drive.get("env_auth").is_some_and(enabled)
+                || drive
+                    .get("service_account_file")
+                    .is_some_and(|value| value.as_str() != Some(""))
+            {
+                return Err(RemoteError::BindingMismatch(
+                    "records backups require data encryption and a Drive credential bound by the pinned configuration".into(),
+                ));
+            }
         }
         Ok(())
     }

@@ -1,12 +1,13 @@
 //! Narrow rclone operations for the dedicated encrypted records namespace.
 
-use super::{MAX_MANIFEST, encrypted, invalid, require_id};
+use super::{MAX_MANIFEST, Workspace, bundle_name, encrypted, invalid, manifest_name, require_id};
 use crate::attachments::blob::remote::{RcloneClient, check_encrypted_quota_admission};
 use crate::error::{Error, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -15,6 +16,7 @@ pub(super) struct Remote<'a> {
     namespace: &'a str,
     quota_remote: &'a str,
     reserve: u64,
+    _config: Workspace,
 }
 
 pub(super) type Inventory = BTreeMap<String, u64>;
@@ -27,7 +29,12 @@ pub(super) fn digest(path: &Path) -> Result<(u64, String)> {
 }
 
 impl<'a> Remote<'a> {
-    pub(super) fn open(namespace: &'a str, quota_remote: &'a str, reserve: u64) -> Result<Self> {
+    pub(super) fn open(
+        namespace: &'a str,
+        quota_remote: &'a str,
+        reserve: u64,
+        rclone_config: &Path,
+    ) -> Result<Self> {
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
             if name.to_ascii_uppercase().starts_with("RCLONE_")
@@ -38,7 +45,23 @@ impl<'a> Remote<'a> {
                 )));
             }
         }
-        let client = RcloneClient::bounded();
+        let config = Workspace::new(Path::new("/dev/shm"))?;
+        let snapshot = config.0.join("rclone.conf");
+        let mut original = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(rclone_config)?;
+        if !original.metadata()?.is_file() {
+            return Err(invalid("rclone_config must name a regular file"));
+        }
+        let mut copy = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&snapshot)?;
+        std::io::copy(&mut original, &mut copy)?;
+        drop(copy);
+        let client = RcloneClient::bounded_with_config(&snapshot);
         client
             .verify_crypt_binding(namespace, quota_remote, true)
             .map_err(|_| invalid("cannot verify the crypt-to-Drive account binding"))?;
@@ -47,6 +70,7 @@ impl<'a> Remote<'a> {
             namespace,
             quota_remote,
             reserve,
+            _config: config,
         })
     }
 
@@ -66,6 +90,14 @@ impl<'a> Remote<'a> {
     }
 
     pub(super) fn list(&self) -> Result<Inventory> {
+        self.list_matching(None)
+    }
+
+    pub(super) fn list_capture(&self, capture: &str) -> Result<Inventory> {
+        self.list_matching(Some([manifest_name(capture), bundle_name(capture)]))
+    }
+
+    fn list_matching(&self, names: Option<[String; 2]>) -> Result<Inventory> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Entry {
@@ -74,16 +106,28 @@ impl<'a> Remote<'a> {
             path: Option<String>,
             is_dir: Option<bool>,
         }
-        let bytes = self.output(
-            self.client
-                .command()
-                .args(["lsjson", "--no-modtime", "--no-mimetype", self.namespace]),
-            "list backup namespace",
-        )?;
-        let entries: Vec<Entry> = serde_json::from_slice(&bytes)
+        let mut command = self.client.command();
+        command.args(["lsjson", "--no-modtime", "--no-mimetype"]);
+        if let Some(names) = &names {
+            for name in names {
+                command.arg("--include").arg(format!("/{name}"));
+            }
+        }
+        let bytes = self.output(command.arg(self.namespace), "list backup namespace")?;
+        let entries: Vec<serde_json::Value> = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("malformed remote backup listing"))?;
         let mut result = Inventory::new();
         for entry in entries {
+            if let Some(names) = &names
+                && !entry
+                    .get("Name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| names.iter().any(|selected| selected == name))
+            {
+                continue;
+            }
+            let entry: Entry = serde_json::from_value(entry)
+                .map_err(|_| invalid("malformed remote backup object"))?;
             let (id, extension) = entry
                 .name
                 .split_once('.')
