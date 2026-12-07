@@ -1430,6 +1430,54 @@ fn route_refuses_a_symlink_chain_through_a_revived_retired_root() {
 }
 
 #[test]
+fn route_refuses_a_dangling_alias_to_an_absent_retired_parent() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let parent = home.join("absent-parent");
+    let retired = parent.join("records");
+    let policy = fs::read_to_string(&route.policy)
+        .unwrap()
+        .replace(&format!("{:?}", route.old), &format!("{retired:?}"));
+    assert!(policy.contains(&format!("{retired:?}")));
+    fs::write(&route.policy, policy).unwrap();
+    let alias = home.join("dangling-parent");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let chained = home.join("dangling-chain");
+    std::os::unix::fs::symlink(&alias, &chained).unwrap();
+
+    for destination in [alias.join("records"), chained.join("records/sub")] {
+        RouteFixture::denied(
+            route
+                .code
+                .env
+                .raw(home)
+                .args(["records", "route", "--config"])
+                .arg(&route.policy)
+                .args(["--operation", "maintenance", "--destination"])
+                .arg(&destination)
+                .output()
+                .unwrap(),
+        );
+    }
+    assert!(!parent.exists());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+
+    let unrelated = home.join("dangling-elsewhere");
+    std::os::unix::fs::symlink(home.join("absent-other"), &unrelated).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(home)
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(unrelated.join("records"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn route_missing_descriptor_after_enrollment_does_not_publish() {
     let route = RouteFixture::new();
     fs::remove_file(&route.policy).unwrap();
