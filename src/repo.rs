@@ -921,9 +921,11 @@ impl Project {
 
     /// Opens the project whose `tasks/.config.toml` is under `dir`, the records directory.
     pub fn open(dir: &Path) -> Result<Project> {
+        crate::records_sync::route::check_path(dir)?;
         let records = dir.canonicalize()?;
         let text = std::fs::read_to_string(records.join(CONFIG_REL))?;
         let project = Self::from_config(records, &text)?;
+        crate::records_sync::route::check_prefix(&project.prefix)?;
         crate::attachments::transaction::recover(&project)?;
         Ok(project)
     }
@@ -1093,6 +1095,7 @@ impl Project {
         load: impl FnOnce() -> Result<R>,
         checking: bool,
     ) -> Result<Project> {
+        crate::records_sync::route::check_checkout(start)?;
         let start = canonical_start(start)?;
         let mut directory = Some(start.as_path());
         while let Some(path) = directory {

@@ -276,6 +276,16 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             std::process::exit(1);
         }
     };
+    if !matches!(
+        &cli.command,
+        cli::Command::Records {
+            action: cli::RecordsAction::Route { .. }
+        }
+    ) && let Err(error) = records_sync::route::check_enrollment()
+    {
+        to_stderr(&format!("{}\n", output::render_error(&error)));
+        std::process::exit(1);
+    }
     let host = if matches!(
         &cli.command,
         cli::Command::Attachments { .. } | cli::Command::Records { .. }

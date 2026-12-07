@@ -1654,6 +1654,18 @@ pub enum DecisionAction {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum RecordsAction {
+    /// Check whether a records operation can run locally.
+    Route {
+        /// Read the routing descriptor.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        /// Select the operation to guard.
+        #[arg(long, value_enum)]
+        operation: crate::records_sync::route::Operation,
+        /// Check the exact destination of a maintenance operation.
+        #[arg(long, value_name = "PATH")]
+        destination: Option<PathBuf>,
+    },
     /// Publish a verified committed records revision.
     Push {
         /// Read the host-local publisher configuration.

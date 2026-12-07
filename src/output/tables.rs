@@ -641,6 +641,7 @@ fn append_actions<'a>(
 
 pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Layout) -> String {
     match out {
+        Output::RecordsRoute(out) => out.status.to_owned(),
         Output::RecordsPush(out) => {
             let mut result = format!("{} {} {}", out.status, out.reference, out.revision);
             if let Some(seconds) = out.previous_confirmation_age_seconds {

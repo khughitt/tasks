@@ -133,9 +133,11 @@ pub(crate) fn open_registered_declared(
     // guard below then compares against the *canonical* prefix, so it keeps catching a
     // registry that points a name at the wrong root.
     let live = registry.canonical_prefix(prefix);
+    crate::records_sync::route::check_prefix(live)?;
     let (Some(root), Some(dir)) = (registry.project_root(live), config_dir(registry, live)) else {
         return Err(fail(format!("no project registered as {prefix:?}")));
     };
+    crate::records_sync::route::check_path(&dir)?;
     if !has_config(&dir)? {
         // Nothing at all at the config path of an existing root (a directory there is a
         // broken config, reported below).
@@ -202,6 +204,12 @@ pub fn is_reachable(registry: &Registry, prefix: &str) -> Result<bool> {
     let Some(dir) = config_dir(registry, prefix) else {
         return Ok(false);
     };
+    match crate::records_sync::route::check_prefix(prefix)
+        .and_then(|()| crate::records_sync::route::check_path(&dir))
+    {
+        Err(Error::RecordsOnTitan) => return Ok(false),
+        result => result?,
+    }
     Ok(dir.try_exists()? && has_config(&dir)?)
 }
 
@@ -281,6 +289,7 @@ impl Scope {
                 ));
             }
             let canonical = registry.canonical_prefix(prefix);
+            crate::records_sync::route::check_prefix(canonical)?;
             if !registry.projects.contains_key(canonical) {
                 return Err(Error::Config(format!(
                     "no project registered as {prefix:?}"

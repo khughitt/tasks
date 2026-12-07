@@ -1,3 +1,5 @@
+use crate::error::Error;
+use crate::records_sync::route;
 use crate::registry::Registry;
 use crate::repo::{CONFIG_REL, Project};
 use crate::scope::{Origin, config_dir, open_registered_config};
@@ -26,6 +28,9 @@ impl Catalogue {
         let mut stores = BTreeSet::new();
         for prefix in registry.projects.keys() {
             let dir = config_dir(registry, prefix).expect("registered config directory");
+            if excluded(prefix, &dir) {
+                continue;
+            }
             if let Some(parent) = dir.parent()
                 && let Ok(parent) = parent.canonicalize()
                 && (parent.join(".git").is_file() || parent.join(".git").is_dir())
@@ -61,6 +66,9 @@ impl Catalogue {
                     }
                 };
                 let path = child.path();
+                if excluded(&child.file_name().to_string_lossy(), &path) {
+                    continue;
+                }
                 match std::fs::metadata(path.join(CONFIG_REL)) {
                     Err(error)
                         if matches!(
@@ -137,6 +145,11 @@ impl Catalogue {
             .find(|store| path.starts_with(store))
             .map(PathBuf::as_path)
     }
+}
+
+fn excluded(prefix: &str, dir: &Path) -> bool {
+    matches!(route::check_prefix(prefix), Err(Error::RecordsOnTitan))
+        || matches!(route::check_path(dir), Err(Error::RecordsOnTitan))
 }
 
 #[cfg(test)]
