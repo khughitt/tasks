@@ -264,8 +264,10 @@ aliases = ["olddemo"]
 Use absolute paths. Record the checkout and Git common directory even when its
 registration has been removed. The common directory covers linked Git worktrees.
 The optional aliases cover former prefixes as well as the canonical name. Keep
-the old root in the descriptor even when it is absent. A distinct checkout on
-the same host remains accessible if its records are independent of the move.
+the old root in the descriptor even when it is absent. Name it directly if a
+parent alias is a dangling symlink, since the descriptor rejects that spelling.
+A distinct checkout on the same host remains accessible if its records are
+independent of the move.
 
 Install or restore the descriptor and marker together under the writer freeze.
 Only absence of both leaves the host unenrolled. Missing, invalid or misbound

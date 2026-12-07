@@ -250,7 +250,25 @@ pub fn storage_state(root: &std::path::Path) -> std::io::Result<StorageState> {
 /// lexically. `..` after a missing component cannot be resolved and is refused. A
 /// dangling symlink stays as written, also when its target cannot be resolved.
 pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, String> {
-    Ok(normalize_with(path, base, |_| true, false)?.expect("the unguarded path cannot be refused"))
+    Ok(normalize_with(path, base, |_| true, false)?
+        .expect("the unguarded path cannot be refused")
+        .path)
+}
+
+/// Normalize a configured boundary without accepting a dangling symlink in it.
+pub(crate) fn normalize_without_dangling_links(
+    path: &Path,
+    base: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let resolved =
+        normalize_with(path, base, |_| true, true)?.expect("the unguarded path cannot be refused");
+    if resolved.path != resolved.target {
+        return Err(format!(
+            "{}: path passes through a dangling symlink",
+            path.display()
+        ));
+    }
+    Ok(resolved.path)
 }
 
 /// Check each component against the caller's boundary, including the components
@@ -262,7 +280,7 @@ pub(crate) fn normalize_guarded(
     base: &Path,
     allowed: impl FnMut(&Path) -> bool,
 ) -> std::result::Result<Option<PathBuf>, String> {
-    normalize_with(path, base, allowed, true)
+    Ok(normalize_with(path, base, allowed, true)?.map(|resolved| resolved.path))
 }
 
 fn normalize_with(
@@ -270,7 +288,7 @@ fn normalize_with(
     base: &Path,
     mut allowed: impl FnMut(&Path) -> bool,
     strict: bool,
-) -> std::result::Result<Option<PathBuf>, String> {
+) -> std::result::Result<Option<Resolved>, String> {
     const MAX_SYMLINKS: u8 = 40;
     let mut walk = Walk {
         symlinks_left: MAX_SYMLINKS,
@@ -279,7 +297,7 @@ fn normalize_with(
     };
     match walk.components(path, base)? {
         Step::Refused => Ok(None),
-        Step::Resolved(resolved) => Ok(Some(resolved.path)),
+        Step::Resolved(resolved) => Ok(Some(resolved)),
         Step::Unresolvable { reason, via } => {
             let via = via
                 .iter()

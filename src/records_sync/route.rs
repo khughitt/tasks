@@ -156,7 +156,9 @@ impl Route {
                 ));
             }
             // A former pathname stays fenced even if something later puts a symlink there.
-            *root = normalize(parent)?.join(leaf);
+            *root = crate::locations::normalize_without_dangling_links(parent, Path::new("/"))
+                .map_err(Error::Config)?
+                .join(leaf);
             if !roots.insert(root.clone()) {
                 return Err(Error::Config(format!(
                     "duplicate retired records root {}",

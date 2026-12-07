@@ -1478,6 +1478,54 @@ fn route_refuses_a_dangling_alias_to_an_absent_retired_parent() {
 }
 
 #[test]
+fn route_rejects_a_retired_root_under_a_dangling_parent() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let alias = home.join("retired-alias");
+    let absent = home.join("absent-parent");
+    std::os::unix::fs::symlink(&absent, &alias).unwrap();
+    let retired = alias.join("records");
+    let policy = fs::read_to_string(&route.policy)
+        .unwrap()
+        .replace(&format!("{:?}", route.old), &format!("{retired:?}"));
+    fs::write(&route.policy, policy).unwrap();
+    let other_alias = home.join("other-alias");
+    std::os::unix::fs::symlink(&absent, &other_alias).unwrap();
+
+    let results = [
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["records", "route", "--config"])
+            .arg(&route.policy)
+            .args(["--operation", "maintenance", "--destination"])
+            .arg(absent.join("records"))
+            .output()
+            .unwrap(),
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["init", "--prefix", "local", "--records"])
+            .arg(other_alias.join("records"))
+            .output()
+            .unwrap(),
+    ];
+    assert_eq!(
+        results.each_ref().map(|out| out.status.code()),
+        [Some(1), Some(1)],
+        "{results:?}"
+    );
+    for result in results {
+        assert_eq!(common::err_kind(&result), "config");
+        assert!(common::err_detail(&result).contains("dangling symlink"));
+    }
+    assert!(!absent.exists());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+}
+
+#[test]
 fn route_missing_descriptor_after_enrollment_does_not_publish() {
     let route = RouteFixture::new();
     fs::remove_file(&route.policy).unwrap();
