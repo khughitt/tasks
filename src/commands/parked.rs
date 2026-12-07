@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::filter::{Fields, TaskFilter};
 use crate::model::{Phase, Status, Task, TaskId};
 use crate::output::{ParkedRow, TaskSummary};
+use crate::park_wait::WaitEvaluator;
 use crate::pin::{ParkValidity, ValidityStatus};
 use crate::registry::Registry;
 use crate::repo::Project;
@@ -25,6 +26,7 @@ pub fn rows(
     hierarchy: &crate::hierarchy::HierarchyView<'_>,
     claims: &ClaimSnapshot,
     now: OffsetDateTime,
+    wait: &mut WaitEvaluator,
 ) -> Result<Vec<ParkedRow>> {
     Ok(sourced_rows(
         ctx,
@@ -36,6 +38,7 @@ pub fn rows(
         None,
         None,
         false,
+        wait,
     )?
     .into_iter()
     .map(|(row, _)| row)
@@ -49,11 +52,12 @@ pub fn rows_preferring(
     now: OffsetDateTime,
     prefer: Prefer,
     reason: Option<Reason>,
+    wait: &mut WaitEvaluator,
 ) -> Result<Vec<ParkedRow>> {
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(all, &prefixes, &ctx.registry);
     Ok(sourced_rows(
-        ctx, all, &hierarchy, claims, now, prefer, reason, None, false,
+        ctx, all, &hierarchy, claims, now, prefer, reason, None, false, wait,
     )?
     .into_iter()
     .map(|(row, _)| row)
@@ -63,6 +67,7 @@ pub fn rows_preferring(
 /// `rows`, each with the record its row was built from: the registered copy or the one in
 /// the checkout the park recorded, whichever the row shows. `None` for an unresolved park.
 /// `waiting_on` keeps only parks waiting on that party, unresolved ones included.
+#[allow(clippy::too_many_arguments)]
 pub fn rows_with_records(
     ctx: &mut ReadCtx,
     all: &[Task],
@@ -71,6 +76,7 @@ pub fn rows_with_records(
     now: OffsetDateTime,
     waiting_on: Option<WaitingOn>,
     actions: bool,
+    wait: &mut WaitEvaluator,
 ) -> Result<Vec<(ParkedRow, Option<Task>)>> {
     sourced_rows(
         ctx,
@@ -82,6 +88,7 @@ pub fn rows_with_records(
         None,
         waiting_on,
         actions,
+        wait,
     )
 }
 
@@ -96,6 +103,7 @@ fn sourced_rows(
     reason: Option<Reason>,
     waiting_on: Option<WaitingOn>,
     actions: bool,
+    wait: &mut WaitEvaluator,
 ) -> Result<Vec<(ParkedRow, Option<Task>)>> {
     // Selected from the park entry, before any row is built, so a park left out never
     // reads another checkout or warns.
@@ -129,10 +137,18 @@ fn sourced_rows(
         let id = match TaskId::parse(key) {
             Ok(id) => ctx.registry.canonical_id(&id),
             Err(error) => {
+                let detail = error.to_string();
                 ctx.warnings.push(format!(
-                    "park entry {key:?} is not a task id ({error}); shown as is"
+                    "park entry {key:?} is not a task id ({detail}); shown as is"
                 ));
-                rows.push((unresolved_row(claims, key, park), None));
+                let mut row = unresolved_row(claims, key, park);
+                row.wait = wait.evaluate_unresolved_park(
+                    &ctx.registry,
+                    key,
+                    park,
+                    Some(format!("invalid task id: {detail}")),
+                );
+                rows.push((row, None));
                 continue;
             }
         };
@@ -141,6 +157,9 @@ fn sourced_rows(
             if let Some(projection) = &mut projection {
                 row.actions = Some(projection.explain(task, row.review_reason));
             }
+            let authority =
+                WaitEvaluator::authority_for(&ctx.registry, ctx.scope.projects(), &task.id.prefix);
+            row.wait = wait.evaluate_park(&ctx.registry, &authority, task, park);
             (row, task.clone())
         });
         let recorded_is_scanned = ctx
@@ -148,19 +167,28 @@ fn sourced_rows(
             .projects()
             .iter()
             .any(|project| project.resume_root() == Path::new(&park.worktree));
-        let row = match (prefer, registered) {
-            (_, Some(row)) if recorded_is_scanned => Some(row),
-            (Prefer::Registered, Some(row)) => Some(row),
+        let (row, unresolved_detail) = match (prefer, registered) {
+            (_, Some(row)) if recorded_is_scanned => (Some(row), None),
+            (Prefer::Registered, Some(row)) => (Some(row), None),
             (Prefer::Registered, None) => {
-                recorded_or_fallback(ctx, &id, park, claims, now, None, actions)
+                recorded_or_fallback(ctx, &id, park, claims, now, None, actions, wait)
             }
             (Prefer::Recorded, registered) => {
-                recorded_or_fallback(ctx, &id, park, claims, now, registered, actions)
+                recorded_or_fallback(ctx, &id, park, claims, now, registered, actions, wait)
             }
         };
         rows.push(match row {
             Some((row, task)) => (row, Some(task)),
-            None => (unresolved_row(claims, key, park), None),
+            None => {
+                let mut row = unresolved_row(claims, key, park);
+                row.wait = wait.evaluate_unresolved_park(
+                    &ctx.registry,
+                    &id.to_string(),
+                    park,
+                    unresolved_detail,
+                );
+                (row, None)
+            }
         });
     }
     Ok(rows)
@@ -185,6 +213,7 @@ fn resolved_row(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn recorded_or_fallback(
     ctx: &mut ReadCtx,
     id: &TaskId,
@@ -193,24 +222,29 @@ fn recorded_or_fallback(
     now: OffsetDateTime,
     fallback: Option<(ParkedRow, Task)>,
     actions: bool,
-) -> Option<(ParkedRow, Task)> {
-    match resolve_recorded(ctx, id, park, claims, now, actions) {
+    wait: &mut WaitEvaluator,
+) -> (Option<(ParkedRow, Task)>, Option<String>) {
+    match resolve_recorded(ctx, id, park, claims, now, actions, wait) {
         Ok(Some(row)) => {
             ctx.warnings.push(format!(
                 "{id} is parked in {}; resume it from that checkout",
                 park.worktree
             ));
-            Some(row)
+            (Some(row), None)
         }
         Ok(None) => {
             ctx.warnings
                 .push(unavailable(id, park, None, fallback.is_some()));
-            fallback
+            (
+                fallback,
+                Some("recorded checkout or task record unavailable".into()),
+            )
         }
         Err(error) => {
+            let detail = error.to_string();
             ctx.warnings
                 .push(unavailable(id, park, Some(&error), fallback.is_some()));
-            fallback
+            (fallback, Some(detail))
         }
     }
 }
@@ -242,6 +276,7 @@ fn resolve_recorded(
     claims: &ClaimSnapshot,
     now: OffsetDateTime,
     actions: bool,
+    wait: &mut WaitEvaluator,
 ) -> Result<Option<(ParkedRow, Task)>> {
     let Some((project, task, scan)) = open_recorded(id, Path::new(&park.worktree))? else {
         return Ok(None);
@@ -273,7 +308,9 @@ fn resolve_recorded(
         );
         summary.actions = Some(projection.explain(&task, summary.review_reason));
     }
-    let row = ParkedRow::resolved(summary, Phase::of(&task));
+    let authority = wait.seed_checkout(&ctx.registry, &project, &scan);
+    let mut row = ParkedRow::resolved(summary, Phase::of(&task));
+    row.wait = wait.evaluate_park(&ctx.registry, &authority, &task, park);
     Ok(Some((row, task)))
 }
 
@@ -432,6 +469,7 @@ mod tests {
             }],
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         }
     }

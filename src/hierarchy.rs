@@ -1640,6 +1640,7 @@ pub(crate) mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "Parked".into(),
         };
         let claims = crate::claims::ClaimSnapshot::from_parts(

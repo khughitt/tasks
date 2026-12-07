@@ -2112,8 +2112,102 @@ fn stop_text(park: &crate::output::ParkInfo) -> String {
     )
 }
 
+pub fn format_park_wait(wait: &crate::park_wait::ParkWait) -> String {
+    use crate::park_wait::{ItemWaitState, WaitDiagnostic, WaitState};
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(cycle) = &wait.cycle {
+        let joined: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+        parts.push(format!("cycle: {}", joined.join(" -> ")));
+    }
+    let mut source_unreadable = false;
+    for diag in &wait.diagnostics {
+        if let WaitDiagnostic::SourceUnreadable { task, .. } = diag {
+            source_unreadable = true;
+            parts.push(format!("source unreadable ({task})"));
+        }
+    }
+    if !wait.tasks.is_empty() {
+        let open: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Open)
+            .map(|t| t.id.to_string())
+            .collect();
+        let unknown: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Unknown)
+            .map(|t| t.id.to_string())
+            .collect();
+        let met: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Met)
+            .map(|t| t.id.to_string())
+            .collect();
+        if open.is_empty() && unknown.is_empty() {
+            parts.push(format!("recorded dependencies met ({})", met.join(", ")));
+        } else {
+            if !open.is_empty() {
+                parts.push(format!("open: {}", open.join(", ")));
+            }
+            if !unknown.is_empty() {
+                parts.push(format!("unknown: {}", unknown.join(", ")));
+            }
+            if !met.is_empty() {
+                parts.push(format!("met: {}", met.join(", ")));
+            }
+        }
+    } else if !source_unreadable && wait.state == WaitState::Unbound {
+        parts.push("unbound (no recorded dependencies)".to_string());
+    }
+    if let Some(decision) = &wait.decision {
+        let text = match decision.state {
+            ItemWaitState::Open => format!("decision {}:{} open", decision.task, decision.decision),
+            ItemWaitState::Met => format!(
+                "decision {}:{} resolved ({})",
+                decision.task,
+                decision.decision,
+                decision
+                    .disposition
+                    .map(|outcome| outcome.as_str())
+                    .unwrap_or("resolved")
+            ),
+            ItemWaitState::Unknown => {
+                format!("decision {}:{} unknown", decision.task, decision.decision)
+            }
+        };
+        parts.push(text);
+    }
+    for diag in &wait.diagnostics {
+        match diag {
+            WaitDiagnostic::SourceUnreadable { .. } => {}
+            WaitDiagnostic::DownstreamCycle { path } => {
+                let joined: Vec<String> = path.iter().map(ToString::to_string).collect();
+                parts.push(format!("downstream cycle: {}", joined.join(" -> ")));
+            }
+            WaitDiagnostic::DownstreamUnknown { task, .. } => {
+                parts.push(format!("downstream unknown: {task}"));
+            }
+        }
+    }
+    parts.join("; ")
+}
+
 fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table::Row {
     let park = row.park.as_ref().expect("a parked row carries its park");
+    let next_cell = match &row.wait {
+        Some(wait) => {
+            let label = format_park_wait(wait);
+            if label.is_empty() {
+                park.next_step.clone()
+            } else {
+                format!("[{label}] {}", park.next_step)
+            }
+        }
+        None => park.next_step.clone(),
+    };
     crate::table::Row::new(vec![
         format!(
             "{}{}",
@@ -2128,7 +2222,7 @@ fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table:
         stop_text(park),
         present::date(&park.at, row.project_color).paint(painter),
         present::title(&row.title, row.project_color, row.activity).paint(painter),
-        painter.paint(Style::Chrome, &park.next_step),
+        painter.paint(Style::Chrome, &next_cell),
     ])
 }
 
@@ -2779,6 +2873,7 @@ mod tests {
             validity: None,
             minutes: Some(40),
             decision_id: None,
+            awaited_decision: None,
             session: "s".into(),
             owner: "o".into(),
             host: "h".into(),
@@ -2851,6 +2946,7 @@ mod tests {
             validity: None,
             minutes: quiet.then_some(39),
             decision_id: None,
+            awaited_decision: None,
             session: "s".into(),
             owner: "o".into(),
             host: "h".into(),
@@ -4359,5 +4455,69 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
         // Unwrapped (piped) output keeps one line per node.
         let piped = pretty(&tree, &plain(), &crate::table::Layout::default());
         assert_eq!(piped.lines().count(), 4, "{piped}");
+    }
+
+    #[test]
+    fn parked_row_renders_wait_beside_next_step() {
+        use crate::entries::ResolutionOutcome;
+        use crate::model::TaskId;
+        use crate::park_wait::{ItemWaitState, ParkWait, WaitDecision, WaitState, WaitTaskRow};
+
+        let mut row = ParkedRow::unresolved(
+            "aa-000001",
+            &crate::claims::Park {
+                owner: "o".into(),
+                session: "s:1".into(),
+                host: "h".into(),
+                worktree: "/w".into(),
+                at: "2026-12-07T00:00:00Z".into(),
+                next_step: "Resume integration".into(),
+                waiting_on: crate::claims::WaitingOn::Agent,
+                reason: Some(crate::claims::Reason::Dependency),
+                needs: None,
+                conditions: None,
+                pins: Vec::new(),
+                minutes: None,
+                decision_id: None,
+                awaited_decision: None,
+                title: "Wait task".into(),
+            },
+            None,
+        );
+        row.wait = Some(ParkWait {
+            state: WaitState::Met,
+            tasks: vec![WaitTaskRow {
+                id: TaskId::parse("aa-000002").unwrap(),
+                state: ItemWaitState::Met,
+                diagnostic: None,
+            }],
+            decision: Some(WaitDecision {
+                task: TaskId::parse("bb-000003").unwrap(),
+                decision: "11111111-1111-4111-8111-111111111111".into(),
+                state: ItemWaitState::Met,
+                disposition: Some(ResolutionOutcome::Decline),
+                diagnostic: None,
+            }),
+            cycle: None,
+            diagnostics: Vec::new(),
+        });
+        let rendered = parked_table(
+            &[row],
+            &plain(),
+            &crate::table::Layout::default(),
+            None,
+            false,
+        );
+        assert!(
+            rendered.contains("recorded dependencies met (aa-000002)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "decision bb-000003:11111111-1111-4111-8111-111111111111 resolved (decline)"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Resume integration"), "{rendered}");
     }
 }

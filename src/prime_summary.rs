@@ -478,4 +478,54 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn prime_summary_preserves_wait_and_evicts_oversized_parked_row() {
+        use crate::model::TaskId;
+        use crate::park_wait::{ItemWaitState, ParkWait, WaitState, WaitTaskRow};
+
+        let mut out = empty();
+        let mut parked_row =
+            crate::output::ParkedRow::resolved(row("000001"), crate::model::Phase::Implementing);
+        let wait = ParkWait {
+            state: WaitState::Open,
+            tasks: vec![WaitTaskRow {
+                id: TaskId::parse("aa-000002").unwrap(),
+                state: ItemWaitState::Open,
+                diagnostic: None,
+            }],
+            decision: None,
+            cycle: None,
+            diagnostics: Vec::new(),
+        };
+        parked_row.wait = Some(wait.clone());
+        out.parked.push(parked_row);
+        bound(&mut out, vec!["tasks".into(), "prime".into()]).unwrap();
+        assert_eq!(out.parked.len(), 1);
+        assert_eq!(out.parked[0].wait.as_ref(), Some(&wait));
+
+        // Oversized parked row evicts cleanly while preserving summary.sections["parked"] and full
+        let mut big = empty();
+        let mut huge_row =
+            crate::output::ParkedRow::resolved(row("000002"), crate::model::Phase::Implementing);
+        huge_row.wait = Some(ParkWait {
+            state: WaitState::Unknown,
+            tasks: vec![WaitTaskRow {
+                id: TaskId::parse("aa-000003").unwrap(),
+                state: ItemWaitState::Unknown,
+                diagnostic: Some("d".repeat(12_000)),
+            }],
+            decision: None,
+            cycle: None,
+            diagnostics: Vec::new(),
+        });
+        big.parked.push(huge_row);
+        bound(&mut big, vec!["tasks".into(), "prime".into()]).unwrap();
+        assert!(size(&big) <= 12_288);
+        assert!(big.parked.is_empty());
+        let summary = big.summary.as_ref().unwrap();
+        assert_eq!(summary.sections["parked"].total, 1);
+        assert_eq!(summary.sections["parked"].omitted, 1);
+        assert_eq!(summary.full, vec!["tasks", "prime"]);
+    }
 }

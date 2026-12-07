@@ -368,6 +368,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         pins,
         minutes,
         decision_id,
+        awaited_decision: None,
         title: task.title.clone(),
     };
     ctx.pending_claim = Some((task.id.clone(), ClaimIntent::Park { park, escalation }));

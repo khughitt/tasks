@@ -536,6 +536,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: id.into(),
         };
         ClaimSnapshot::from_parts(
@@ -600,6 +601,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "aa-000001".into(),
         };
         let claims = ClaimSnapshot::from_parts(

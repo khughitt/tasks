@@ -1048,6 +1048,7 @@ mod tests {
                 pins,
                 minutes: None,
                 decision_id: None,
+                awaited_decision: None,
                 title: "T".into(),
             }
         }

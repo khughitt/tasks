@@ -458,6 +458,17 @@ fn parked(
         painter,
         width,
     ));
+    if let Some(watched) = &park.awaited_decision {
+        let line = format!("watching decision {}:{}", watched.task, watched.decision);
+        rendered.push_str(&block(
+            "    ",
+            4,
+            &[(&line, Some(Style::Chrome))],
+            4,
+            painter,
+            width,
+        ));
+    }
     let badges = park
         .conditions
         .as_ref()
@@ -1332,6 +1343,7 @@ mod tests {
             ]),
             minutes: Some(35),
             decision_id: None,
+            awaited_decision: None,
             session: "codex:abc".into(),
             owner: "main".into(),
             host: "h".into(),
@@ -1384,6 +1396,7 @@ mod tests {
             validity: None,
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             session: "codex:abc".into(),
             owner: "main".into(),
             host: "h".into(),
@@ -2206,5 +2219,34 @@ mod tests {
         o.task.long_title = Some("A long sentence that pretty views never print".into());
         assert_eq!(render(&o, &plain(), Some(80)), before);
         assert!(!before.contains("never print"));
+    }
+
+    #[test]
+    fn show_parked_renders_awaited_decision() {
+        let mut o = example();
+        o.park = Some(ParkInfo {
+            at: "2026-12-07T00:00:00Z".into(),
+            next_step: "Check answer".into(),
+            waiting_on: crate::claims::WaitingOn::Agent,
+            reason: Some(crate::claims::Reason::Dependency),
+            conditions: None,
+            pins: Vec::new(),
+            validity: None,
+            minutes: None,
+            decision_id: None,
+            awaited_decision: Some(crate::claims::AwaitedDecision {
+                task: "bb-000002".into(),
+                decision: "11111111-1111-4111-8111-111111111111".into(),
+            }),
+            session: "codex:abc".into(),
+            owner: "main".into(),
+            host: "h".into(),
+            worktree: "/w".into(),
+        });
+        let text = render(&o, &plain(), Some(120));
+        assert!(
+            text.contains("watching decision bb-000002:11111111-1111-4111-8111-111111111111"),
+            "{text}"
+        );
     }
 }

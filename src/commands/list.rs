@@ -478,9 +478,12 @@ fn list_parked(
     let (all, claims, now) = scan_for_listing(&mut ctx, actions)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
     let rows = super::parked::rows_with_records(
-        &mut ctx, &all, &hierarchy, &claims, now, waiting_on, actions,
+        &mut ctx, &all, &hierarchy, &claims, now, waiting_on, actions, &mut wait,
     )?;
+    wait.emit_metrics_if_enabled("list --parked");
     let warnings = std::mem::take(&mut ctx.warnings);
     check_parent(&filter, &all, |parent| {
         rows.iter().any(|(row, _)| {
@@ -985,7 +988,9 @@ pub fn next(
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     filter.resolve_under(&hierarchy, &ctx.registry)?;
     let deps = review_deps(&mut ctx, &all)?;
-    let _ = super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now)?;
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
+    let _ = super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now, &mut wait)?;
     let candidates =
         super::parked::candidates(&mut ctx, &all, &hierarchy, &deps, &claims, &filter, now)?;
     let snapshots = halt_snapshots(&mut ctx, &all);
@@ -1241,10 +1246,13 @@ pub fn prime(
             .count(),
     };
     let counts = Counts::of(&all);
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
     let (left, parked): (Vec<ParkedRow>, Vec<ParkedRow>) =
-        super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now)?
+        super::parked::rows(&mut ctx, &all, &hierarchy, &claims, now, &mut wait)?
             .into_iter()
             .partition(closed_after_park);
+    wait.emit_metrics_if_enabled("prime");
     for row in &left {
         let park = row.park.as_ref().expect("closed_after_park found a park");
         let status = row.status.expect("closed_after_park found a status");

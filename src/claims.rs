@@ -348,6 +348,13 @@ pub fn describe_stop(
     text
 }
 
+/// Optional foreign-task decision watch stored on an agent dependency park.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AwaitedDecision {
+    pub task: String,
+    pub decision: String,
+}
+
 /// A task set down with its next step: the store's other entry kind. No liveness, no
 /// heartbeat, never pruned by a read; `start` replaces it, `done` and `drop` remove it.
 /// See docs/ownership.md
@@ -380,6 +387,9 @@ pub struct Park {
     /// Linked human decision UUIDv4 for `--waiting-on user --reason review|decision|approval`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
+    /// Optional watched decision on a foreign task for `--waiting-on agent --reason dependency --on-decision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaited_decision: Option<AwaitedDecision>,
     /// Snapshot at park time, for rows whose task file is unreachable (docs/ownership.md).
     pub title: String,
 }
@@ -522,6 +532,22 @@ impl ClaimStore {
                     path.display()
                 )));
             }
+            if let Some(watched) = &park.awaited_decision {
+                TaskId::parse(&watched.task).map_err(|error| {
+                    Error::Config(format!(
+                        "{}: park {id} has an invalid awaited_decision.task {:?}: {error}",
+                        path.display(),
+                        watched.task
+                    ))
+                })?;
+                if !crate::entries::is_valid_uuidv4(&watched.decision) {
+                    return Err(Error::Config(format!(
+                        "{}: park {id} has an invalid awaited_decision.decision {:?}",
+                        path.display(),
+                        watched.decision
+                    )));
+                }
+            }
             if claims.contains_key(id) {
                 return Err(Error::Config(format!(
                     "{}: {id} has both a claim and a park; one entry per task",
@@ -645,7 +671,14 @@ impl ClaimStore {
         };
         let mut parks = BTreeMap::new();
         for (key, park) in &self.parks {
-            parks.insert(rekey(key, "park")?, park.clone());
+            let mut carried_park = park.clone();
+            if let Some(watched) = &mut carried_park.awaited_decision {
+                let owner_id = TaskId::parse(&watched.task)?;
+                if owner_id.prefix == source {
+                    watched.task = format!("{target}-{}", owner_id.hex);
+                }
+            }
+            parks.insert(rekey(key, "park")?, carried_park);
         }
         let mut escalations = BTreeMap::new();
         for (key, escalation) in &self.escalations {
@@ -2512,6 +2545,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         }
     }
@@ -2732,6 +2766,7 @@ mod tests {
                 pins: Vec::new(),
                 minutes: Some(50),
                 decision_id: None,
+                awaited_decision: None,
                 title: "T".into(),
             },
         );
@@ -2905,6 +2940,7 @@ mod tests {
                 pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
+                awaited_decision: None,
                 title: "T".into(),
             },
         );
@@ -2941,6 +2977,7 @@ mod tests {
                 pins: Vec::new(),
                 minutes: None,
                 decision_id: None,
+                awaited_decision: None,
                 title: "T".into(),
             },
         );
@@ -3736,5 +3773,109 @@ mod tests {
             ProcStat::NotFound
         });
         assert_eq!(elsewhere, Evidence::of(&own));
+    }
+
+    #[test]
+    fn awaited_decision_survives_unrelated_save_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.toml");
+        let uuid = "11111111-1111-4111-8111-111111111111";
+        let uuid2 = "22222222-2222-4222-8222-222222222222";
+        let mut store = ClaimStore::load_from(&path).unwrap();
+        let p1 = TaskId::parse("old-000001").unwrap();
+        let p2 = TaskId::parse("old-000003").unwrap();
+        let unrelated = TaskId::parse("old-000009").unwrap();
+        store.insert_park(
+            &p1,
+            Park {
+                reason: Some(Reason::Dependency),
+                awaited_decision: Some(AwaitedDecision {
+                    task: "old-000002".into(),
+                    decision: uuid.into(),
+                }),
+                ..sample_park()
+            },
+        );
+        store.insert_park(
+            &p2,
+            Park {
+                reason: Some(Reason::Dependency),
+                awaited_decision: Some(AwaitedDecision {
+                    task: "other-000009".into(),
+                    decision: uuid2.into(),
+                }),
+                ..sample_park()
+            },
+        );
+        store.save().unwrap();
+
+        let mut reloaded = ClaimStore::load_from(&path).unwrap();
+        reloaded.insert(&unrelated, sample());
+        reloaded.save().unwrap();
+
+        let after = ClaimStore::load_from(&path).unwrap();
+        assert_eq!(
+            after.park(&p1).unwrap().awaited_decision,
+            Some(AwaitedDecision {
+                task: "old-000002".into(),
+                decision: uuid.into(),
+            })
+        );
+        assert_eq!(
+            after.park(&p2).unwrap().awaited_decision,
+            Some(AwaitedDecision {
+                task: "other-000009".into(),
+                decision: uuid2.into(),
+            })
+        );
+
+        let renamed_text = after.carried_renamed_text("old", "new").unwrap();
+        let renamed_path = dir.path().join("new.toml");
+        std::fs::write(&renamed_path, renamed_text).unwrap();
+        let renamed = ClaimStore::load_from(&renamed_path).unwrap();
+        assert_eq!(
+            renamed
+                .park(&TaskId::parse("new-000001").unwrap())
+                .unwrap()
+                .awaited_decision,
+            Some(AwaitedDecision {
+                task: "new-000002".into(),
+                decision: uuid.into(),
+            })
+        );
+        assert_eq!(
+            renamed
+                .park(&TaskId::parse("new-000003").unwrap())
+                .unwrap()
+                .awaited_decision,
+            Some(AwaitedDecision {
+                task: "other-000009".into(),
+                decision: uuid2.into(),
+            })
+        );
+
+        let bad_task = dir.path().join("bad-task.toml");
+        std::fs::write(
+            &bad_task,
+            format!(
+                "[parks.old-000001]\nowner = \"o\"\nsession = \"s\"\nhost = \"h\"\nworktree = \"/w\"\nat = \"2026-12-07T00:00:00Z\"\nnext_step = \"go\"\nwaiting_on = \"agent\"\nreason = \"dependency\"\ntitle = \"T\"\n[parks.old-000001.awaited_decision]\ntask = \"not-a-task-id\"\ndecision = \"{uuid}\"\n"
+            ),
+        )
+        .unwrap();
+        assert!(matches!(
+            ClaimStore::load_from(&bad_task),
+            Err(Error::Config(_))
+        ));
+
+        let bad_uuid = dir.path().join("bad-uuid.toml");
+        std::fs::write(
+            &bad_uuid,
+            "[parks.old-000001]\nowner = \"o\"\nsession = \"s\"\nhost = \"h\"\nworktree = \"/w\"\nat = \"2026-12-07T00:00:00Z\"\nnext_step = \"go\"\nwaiting_on = \"agent\"\nreason = \"dependency\"\ntitle = \"T\"\n[parks.old-000001.awaited_decision]\ntask = \"old-000002\"\ndecision = \"not-a-uuid\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ClaimStore::load_from(&bad_uuid),
+            Err(Error::Config(_))
+        ));
     }
 }

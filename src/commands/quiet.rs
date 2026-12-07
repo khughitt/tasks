@@ -82,6 +82,8 @@ impl QuietFilters {
 pub fn run(mut ctx: ReadCtx, limit: Option<usize>, filters: QuietFilters) -> Result<Output> {
     let (all, claims) = ctx.scan_with_claims()?;
     let now = crate::time::parse(&crate::time::now())?;
+    let mut wait = crate::park_wait::WaitEvaluator::new();
+    wait.seed_scan(&ctx.registry, ctx.scope.projects(), &all);
     let rows = rows_preferring(
         &mut ctx,
         &all,
@@ -89,6 +91,7 @@ pub fn run(mut ctx: ReadCtx, limit: Option<usize>, filters: QuietFilters) -> Res
         now,
         Prefer::Recorded,
         Some(Reason::Quiet),
+        &mut wait,
     )?;
     let current_host = crate::claims::hostname();
     let mut tasks: Vec<ParkedRow> = rows
