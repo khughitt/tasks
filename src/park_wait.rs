@@ -1,7 +1,7 @@
 //! Live-edge dependency-park reconciliation, open-edge cycle search, foreign decision-watch
 //! evaluation, and authority-scoped lookup caching.
 
-use crate::claims::{AwaitedDecision, Park, Reason};
+use crate::claims::{AwaitedDecision, Park, Reason, WaitingOn};
 use crate::decisions::find_resolution;
 use crate::dependency::{self, Verdict};
 use crate::entries::ResolutionOutcome;
@@ -462,6 +462,26 @@ impl WaitEvaluator {
         computed
     }
 
+    /// Returns the evaluated `WaitDecision` when an agent park's watched decision holds
+    /// automatic pickup (`Open` or `Unknown`). User parks and met/absent watches return `None`.
+    pub fn decision_watch_holds(
+        &mut self,
+        registry: &Registry,
+        authority: &RecordAuthority,
+        park: &Park,
+    ) -> Option<WaitDecision> {
+        if park.waiting_on != WaitingOn::Agent {
+            return None;
+        }
+        let watched = park.awaited_decision.as_ref()?;
+        let evaluated = self.evaluate_decision(registry, authority, watched);
+        matches!(
+            evaluated.state,
+            ItemWaitState::Open | ItemWaitState::Unknown
+        )
+        .then_some(evaluated)
+    }
+
     /// Shortest deterministic simple open-edge cycle returning to `start_id`, or `None`.
     /// Follows an edge only when its resolved target is open (`Verdict::Open`), stops at
     /// closed or unreadable targets, short-circuits on closed `start_task`, and matches
@@ -758,6 +778,14 @@ impl WaitEvaluator {
             }],
         })
     }
+}
+
+pub fn decision_watch_unknown_warning(id: &TaskId, wd: &WaitDecision) -> String {
+    let detail = wd.diagnostic.as_deref().unwrap_or("unknown");
+    format!(
+        "{id}: watched decision {}:{} is unavailable ({detail})",
+        wd.task, wd.decision
+    )
 }
 
 fn reconstruct_cycle(

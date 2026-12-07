@@ -377,6 +377,7 @@ pub(super) fn warn_invalidated(ctx: &mut ReadCtx, id: &TaskId, validity: &ParkVa
 }
 
 /// `deps` is `all`'s dependency view (docs/user-guide.md).
+#[allow(clippy::too_many_arguments)]
 pub fn candidates(
     ctx: &mut ReadCtx,
     all: &[Task],
@@ -385,7 +386,9 @@ pub fn candidates(
     claims: &ClaimSnapshot,
     filter: &TaskFilter,
     now: time::OffsetDateTime,
+    mut wait: Option<&mut WaitEvaluator>,
 ) -> Result<crate::query::Picked> {
+    let mut local_wait: Option<WaitEvaluator> = None;
     let mut found = Vec::new();
     let mut deferred = Vec::new();
     let mut paused = Vec::new();
@@ -420,6 +423,27 @@ pub fn candidates(
         }
         if held {
             continue;
+        }
+        if park.awaited_decision.is_some() {
+            let eval: &mut WaitEvaluator = match wait.as_deref_mut() {
+                Some(eval) => eval,
+                None => local_wait.get_or_insert_with(|| {
+                    let mut w = WaitEvaluator::new();
+                    w.seed_scan(&ctx.registry, ctx.scope.projects(), all);
+                    w
+                }),
+            };
+            let authority =
+                WaitEvaluator::authority_for(&ctx.registry, ctx.scope.projects(), &task.id.prefix);
+            if let Some(wd) = eval.decision_watch_holds(&ctx.registry, &authority, park) {
+                if wd.state == crate::park_wait::ItemWaitState::Unknown {
+                    let warning = crate::park_wait::decision_watch_unknown_warning(&task.id, &wd);
+                    if !ctx.warnings.contains(&warning) {
+                        ctx.warnings.push(warning);
+                    }
+                }
+                continue;
+            }
         }
         // Current contract (docs/user-guide.md): a candidate in a paused lane is set aside once it has passed
         // the dependency check; a deferred one is in neither the deferred nor the paused
