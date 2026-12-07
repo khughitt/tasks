@@ -6,7 +6,7 @@ from pathlib import Path
 from world import digest, require
 
 
-def setup_backup(world):
+def setup_backup(world, seed_main):
     backup = world.root / "backup"
     backup.mkdir(mode=0o700)
     state = backup / "capture-state"
@@ -21,7 +21,7 @@ def setup_backup(world):
     require(Path(world.git(origin, "rev-parse", "--absolute-git-dir")) == origin, "unsafe fixture origin")
     require(world.git(origin, "rev-parse", "--is-bare-repository") == "true", "origin is not bare")
     world.git(world.authority, "remote", "set-url", "origin", origin.as_uri())
-    world.git(world.authority, "push", "-q", "--no-verify", "origin", "refs/heads/main:refs/heads/main")
+    world.git(world.authority, "push", "-q", "--no-verify", "origin", f"{seed_main}:refs/heads/main")
     publisher = backup / "publisher.toml"
     publisher.write_text(f"source = {json.dumps(str(world.authority))}\n"
                          f"state_dir = {json.dumps(str(publisher_state))}\n"
@@ -60,11 +60,21 @@ else:
     return config, publisher, origin, ciphertext
 
 
-def verify_backup(world, paths, draft):
+def require_frozen_receipts(expected, published, captured):
+    require(published.get("revision") == expected, "publisher has no receipt for frozen main")
+    require(captured.get("refs", {}).get("refs/heads/main") == expected,
+            "encrypted capture has no receipt for frozen main")
+
+
+def verify_backup(world, paths, draft, *, frozen_main=None):
     config, publisher, origin, ciphertext = paths
     before = digest(draft)
     published = world.tasks("authority", world.authority, "records", "push", "--config", publisher)
     captured = world.tasks("authority", world.authority, "records", "backup", "--config", config)
+    if frozen_main is not None:
+        require_frozen_receipts(frozen_main, published, captured)
+        require(world.git(origin, "rev-parse", "refs/heads/main") == frozen_main, "origin differs from frozen main")
+        require(world.git(world.authority, "rev-parse", "HEAD") == frozen_main, "writers reopened during backup")
     require(digest(draft) == before, "backups changed direct draft bytes")
     ref = "refs/heads/private-pin"
     require(captured["refs"][ref] == world.pin, "capture omitted private ref")
@@ -84,4 +94,5 @@ def verify_backup(world, paths, draft):
     require(world.git(target, "rev-parse", ref) == world.pin, "cold restore lost the private pin")
     require(world.git(target, "show", f"{ref}:pin.txt") == "Pinned private evidence",
             "cold restore lost the pinned bytes")
-    return {"publisher": published, "capture": captured, "cold_pin": world.pin, "draft_sha256": before}
+    return {"publisher": published, "capture": captured, "cold_pin": world.pin, "draft_sha256": before,
+            "frozen_main": frozen_main}

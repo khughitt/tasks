@@ -1,14 +1,14 @@
 """Schedule and measure the disposable two-client records workload."""
 
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import math
-import os
 import re
 import time
 
 from backup import verify_backup
+from transport import Session
 from world import require
 
 
@@ -16,11 +16,12 @@ KINDS = ("note", "note", "note", "add", "edit")
 WAIT = re.compile(r"tasks: acquired scope=.*?elapsed=([\d.]+)s")
 
 
-def timed_operation(world, job, backup_paths):
+def timed_operation(world, job, backup_paths, sessions):
     kind, slot, index, task_id, offset = job
     mark = f"rehearsal {kind} {index}"
     start = time.monotonic()
     checkout = world.code / "p00"
+    session = sessions[slot]
     waits = []
     detail = {}
     if kind in KINDS:
@@ -29,30 +30,29 @@ def timed_operation(world, job, backup_paths):
             "add": ["add", mark],
             "edit": ["edit", task_id, "--title", mark],
         }[kind]
-        result = world.run("authority", checkout, "tasks", *args, "--json")
+        result = session.run(checkout, "tasks", *args, "--json")
         ack = time.monotonic()
-        for match in WAIT.finditer(result.stderr):
+        for match in WAIT.finditer(result["stderr"]):
             waits.append([max(start, ack - float(match[1])), ack])
-        task_id = task_id or json.loads(result.stdout)["id"]
+        task_id = task_id or json.loads(result["stdout"])["id"]
         reads = []
-        for client in ("authority", "client"):
-            # Both commands execute under the authority. The separate response causes
-            # each client to check the recorded task on its next round trip.
-            answer = world.tasks("authority", checkout, "show", task_id)
+        for reader in (sessions[0], sessions[2]):
+            answer = reader.tasks(checkout, "show", task_id)
             seen = mark if mark in json.dumps(answer) else None
-            reads.append({"client": client, "at": time.monotonic(), "observed": seen})
-            require(seen == mark, f"{client} did not observe {task_id}: {mark}")
+            reads.append({"client": reader.role, "endpoint": reader.path.name,
+                          "pid": reader.harness_pid, "at": time.monotonic(), "observed": seen})
+            require(seen == mark, f"{reader.role} did not observe {task_id}: {mark}")
         detail = {"id": task_id, "expected": mark, "ack": ack, "reads": reads}
     elif kind == "test":
-        reply = world.run("authority", checkout, "just", "test-one")
-        require("fixture test passed" in reply.stdout, "fixture test did not run")
+        reply = session.run(checkout, "just", "test-one")
+        require("fixture test passed" in reply["stdout"], "fixture test did not run")
     elif kind == "commit":
         code = world.code / ("p00" if slot < 2 else "p01")
         before = world.git(code, "rev-parse", "HEAD")
         hook = code / ".git/hooks/pre-commit"
         hook.write_text("#!/bin/sh\nexec tasks check\n")
         hook.chmod(0o755)
-        world.run("authority", code, "git", "commit", "--allow-empty", "-qm", f"test: {mark}")
+        session.run(code, "git", "commit", "--allow-empty", "-qm", f"test: {mark}")
         after = world.git(code, "rev-parse", "HEAD")
         require(before != after, "test commit did not update the code checkout")
         detail = {"head": after}
@@ -66,33 +66,46 @@ def timed_operation(world, job, backup_paths):
             "ended": time.monotonic(), "obstruction": waits, **detail}
 
 
-def start_session(world, slot):
+def start_session(world, session):
     checkout = world.code / "p00"
-    env = world.roles["authority"]
-    env["TASKS_SESSION"] = f"cutover-slot-{slot}"
-    env["TASKS_SESSION_PID"] = str(os.getpid())
-    task = world.tasks("authority", checkout, "add", f"Fixture session {slot}")
+    profile = session.run(checkout, "lore", "profile", "resolve", "--json", checkout)
+    assignment = json.loads(profile["stdout"])
+    require(any(item["name"] == "work" for item in assignment["profiles"]), "fixture session has the wrong profile")
+    task = session.tasks(checkout, "add", f"Fixture session {session.path.stem}")
     task_id = task["id"]
-    world.tasks("authority", checkout, "start", task_id)
-    claim = world.tasks("authority", checkout, "show", task_id)["claim"]
-    require(claim["live"] and claim["pid"] == os.getpid(), f"incorrect liveness for {task_id}")
-    return {"task": task_id, "pid": os.getpid(), "session": claim["session"]}
+    session.tasks(checkout, "start", task_id)
+    claim = session.tasks(checkout, "show", task_id)["claim"]
+    require(claim["live"] and claim["pid"] == session.harness_pid, f"incorrect liveness for {task_id}")
+    return {"task": task_id, "pid": claim["pid"], "session": claim["session"],
+            "role": session.role, "endpoint": session.path.name, "profile": "work"}
 
 
-def fault_recovery(world, sessions):
+def fault_recovery(world, sessions, claims, log):
     checkout = world.code / "p00"
+    remote = sessions[2]
+    aborted = "interrupted before admitting a mutation"
+    remote.run(checkout, "tasks", "note", world.task_id, aborted, drop=True, partial=True)
+    require(aborted not in json.dumps(remote.tasks(checkout, "show", world.task_id)),
+            "a partial transport request committed")
     marker = "uncertain preflight note"
-    # Discard the write reply, as when the connection drops after Git commits.
-    world.run("authority", checkout, "tasks", "note", world.task_id, marker)
+    remote.run(checkout, "tasks", "note", world.task_id, marker, drop=True)
+    offline_at = time.monotonic()
+    remote.connected = False
+    log.write(json.dumps({"checkpoint": "client disconnected after dispatch", "task": world.task_id}) + "\n")
+    log.flush()
     refused = world.run("client", checkout, "tasks", "where", allowed=False)
     require(refused.returncode != 0, "client reached local records during simulated outage")
-    for slot in sessions:
-        claim = world.tasks("authority", checkout, "show", slot["task"])["claim"]
+    for slot in claims:
+        claim = sessions[0].tasks(checkout, "show", slot["task"])["claim"]
         require(claim["live"] and claim["pid"] == slot["pid"], "lost connected harness ownership")
-    recorded = world.tasks("authority", checkout, "show", world.task_id)
+    remote.connected = True
+    offline = time.monotonic() - offline_at
+    recorded = remote.tasks(checkout, "show", world.task_id)
     require(json.dumps(recorded).count(marker) == 1, "lost acknowledgment could not be reconciled")
-    world.tasks("authority", checkout, "note", world.task_id, "resumed after exact readback")
-    return {"lost_ack_recovered": True, "offline_client_refused": True, "slot_claims_survived": True}
+    remote.tasks(checkout, "note", world.task_id, "resumed after exact readback")
+    return {"partial_request_refused": True, "lost_ack_recovered": True,
+            "offline_client_refused": True, "slot_claims_survived": True,
+            "offline_seconds": offline, "resumed_from_checkpoint": True}
 
 
 def event_schedule(world, pilot):
@@ -124,14 +137,14 @@ def union_seconds(intervals):
     return total
 
 
-def schedule(world, jobs, backup_paths, evidence, *, duration, deadlines):
+def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines):
     receipts = []
     pending = []
     with ExitStack() as exit_stack, evidence.open("x") as log:
-        slots = [exit_stack.enter_context(ProcessPoolExecutor(max_workers=1)) for _ in range(4)]
-        claims = [slot.submit(start_session, world, number) for number, slot in enumerate(slots)]
-        sessions = [future.result(timeout=60) for future in claims]
-        faults = fault_recovery(world, sessions)
+        sessions = [exit_stack.enter_context(Session(world, dots, number)) for number in range(4)]
+        slots = [exit_stack.enter_context(ThreadPoolExecutor(max_workers=1)) for _ in sessions]
+        claims = [start_session(world, session) for session in sessions]
+        faults = fault_recovery(world, sessions, claims, log)
         started = time.monotonic()
 
         def collect(future, job):
@@ -152,11 +165,13 @@ def schedule(world, jobs, backup_paths, evidence, *, duration, deadlines):
                     pending.remove((future, earlier))
             log.write(json.dumps({"dispatch": job}) + "\n")
             log.flush()
-            pending.append((slots[job[1]].submit(timed_operation, world, job, backup_paths), job))
+            pending.append((slots[job[1]].submit(timed_operation, world, job, backup_paths, sessions), job))
         for future, job in pending:
             collect(future, job)
         time.sleep(max(0, started + duration - time.monotonic()))
         elapsed = time.monotonic() - started
+        require(all(session.connected and session.process.poll() is None for session in sessions),
+                "a live fixture session disconnected during the healthy window")
     mutation_receipts = [item for item in receipts if item["kind"] in KINDS]
     completed = sum(item["ack"] <= started + duration for item in mutation_receipts)
     intervals = [
@@ -166,7 +181,7 @@ def schedule(world, jobs, backup_paths, evidence, *, duration, deadlines):
     obstruction = sum(union_seconds(client) for client in intervals)
     require(obstruction / (2 * elapsed) <= 0.05, "connected obstruction exceeded five percent")
     return {
-        "sessions": sessions, "faults": faults, "seconds": elapsed,
+        "sessions": claims, "faults": faults, "seconds": elapsed,
         "commits_inside_window": completed, "commits_in_drain": len(mutation_receipts) - completed,
         "commits_per_minute": len(mutation_receipts) * 60 / elapsed,
         "correlated_reads": sum(len(item["reads"]) for item in mutation_receipts),

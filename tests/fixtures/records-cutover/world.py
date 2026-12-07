@@ -6,6 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from host_state import create_parks, restore_state, save_state, snapshot, transfer_parks
+
+
+FROZEN_INPUTS = ("drafts", "conflicts", "parks", "claims", "retention journals")
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -20,8 +24,14 @@ def validate_inventory(expected, actual):
     require(actual["projects"] == expected["projects"], "project pairing inventory changed")
     require(actual["durable_refs"] == expected["durable_refs"], "durable ref inventory changed")
     require(actual["legacy_indexes"] == expected["legacy_indexes"], "legacy index evidence changed")
+    require(set(actual["unresolved"]) == set(FROZEN_INPUTS), "incomplete writer-freeze observations")
     for name, entries in actual["unresolved"].items():
         require(not entries, f"unresolved {name}")
+
+
+def validate_rollback(expected, observed):
+    for key in ("head", "index_patch", "draft", "staged"):
+        require(expected[key] == observed[key], f"rollback lost {key}")
 
 
 class World:
@@ -31,6 +41,7 @@ class World:
         self.old = self.root / "synced" / "records"
         self.authority = self.root / "authority" / "records"
         self.archive = self.root / "archive" / "records"
+        self.replica = self.root / "client" / "legacy-image"
         self.code = self.root / "code"
         self.host = Path("/proc/sys/kernel/hostname").read_text().strip()
         self.roles = {role: self.environment(role) for role in ("authority", "client")}
@@ -44,11 +55,13 @@ class World:
         return {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "HOME": str(home),
+            "USER": "fixture",
+            "TASKS_OWNER": "fixture",
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_STATE_HOME": str(home / "state"),
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CEILING_DIRECTORIES": str(self.root),
+            "GIT_CEILING_DIRECTORIES": str(self.root.parent),
             "GIT_AUTHOR_NAME": "Records fixture",
             "GIT_AUTHOR_EMAIL": "records@example.invalid",
             "GIT_COMMITTER_NAME": "Records fixture",
@@ -95,7 +108,7 @@ class World:
         rows = [
             "version = 1", f"host = {json.dumps(self.host)}",
             f"authority_host = {json.dumps(authority)}",
-            f"retired_roots = [{json.dumps(str(self.old))}, {json.dumps(str(self.archive))}]",
+            f"retired_roots = {json.dumps([str(self.old), str(self.archive), str(self.replica)])}",
         ]
         for prefix in prefixes:
             checkout = self.code / prefix
@@ -110,10 +123,12 @@ class World:
         catalogue = self.tasks(role, self.root, "resolve", "--all")["results"]
         return sorted(
             row["prefix"] for row in catalogue
-            if row.get("entry") and Path(row["entry"]["records"]).is_relative_to(records_root)
+            if row["status"] == "resolved" and row.get("entry")
+            and Path(row["entry"]["records"]).is_relative_to(records_root)
         )
 
     def prepare(self, prefixes):
+        self.moved = set(prefixes)
         self.init_repo(self.old)
         for prefix in [*prefixes, "local", "linked"]:
             checkout = self.code / prefix
@@ -130,6 +145,15 @@ class World:
             else:
                 options = () if prefix == "local" else ("--records", self.old)
                 self.tasks("authority", checkout, "init", "--prefix", prefix, *options)
+                if prefix == "local" or prefix == prefixes[0]:
+                    config = ((checkout if prefix == "local" else self.old / prefix)
+                              / "tasks/.config.toml")
+                    config.write_text('profile = "work"\n' + config.read_text())
+        if "lore" in prefixes:
+            (self.old / "lore/profiles.toml").write_text(
+                '[profile.work]\ngit_identity = "Records fixture <records@example.invalid>"\n'
+                'gh_account = "fixture-work"\n'
+            )
         if len(prefixes) == 43:
             for prefix in prefixes[-2:]:
                 config = self.old / prefix / "tasks/.config.toml"
@@ -137,19 +161,29 @@ class World:
                     out.write('\n[retired]\ndate = "2026-01-01"\nreason = "fixture history"\n')
         first = self.code / prefixes[0]
         self.task_id = self.tasks("authority", first, "add", "Fixture workload")["id"]
+        for prefix in prefixes:
+            self.tasks("client", self.code / prefix, "init", "--prefix", prefix, "--records", self.old)
+        self.tasks("client", self.code / "local", "init", "--prefix", "local")
+        self.tasks("client", self.root / "overlay", "init", "--prefix", "linked",
+                   "--checkout", self.code / "linked")
+        self.parks = create_parks(self, prefixes[1])
         self.commit(self.old, "chore: freeze source")
         # Pushing main cannot make this separate commit or its document reachable.
         blob = self.git(self.old, "hash-object", "-w", "--stdin", input="Pinned private evidence\n")
         tree = self.git(self.old, "mktree", input=f"100644 blob {blob}\tpin.txt\n")
         self.pin = self.git(self.old, "commit-tree", tree, input="Private fixture pin\n")
         self.git(self.old, "update-ref", "refs/heads/private-pin", self.pin)
-        self.registry("client").parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.registry("authority"), self.registry("client"))
+        self.git(self.root, "clone", "-q", "--no-local", str(self.old), str(self.replica))
+        self.assert_repo(self.replica)
         saved = self.root / "preimages"
         saved.mkdir()
+        state = {role: snapshot(self, role) for role in self.roles}
         for role in self.roles:
             shutil.copyfile(self.registry(role), saved / f"{role}-projects.toml")
-            shutil.copyfile(self.old / ".git/index", saved / f"{role}-index")
+            source = self.old if role == "authority" else self.replica
+            shutil.copyfile(source / ".git/index", saved / f"{role}-index")
+            save_state(self, role, saved / f"{role}-state")
+            (saved / f"{role}-state.json").write_text(json.dumps(state[role], sort_keys=True))
         return {
             "version": 1,
             "source": str(self.old), "candidate": str(self.authority),
@@ -157,7 +191,11 @@ class World:
             "projects": self.pairing_inventory("authority", self.old),
             "durable_refs": {"refs/heads/private-pin": self.pin},
             "legacy_indexes": self.legacy_indexes(),
-            "registries": {role: digest(saved / f"{role}-projects.toml") for role in self.roles},
+            "host_state": {role: digest(saved / f"{role}-state.json") for role in self.roles},
+            "state_files": self.saved_state_files(),
+            "old_tips": {name: self.git(source, "rev-parse", "HEAD") for name, source in
+                         (("authority", self.old), ("client", self.replica))},
+            "registries": self.preimage_digests("projects.toml"),
             "checkouts": {prefix: self.git(self.code / prefix, "rev-parse", "HEAD")
                           for prefix in [*prefixes, "local", "linked"]},
             "routes": {prefix: "authority" for prefix in prefixes}
@@ -170,7 +208,45 @@ class World:
             for path in sorted((self.root / "preimages").glob("*-index"))
         }
 
+    def preimage_digests(self, filename):
+        saved = self.root / "preimages"
+        return {role: digest(saved / f"{role}-{filename}") for role in self.roles}
+
+    def saved_state_files(self):
+        return {str(path.relative_to(self.root / "preimages")): digest(path)
+                for state in (self.root / "preimages").glob("*-state")
+                for path in state.rglob("*") if path.is_file()}
+
+    def observe_frozen(self):
+        states = {role: snapshot(self, role) for role in self.roles}
+        drafts = []
+        conflicts = []
+        for source in (self.old, self.replica):
+            drafts.extend(self.git(source, "status", "--porcelain", "--untracked-files=all").splitlines())
+            conflicts.extend(path for path in self.git(source, "ls-files").splitlines()
+                             if "conflicted copy" in path.lower())
+            conflicts.extend(str(path.relative_to(source)) for path in source.rglob("*")
+                             if path.is_file() and "conflicted copy" in path.name.lower())
+        return {
+            "drafts": drafts,
+            "conflicts": conflicts,
+            "parks": [row["id"] for state in states.values() for row in state["parks"]
+                      if row["id"].split("-", 1)[0] in self.moved
+                      if row.get("park", {}).get("validity", {}).get("status") in {"invalidated", "unknown"}],
+            "claims": [row["id"] for state in states.values() for row in state["claims"]
+                       if row["prefix"] in self.moved and row["live"]],
+            "retention journals": [name for state in states.values() for name, status in state["journals"].items()
+                                   if status != "complete"],
+        }
+
     def restore_candidate(self, frozen):
+        unresolved = self.observe_frozen()
+        validate_inventory(frozen, frozen | {"unresolved": unresolved})
+        require(self.preimage_digests("projects.toml") == frozen["registries"], "registry preimage changed")
+        require(self.preimage_digests("state.json") == frozen["host_state"], "host state preimage changed")
+        require(self.saved_state_files() == frozen["state_files"], "raw host state preimage changed")
+        for role, root in (("authority", self.old), ("client", self.replica)):
+            require(self.git(root, "rev-parse", "HEAD") == frozen["old_tips"][role], "old records tip changed")
         self.git(self.root, "clone", "-q", "--no-local", str(self.old), str(self.authority))
         self.assert_repo(self.authority)
         self.git(self.authority, "update-ref", "refs/heads/private-pin", self.pin)
@@ -185,7 +261,7 @@ class World:
             "durable_refs": {"refs/heads/private-pin": self.git(
                 self.authority, "rev-parse", "refs/heads/private-pin")},
             "legacy_indexes": self.legacy_indexes(),
-            "unresolved": {"drafts": [], "conflicts": [], "parks": [], "claims": [], "retention journals": []},
+            "unresolved": unresolved,
         }
         validate_inventory(frozen, actual)
         if self.git(self.authority, "status", "--porcelain"):
@@ -194,6 +270,11 @@ class World:
         self.old.rename(self.archive)
         for role in self.roles:
             self.enrollment(role, frozen["projects"])
+        transfer_parks(self, self.parks, require)
+        require(not self.tasks("authority", self.root, "claims")["claims"],
+                "old claim liveness reached the authority")
+        self.authority_before_reopen = self.rollback_input(self.authority)
+        self.state_before_cutover = {key: frozen[key] for key in ("registries", "state_files")}
         return actual
 
     def verify_routes(self, frozen):
@@ -209,14 +290,35 @@ class World:
         self.tasks("client", self.code / "local", "check")
         self.tasks("client", self.code / "linked", "check")
 
-    def restore_old(self, *, keep_new_writes):
+    def restore_old(self, rollback=None):
+        expected = rollback if rollback is not None else self.authority_before_reopen
+        validate_rollback(expected, self.rollback_input(self.authority))
+        require(self.preimage_digests("projects.toml") == self.state_before_cutover["registries"],
+                "registry rollback preimage changed")
+        require(self.saved_state_files() == self.state_before_cutover["state_files"],
+                "host rollback preimage changed")
         self.archive.rename(self.old)
-        if keep_new_writes:
+        if rollback is not None:
             self.git(self.old, "fetch", "-q", str(self.authority), "main")
             self.git(self.old, "merge", "--ff-only", "FETCH_HEAD")
-            shutil.copyfile(self.authority / "draft.txt", self.old / "draft.txt")
+            if expected["index_patch"]:
+                self.git(self.old, "apply", "--cached", "-", input=expected["index_patch"] + "\n")
+            for name in ("draft", "staged"):
+                if expected[name] is not None:
+                    filename = name + ".txt"
+                    shutil.copyfile(self.authority / filename, self.old / filename)
+            validate_rollback(expected, self.rollback_input(self.old))
         for role in self.roles:
             path = self.registry(role)
             for item in ("records-route.enrolled", "records-route.toml"):
                 path.with_name(item).unlink()
             shutil.copyfile(self.root / "preimages" / f"{role}-projects.toml", path)
+            restore_state(self, role, self.root / "preimages" / f"{role}-state")
+
+    def rollback_input(self, source):
+        def content(name):
+            path = source / f"{name}.txt"
+            return digest(path) if path.is_file() else None
+        return {"head": self.git(source, "rev-parse", "HEAD"),
+                "index_patch": self.git(source, "diff", "--cached", "--binary"),
+                "draft": content("draft"), "staged": content("staged")}

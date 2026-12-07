@@ -54,7 +54,8 @@ def verify(hostkit):
             case.f.git(repo, "update-ref", "-d", retention.REF_PREFIX + stamp)
         status, output = case.coordinated(prune=True)
         case.assertEqual(status, 0, output)
-        case.assertEqual([journal["state"] for journal in case.journals()], ["complete"])
+        complete = case.journals()
+        case.assertEqual([journal["state"] for journal in complete], ["complete"])
 
         archive = case.f.base / "archive-records"
         case.repo.rename(archive)
@@ -73,7 +74,8 @@ def verify(hostkit):
         status, output = case.coordinated(prune=False)
         case.assertEqual(status, 0, output)
         return {"mixed_journal": "settled before exclusion", "peer_inventories": 2,
-                "legacy_index_verified": True, "ordinary_scope_retained": True}
+                "legacy_index_verified": True, "ordinary_scope_retained": True,
+                "interrupted": journals[0], "settled": complete[0]}
     finally:
         case.doCleanups()
 

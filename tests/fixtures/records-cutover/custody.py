@@ -23,9 +23,20 @@ def check_custody(tasks, ops, dots, lore, tt):
         attached = world.tasks("authority", world.code / "p00", "attach", world.task_id,
                                source, "--caption", "fixture attachment custody")
         require(attached["files"][0]["name"] == source.name, "attachment registration failed")
-        frozen["main"] = world.git(world.old, "rev-parse", "HEAD")
+        history = world.code / "history"
+        world.init_repo(history)
+        (history / "README.md").write_text("# Historic fixture\n")
+        world.commit(history, "test: historical checkout")
+        world.tasks("authority", history, "init", "--prefix", "history", "--records", world.old)
+        world.tasks("authority", world.root, "unregister", "history")
+        frozen["main"] = world.commit(world.old, "test: preserve catalogue-only entry")
+        frozen["old_tips"]["authority"] = frozen["main"]
         world.restore_candidate(frozen)
         install_candidates(world, ops, dots, lore, tt)
+        catalogue = world.tasks("authority", world.root, "resolve", "--all")["results"]
+        historic = next(row for row in catalogue if row["prefix"] == "history")
+        require(historic["status"] == "unregistered" and historic.get("entry"),
+                "catalogue-only records were lost or registered")
         received = world.authority / "p00" / "tasks" / "files" / world.task_id / source.name
         verify_handoff(received, checksum)
         source.write_text("unverified replacement\n")
@@ -70,7 +81,8 @@ def check_custody(tasks, ops, dots, lore, tt):
         world.run("client", world.code / "linked", "git", "-c", "hook.index-health.enabled=false",
                   "commit", "--allow-empty", "-qm", "test: tracked independent commit")
         return {"ordinary_attachment_sha256": checksum, "handoff_refused": True, "legacy_refusals": 3,
-                "managed_linked_commit": True, "queue_and_blocker_reads": True}
+                "managed_linked_commit": True, "queue_and_blocker_reads": True,
+                "catalogue_history_preserved": True}
 
 
 if __name__ == "__main__":
