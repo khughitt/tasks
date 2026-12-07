@@ -241,3 +241,186 @@ fn staging_with_alternate_object_storage_is_refused() {
     .unwrap();
     p.refuse("alternate object storage");
 }
+
+#[test]
+fn a_remote_main_deleted_before_advertisement_is_not_recreated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Publisher::new();
+    p.publish();
+    let receipt = fs::read(p.state.join("push.json")).unwrap();
+    p.commit(&p.source, "chore: incoming records");
+    let wrapper = p.env.fake_bin().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = push ]; then
+        target="$FIXTURE_RACING_REMOTE"
+        [ "$(/bin/git -C "$target" rev-parse --show-toplevel)" = "$target" ] &&
+        [ "$(/bin/git -C "$target" rev-parse --absolute-git-dir)" = "$target/.git" ] &&
+        /bin/git -C "$target" update-ref -d refs/heads/main || exit 1
+        break
+    fi
+done
+exec /bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = p
+        .command()
+        .env("FIXTURE_RACING_REMOTE", &p.remote)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let advertised = git_fixture::command(p.env.home.path(), &p.remote)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
+        .status()
+        .unwrap();
+    assert!(!advertised.success());
+    assert_eq!(fs::read(p.state.join("push.json")).unwrap(), receipt);
+}
+
+#[test]
+fn warm_staging_does_not_mask_a_missing_source_blob() {
+    let p = Publisher::new();
+    fs::write(p.source.join("record.md"), "committed task bytes").unwrap();
+    p.git(&p.source, &["add", "record.md"]);
+    p.commit(&p.source, "chore: staged copy of a task blob");
+    let blob = p.git(&p.source, &["rev-parse", "HEAD:record.md"]);
+    p.publish();
+    let receipt = fs::read(p.state.join("push.json")).unwrap();
+    fs::remove_file(
+        p.source
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]),
+    )
+    .unwrap();
+
+    p.refuse("source connectivity");
+    assert_eq!(fs::read(p.state.join("push.json")).unwrap(), receipt);
+}
+
+#[test]
+fn a_git_config_rewrite_during_publication_cannot_redirect_the_transfer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Publisher::new();
+    let unauthorized = p.env.home.path().join("second-remote");
+    fs::create_dir(&unauthorized).unwrap();
+    p.git(&unauthorized, &["init", "-q", "-b", "main"]);
+    git_fixture::assert_repo(p.env.home.path(), &unauthorized);
+    p.git(
+        &unauthorized,
+        &["config", "receive.denyCurrentBranch", "ignore"],
+    );
+    let original = p.tip(&p.remote);
+    let committed = p.commit(&p.source, "chore: publish to the approved remote");
+    let config = p.env.home.path().join("shared.gitconfig");
+    fs::write(&config, "").unwrap();
+    let wrapper = p.env.fake_bin().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = push ]; then
+        /bin/git config --file "$FIXTURE_CONFIG" --add "url.$FIXTURE_OTHER.insteadOf" "$FIXTURE_APPROVED"
+        break
+    fi
+done
+exec /bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = p
+        .command()
+        .env("FIXTURE_CONFIG", &config)
+        .env(
+            "FIXTURE_OTHER",
+            format!("file://{}", unauthorized.display()),
+        )
+        .env("FIXTURE_APPROVED", p.url())
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_ne!(original, committed);
+    assert_eq!(p.tip(&p.remote), committed);
+    let unauth_ref = git_fixture::command(p.env.home.path(), &unauthorized)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
+        .status()
+        .unwrap();
+    assert!(!unauth_ref.success());
+}
+
+#[test]
+fn a_recovered_publisher_reports_the_previous_confirmation_age() {
+    let p = Publisher::new();
+    let mut prior = p.publish();
+    let receipt = p.state.join("push.json");
+    prior["checked_at"] = "2000-01-01T00:00:00Z".into();
+    fs::write(receipt, serde_json::to_vec(&prior).unwrap()).unwrap();
+
+    let out = p.command().output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        result["previous_confirmation_age_seconds"]
+            .as_i64()
+            .unwrap()
+            > 1_000_000
+    );
+}
+
+#[test]
+fn substituted_staging_refs_do_not_write_into_the_source() {
+    use std::os::unix::fs::symlink;
+
+    let p = Publisher::new();
+    p.publish();
+    let stage_refs = p.state.join("stage.git/refs");
+    fs::rename(&stage_refs, p.state.join("saved-refs")).unwrap();
+    let source_refs = p.source.join(".git/refs");
+    symlink(&source_refs, &stage_refs).unwrap();
+
+    let out = p.command().output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(!source_refs.join("records-publish/candidate").exists());
+}
+
+#[test]
+fn the_ref_guard_preserves_the_source_pre_push_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Publisher::new();
+    let old = p.tip(&p.remote);
+    p.commit(&p.source, "chore: source policy rejects this commit");
+    let hook = p.source.join(".git/hooks/pre-push");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+[ "$1" = origin ] || exit 1
+read -r local_ref local_oid remote_ref old_oid || exit 1
+[ "$remote_ref" = refs/heads/main ] || exit 1
+printf '%s\n' "$old_oid" > "$FIXTURE_HOOK_RECEIPT"
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let hook_receipt = p.state.join("source-hook-ran");
+    let out = p
+        .command()
+        .env("FIXTURE_HOOK_RECEIPT", &hook_receipt)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(hook_receipt).unwrap().trim(), old);
+    assert_eq!(p.tip(&p.remote), old);
+}

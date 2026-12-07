@@ -641,7 +641,13 @@ fn append_actions<'a>(
 
 pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Layout) -> String {
     match out {
-        Output::RecordsPush(out) => format!("{} {} {}", out.status, out.reference, out.revision),
+        Output::RecordsPush(out) => {
+            let mut result = format!("{} {} {}", out.status, out.reference, out.revision);
+            if let Some(seconds) = out.previous_confirmation_age_seconds {
+                result.push_str(&format!(" (previous confirmation {seconds}s ago)"));
+            }
+            result
+        }
         Output::RetainedMutation(out) => {
             serde_json::to_string_pretty(out).expect("retained mutation serializes")
         }

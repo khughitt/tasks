@@ -19,16 +19,20 @@ private `origin`. Use non-interactive Git authentication. Keep credentials in
 the host credential configuration.
 
 The runner pins committed `main`, imports it into its private bare Git directory,
-and verifies local connectivity. Git's pre-push policy sees the source checkout
+and verifies connectivity in both source and staging. Git's pre-push policy sees the source checkout
 identity while its object and tracking operations use staging. The runner
-checks the effective URL in both contexts, sends only the pinned commit to
+checks the effective URL in both contexts and freezes transport configuration
+for the run. The pre-push guard checks the effective destination and the Git
+server’s advertised ref before sending only the pinned commit to
 `refs/heads/main` with normal fast-forward protection, and confirms the
 destination independently after the push. Drafts, tags, the source index
 and source tracking refs stay outside the transfer.
 
 A successful run writes `push.json` atomically in `state_dir` and returns the
 same JSON receipt. Version 1 contains `version`, `status` (`published` or
-`already-current`), `ref`, `revision`, and the UTC `checked_at` time.
+`already-current`), `ref`, `revision`, and the UTC `checked_at` time. After the first receipt, the result
+includes `previous_confirmation_age_seconds`. Failed attempts include that
+age in the error when a prior receipt exists.
 A rejected or unconfirmed push preserves the previous receipt. The failure
 names the Git phase and exit status. After a timeout or refused update, inspect
 the source and remote tips and the applicable hook or authentication policy

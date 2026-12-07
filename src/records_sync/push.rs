@@ -1,5 +1,6 @@
 //! Import and publish one committed main revision from private Git staging.
 
+use super::transport::{FrozenConfig, write_push_guard};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -27,6 +28,8 @@ pub(crate) struct PushReceipt {
     pub(crate) reference: &'static str,
     pub(crate) revision: String,
     checked_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) previous_confirmation_age_seconds: Option<i64>,
 }
 
 fn git(dir: &Path) -> Command {
@@ -53,7 +56,7 @@ fn git(dir: &Path) -> Command {
     cmd
 }
 
-fn read(cmd: &mut Command, phase: &str) -> Result<String> {
+pub(super) fn read(cmd: &mut Command, phase: &str) -> Result<String> {
     let out = cmd.output().map_err(|error| {
         Error::Io(format!(
             "records push {phase}: cannot run bounded Git: {error}"
@@ -172,6 +175,29 @@ impl PushConfig {
         Ok(file)
     }
 
+    fn previous_confirmation_age(&self) -> Result<Option<i64>> {
+        #[derive(Deserialize)]
+        struct PriorConfirmation {
+            checked_at: String,
+        }
+        let bytes = match fs::read(self.state_dir.join("push.json")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let receipt: PriorConfirmation = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Validation("records push: invalid previous confirmation".into()))?;
+        let time = ::time::OffsetDateTime::parse(
+            &receipt.checked_at,
+            &::time::format_description::well_known::Rfc3339,
+        )
+        .map_err(|_| {
+            Error::Validation("records push: invalid previous confirmation time".into())
+        })?;
+        let seconds = (::time::OffsetDateTime::now_utc() - time).whole_seconds();
+        Ok(Some(seconds.max(0)))
+    }
+
     fn stage(&self, object_format: &str) -> Result<PathBuf> {
         let stage = self.state_dir.join("stage.git");
         if !stage.exists() {
@@ -183,6 +209,7 @@ impl PushConfig {
                 "initialize staging",
             )?;
         }
+        require_private_tree(&stage)?;
         if stage.canonicalize()? != stage
             || read(
                 git(&stage).args(["rev-parse", "--is-bare-repository"]),
@@ -213,6 +240,31 @@ impl PushConfig {
                 }
             }
         }
+        let local = read(
+            git(&stage).args([
+                "config",
+                "--local",
+                "--no-includes",
+                "--name-only",
+                "--list",
+            ]),
+            "verify staging config",
+        )?;
+        if local.lines().any(|name| {
+            !matches!(
+                name,
+                "core.repositoryformatversion"
+                    | "core.filemode"
+                    | "core.bare"
+                    | "extensions.objectformat"
+                    | "remote.origin.url"
+                    | "remote.origin.pushurl"
+            )
+        }) {
+            return Err(Error::Config(
+                "records push: staging contains unexpected Git configuration".into(),
+            ));
+        }
         check(
             git(&stage).args([
                 "config",
@@ -237,7 +289,26 @@ impl PushConfig {
     }
 }
 
-fn bound_stage(config: &PushConfig, stage: &Path, hooks_path: &str) -> Command {
+fn require_private_tree(root: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(root)?;
+    if metadata.file_type().is_symlink() || (metadata.is_file() && metadata.nlink() != 1) {
+        return Err(Error::Config(
+            "records push: staging contains a symbolic or hard link".into(),
+        ));
+    }
+    if metadata.is_dir() {
+        for child in fs::read_dir(root)? {
+            require_private_tree(&child?.path())?;
+        }
+    } else if !metadata.is_file() {
+        return Err(Error::Config(
+            "records push: staging contains an unexpected filesystem entry".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn bound_stage(config: &PushConfig, stage: &Path, hooks_path: &Path) -> Command {
     let mut cmd = git(&config.source);
     // The pre-push policy sees the registered records checkout. Its object operations
     // use the private Git directory, which also receives all tracking/ref updates.
@@ -251,8 +322,10 @@ fn bound_stage(config: &PushConfig, stage: &Path, hooks_path: &str) -> Command {
             "-c",
             "remote.origin.mirror=false",
             "-c",
+            "http.followRedirects=false",
+            "-c",
         ])
-        .arg(format!("core.hooksPath={hooks_path}"));
+        .arg(format!("core.hooksPath={}", hooks_path.display()));
     cmd
 }
 
@@ -277,6 +350,16 @@ fn remote_tip(mut cmd: Command) -> Result<String> {
 pub(crate) fn push(path: &Path) -> Result<PushReceipt> {
     let config = PushConfig::load(path)?;
     let _lock = config.lock()?;
+    let age = config.previous_confirmation_age()?;
+    publish(&config, age).map_err(|error| match age {
+        Some(seconds) => Error::Validation(format!(
+            "{error}. Previous confirmation age {seconds} seconds"
+        )),
+        None => error,
+    })
+}
+
+fn publish(config: &PushConfig, age: Option<i64>) -> Result<PushReceipt> {
     let source = &config.source;
     let top = read(
         git(source).args(["rev-parse", "--show-toplevel"]),
@@ -299,12 +382,29 @@ pub(crate) fn push(path: &Path) -> Result<PushReceipt> {
     } else {
         "sha256"
     };
+    check(
+        git(source).args([
+            "rev-list",
+            "--objects",
+            "--missing=error",
+            "--no-object-names",
+            &revision,
+        ]),
+        "verify source connectivity",
+    )?;
     let stage = config.stage(format)?;
     let hooks = read(
         git(source).args(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
         "resolve source hooks",
     )?;
-    let stage_command = || bound_stage(&config, &stage, hooks.trim_end_matches('\n'));
+    let source_hooks = Path::new(hooks.trim_end_matches('\n'));
+    let guarded_hooks = write_push_guard(&stage)?;
+    let frozen = FrozenConfig::capture(bound_stage(config, &stage, &guarded_hooks))?;
+    let stage_command = || {
+        let mut cmd = bound_stage(config, &stage, &guarded_hooks);
+        frozen.apply(&mut cmd);
+        cmd
+    };
     require_origin(stage_command(), &config.origin)?;
     require_push_origin(stage_command(), &config.origin)?;
     check(
@@ -330,6 +430,12 @@ pub(crate) fn push(path: &Path) -> Result<PushReceipt> {
     } else {
         let outcome = check(
             stage_command()
+                .env("TASKS_RECORDS_EXPECTED_DESTINATION", &config.origin)
+                .env("TASKS_RECORDS_EXPECTED_MAIN", &before)
+                .env(
+                    "TASKS_RECORDS_SOURCE_PRE_PUSH",
+                    source_hooks.join("pre-push"),
+                )
                 .args(["push", "--no-follow-tags", "origin"])
                 .arg(format!("{revision}:{MAIN}")),
             "publish via fast-forward and pre-push policy",
@@ -357,6 +463,7 @@ pub(crate) fn push(path: &Path) -> Result<PushReceipt> {
         reference: MAIN,
         revision,
         checked_at,
+        previous_confirmation_age_seconds: age,
     };
     crate::repo::atomic_write(
         &config.state_dir.join("push.json"),
