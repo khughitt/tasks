@@ -38,7 +38,12 @@ fn add_with_tldr_and_long_title_writes_titles_format() {
 fn add_without_new_keys_stays_format_1() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
-    let id = id_of(env.json(&sci, &["add", "Plain"]));
+    let out = env.json(&sci, &["add", "Plain"]);
+    assert!(
+        out["warnings"].to_string().contains("tldr_missing"),
+        "{out}"
+    );
+    let id = id_of(out);
     let text = record(&sci, &id);
     assert!(!text.contains("\nformat:"), "{text}");
     let task = &env.json(&sci, &["show", &id])["task"];
@@ -62,15 +67,74 @@ fn edit_no_tldr_keeps_format() {
 }
 
 #[test]
-fn edit_title_unbounded() {
+fn title_limit_counts_display_cells_on_add_and_edit() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
-    let id = id_of(env.json(&sci, &["add", "T"]));
-    let long = "w".repeat(120);
-    env.json(&sci, &["edit", &id, "--title", &long]);
+    let boundary = "界".repeat(24);
+    let long = format!("{boundary}a");
+    let id = id_of(env.json(&sci, &["add", &boundary, "--source", "request"]));
+    assert_eq!(
+        env.fail(
+            &sci,
+            &[
+                "add",
+                &long,
+                "--source",
+                "request",
+                "--long-title",
+                &boundary
+            ]
+        ),
+        "title_too_long"
+    );
+    assert_eq!(
+        env.fail(&sci, &["edit", &id, "--title", &long]),
+        "title_too_long"
+    );
     assert_eq!(
         env.json(&sci, &["show", &id])["task"]["title"],
-        long.as_str()
+        boundary.as_str()
+    );
+}
+
+#[test]
+fn check_reports_title_drift_on_open_records() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let open = id_of(env.json(&sci, &["add", "Open"]));
+    let closed = id_of(env.json(&sci, &["add", "Closed"]));
+    env.json(&sci, &["done", &closed, "Finished"]);
+    for (id, title) in [(&open, "Open"), (&closed, "Closed")] {
+        let text = record(&sci, id).replace(
+            &format!("title: {title}\n"),
+            &format!("title: {}\n", "界".repeat(25)),
+        );
+        std::fs::write(sci.join(format!("tasks/{id}.md")), text).unwrap();
+    }
+    env.json(&sci, &["edit", &open, "--priority", "1"]);
+    let check = env.check(&sci);
+    let drift: Vec<_> = check["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|warning| {
+            matches!(
+                warning["kind"].as_str(),
+                Some("title_too_long" | "tldr_missing")
+            )
+        })
+        .collect();
+    assert_eq!(drift.len(), 2, "{check}");
+    assert!(drift.iter().all(|warning| warning["id"] == open.as_str()));
+    assert!(
+        drift
+            .iter()
+            .any(|warning| warning["kind"] == "title_too_long")
+    );
+    assert!(
+        drift
+            .iter()
+            .any(|warning| warning["kind"] == "tldr_missing")
     );
 }
 
@@ -240,6 +304,54 @@ fn feedback_recurrence_matches_long_title() {
 }
 
 #[test]
+fn feedback_validates_summary_and_matches_long_title_on_write() {
+    let (env, target, reporter) = feedback_env();
+    let full = "Listing output is too slow to use on larger projects";
+    let file = |title, long_title| {
+        env.json(
+            &reporter,
+            &[
+                "feedback",
+                "--project",
+                "tasks",
+                title,
+                "--category",
+                "friction",
+                "--long-title",
+                long_title,
+            ],
+        )
+    };
+    assert_eq!(
+        env.fail(
+            &reporter,
+            &[
+                "feedback",
+                "--project",
+                "tasks",
+                full,
+                "--category",
+                "friction",
+            ]
+        ),
+        "title_too_long"
+    );
+    let first = file("Slow listings", full);
+    assert_eq!(first["action"], "created");
+    assert!(
+        first["warnings"].to_string().contains("tldr_missing"),
+        "{first}"
+    );
+    let id = id_of(first);
+    let again = file("Large project listings", full);
+    assert_eq!(again["action"], "recurred", "{again}");
+    assert_eq!(again["id"], id.as_str());
+    let task = &env.json(&target, &["show", &id])["task"];
+    assert_eq!(task["title"], "Slow listings");
+    assert_eq!(task["long_title"], full);
+}
+
+#[test]
 fn search_matches_long_title_and_tldr() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
@@ -352,8 +464,8 @@ fn json_rows_carry_long_title_and_tldr() {
     assert_keys(&env.json(&sci, &["list"]), &leaf, "list");
     assert_keys(&env.json(&sci, &["tree"]), &goal, "tree");
     let prime = env.json(&sci, &["prime"]);
-    assert_keys(&prime, &lane, "prime lanes");
-    assert_keys(&prime, &goal, "prime roadmap");
+    assert_keys(&prime["lanes"], &lane, "prime lanes");
+    assert_keys(&prime["roadmap"], &goal, "prime roadmap");
     assert_keys(&env.json(&sci, &["lanes"]), &lane, "lanes");
     assert_keys(&env.json(&sci, &["ready"]), &leaf, "ready");
     assert_keys(

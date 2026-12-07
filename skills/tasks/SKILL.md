@@ -64,6 +64,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
 
 ## Session protocol
 
+When filing a task or feedback, use a short title of up to 48 display cells and
+supply `--tldr` for its one-line description. Keep the full wording in `--long-title`.
+
 1. Start with `tasks --json prime --summary`. Read all warnings and halts. The first
    read samples lanes, roadmap, closeout, ready work, active work and parks. Check
    `summary.sections` for omissions. Use `tasks ready` or `tasks next` for eligible
@@ -1631,7 +1634,7 @@ fetch configuration, limits and binary-before-config rollout order.
 - **writing-plans** attaches with `tasks edit <id> --plan <topic>` and adds one child
   per `### Task N:` heading:
 
-      tasks add "<title>" --parent <id> --plan <topic> --step "Task N: <title>" --complexity <level> --process <value>
+      tasks add "<short title>" --tldr "<one-line outcome>" --parent <id> --plan <topic> --step "Task N: <full heading>" --complexity <level> --process <value>
 
   Choose both fields explicitly on every step child. Use `--process direct` when
   the reviewed plan settles the work; a child that still needs design is planned.
@@ -1647,7 +1650,7 @@ fetch configuration, limits and binary-before-config rollout order.
 A report about a project's tooling goes to the project that owns it, from any checkout or
 from outside every project, in one command:
 
-    tasks feedback --project <owner> "<one line about the tool>" --category <friction|gap|idea|positive> [-b "<command, error kind, what you expected>"]
+    tasks feedback --project <owner> "<short title>" --tldr "<one line about the tool>" --category <friction|gap|idea|positive> [--long-title "<full wording>"] [-b "<command, error kind, what you expected>"]
 
 File it at the moment it happens: the tool got in the way (`friction`), could not do
 something you needed (`gap`), gave you an idea (`idea`), or worked notably well

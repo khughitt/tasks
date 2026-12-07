@@ -131,6 +131,7 @@ pub fn run(
                 ));
             }
             super::finish(&mut ctx);
+            warn_missing_tldr(fields.tldr.is_none(), &mut ctx.warnings);
             return Ok(Output::Add(AddOut {
                 id: task.id.to_string(),
                 action: "reused".into(),
@@ -178,10 +179,17 @@ pub fn run(
     ctx.warnings.extend(warnings);
     ctx.warnings.extend(stamp_warnings);
     super::finish(&mut ctx);
+    warn_missing_tldr(fields.tldr.is_none(), &mut ctx.warnings);
     Ok(Output::Add(AddOut {
         id: task.id.to_string(),
         action: "created".into(),
         at: Some(at),
         warnings: ctx.warnings,
     }))
+}
+
+pub(super) fn warn_missing_tldr(missing: bool, warnings: &mut Vec<String>) {
+    if missing {
+        warnings.push(format!("tldr_missing: {}", crate::format::TLDR_MISSING));
+    }
 }

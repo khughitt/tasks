@@ -1885,7 +1885,7 @@ fn reconcile_degrades_over_cap_pending_manifest_to_kept_unknown() {
         "edit",
         &f.id,
         "--title",
-        "Reservation ended cleanly after cap-safe reconcile",
+        "Reservation ended after cap-safe reconcile",
     ]);
     assert_eq!(f.json(&["check"])["errors"], json!([]));
 }

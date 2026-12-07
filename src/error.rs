@@ -68,6 +68,8 @@ pub enum Error {
     DecisionNotFound(String),
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    TitleTooLong(String),
     #[error("task {0} changed since it was read; refresh with tasks show --json")]
     TaskRevisionMismatch(String),
     #[error(
@@ -249,6 +251,7 @@ impl Error {
             Error::DecisionNotFound(detail) => Error::DecisionNotFound(detail + suffix),
             Error::ClaimFenceRefused(detail) => Error::ClaimFenceRefused(detail + suffix),
             Error::Validation(detail) => Error::Validation(detail + suffix),
+            Error::TitleTooLong(detail) => Error::TitleTooLong(detail + suffix),
             error @ (Error::TaskRevisionMismatch(_)
             | Error::TaskChildrenRevisionMismatch(_)
             | Error::TaskParentRevisionMismatch(_)) => error,
@@ -391,6 +394,7 @@ impl Error {
             Error::DecisionNotFound(_) => "decision_not_found",
             Error::ClaimFenceRefused(_) => "claim_fence_refused",
             Error::Validation(_) => "validation",
+            Error::TitleTooLong(_) => "title_too_long",
             Error::TaskRevisionMismatch(_) => "task_revision_mismatch",
             Error::TaskChildrenRevisionMismatch(_) => "task_children_revision_mismatch",
             Error::TaskParentRevisionMismatch(_) => "task_parent_revision_mismatch",

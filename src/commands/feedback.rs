@@ -92,7 +92,7 @@ pub fn writes_tag(task: &Task, tag: &str) -> bool {
 
 /// The input checks, run before any project is opened so that a bad category, summary, or
 /// body is reported the same way inside a project and outside every project.
-pub fn validate(summary: &str, category: &str, body: &str) -> Result<()> {
+pub fn validate(summary: &str, long_title: Option<&str>, category: &str, body: &str) -> Result<()> {
     if !CATEGORIES.contains(&category) {
         return Err(Error::Validation(format!(
             "category must be one of {}",
@@ -100,6 +100,10 @@ pub fn validate(summary: &str, category: &str, body: &str) -> Result<()> {
         )));
     }
     validate_line("summary", summary)?;
+    crate::format::validate_title_width(summary)?;
+    if let Some(long_title) = long_title {
+        validate_line("long_title", long_title)?;
+    }
     if crate::similarity::tokens(summary).is_empty() {
         return Err(Error::Validation(
             "summary needs at least one word of three or more letters or digits".into(),
@@ -118,11 +122,13 @@ pub fn run(
     category: String,
     body: String,
     tldr: Option<String>,
+    long_title: Option<String>,
     recur: Option<String>,
     new: bool,
     attribution: Attribution<'_>,
 ) -> Result<Output> {
     let from = format!("from:{reporter}");
+    let missing_tldr = tldr.is_none();
     ctx.project = locate_target(&ctx.registry, &project)?;
     // Only the target is locked, even when the reporter shares its prefix. Routing by the
     // name asked for lets a rename during the wait resolve through its alias, as before.
@@ -156,7 +162,8 @@ pub fn run(
                 .into_iter()
                 .filter(is_open_feedback)
                 .collect();
-            match crate::similarity::find(&summary, &candidates) {
+            let wanted = crate::similarity::title_tokens(&summary, long_title.as_deref());
+            match crate::similarity::find(&wanted, &candidates) {
                 Match::Exact(id) => Some((id, true)),
                 Match::None => None,
                 Match::Ambiguous(candidates) => {
@@ -179,6 +186,7 @@ pub fn run(
                 &id,
                 automatic,
                 &summary,
+                long_title.as_deref(),
                 &body,
                 &category,
                 &from,
@@ -194,6 +202,12 @@ pub fn run(
                     task.id, task.id
                 ));
             }
+            if long_title.is_some() {
+                ctx.warnings.push(format!(
+                    "--long-title sets only a new task's long title; {} recurred and keeps its own",
+                    task.id
+                ));
+            }
             (task, "recurred", at)
         }
         None => {
@@ -204,6 +218,7 @@ pub fn run(
                 summary,
                 body,
                 tldr,
+                long_title,
                 &category,
                 &from,
                 &stamp,
@@ -229,6 +244,7 @@ pub fn run(
             ctx.project.root.display()
         )
     });
+    super::add::warn_missing_tldr(missing_tldr, &mut ctx.warnings);
     Ok(Output::Feedback(FeedbackOut {
         id: task.id.to_string(),
         action: action.into(),
@@ -245,6 +261,7 @@ fn create(
     summary: String,
     body: String,
     tldr: Option<String>,
+    long_title: Option<String>,
     category: &str,
     from: &str,
     stamp: &super::Stamp,
@@ -255,10 +272,11 @@ fn create(
     let mut task = super::add::blank(target, summary, Status::Idea, agent)?;
     task.tags = vec!["feedback".into(), category.into(), from.into()];
     task.body = body;
-    if let Some(tldr) = tldr {
+    if tldr.is_some() || long_title.is_some() {
         crate::entries::promote_for_titles(&mut task)?;
-        task.tldr = Some(tldr);
     }
+    task.tldr = tldr;
+    task.long_title = long_title;
     task.origin = attribution.origin;
     let at = task.created.clone();
     super::append_occurrence_note(
@@ -280,6 +298,7 @@ fn recur_into(
     id: &TaskId,
     automatic: bool,
     summary: &str,
+    long_title: Option<&str>,
     body: &str,
     category: &str,
     from: &str,
@@ -298,7 +317,7 @@ fn recur_into(
     // The match was made against a snapshot. Every guarded read re-checks that the task
     // is still open feedback and, for an automatic match, still has the same title, so a
     // task that was closed, retagged, or renamed in between is never appended to.
-    let wanted = automatic.then(|| crate::similarity::tokens(summary));
+    let wanted = automatic.then(|| crate::similarity::title_tokens(summary, long_title));
     let (registry, shorthand) = (&ctx.registry, &ctx.shorthand);
     let eligible = move |task: &Task| -> Result<()> {
         super::guard_write(registry, shorthand, task)?;
@@ -309,7 +328,7 @@ fn recur_into(
             )));
         }
         if let Some(wanted) = &wanted
-            && crate::similarity::tokens(crate::similarity::match_text(task)) != *wanted
+            && !crate::similarity::matches_title(wanted, task)
         {
             return Err(Error::Validation(format!(
                 "{} was renamed since it matched; rerun",

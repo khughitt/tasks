@@ -599,6 +599,7 @@ pub struct EditArgs {
     /// Clear every reference entry.
     #[arg(long, conflicts_with_all = ["refs", "rm_refs"])]
     pub no_refs: bool,
+    /// A short title, at most 48 display cells.
     #[arg(long)]
     pub title: Option<String>,
     /// Clear the tldr.
@@ -888,6 +889,7 @@ pub enum Command {
     },
     /// Create a task.
     Add {
+        /// A short title, at most 48 display cells. Use --long-title for the full wording.
         title: String,
         /// Start as todo or as an idea.
         #[arg(
@@ -1333,6 +1335,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         /// The registered project that owns the tooling.
         #[arg(long, add = ArgValueCandidates::new(crate::complete::feedback_owners))]
         project: String,
+        /// A short feedback title, at most 48 display cells.
         summary: String,
         /// friction, gap, idea, or positive.
         #[arg(
@@ -1349,6 +1352,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         /// One line, at most 160 display cells, saying what the report is about.
         #[arg(long)]
         tldr: Option<String>,
+        /// The full wording for matching and for the record when creating a new task.
+        #[arg(long)]
+        long_title: Option<String>,
         /// Append to this open feedback task instead of matching titles.
         #[arg(
             long,
