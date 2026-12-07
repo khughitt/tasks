@@ -196,16 +196,15 @@ impl Route {
         self.retired_roots.iter().any(|root| path.starts_with(root))
     }
 
-    fn require_path(&self, path: &Path) -> Result<()> {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
+    fn require_path(&self, path: &Path) -> Result<PathBuf> {
+        let base = if path.is_absolute() {
+            PathBuf::from("/")
         } else {
-            std::env::current_dir()?.join(path)
+            std::env::current_dir()?
         };
-        if self.retired(&absolute) || self.retired(&normalize(&absolute)?) {
-            return Err(Error::RecordsOnTitan);
-        }
-        Ok(())
+        crate::locations::normalize_guarded(path, &base, |candidate| !self.retired(candidate))
+            .map_err(Error::Config)?
+            .ok_or(Error::RecordsOnTitan)
     }
 
     fn require_prefix(&self, prefix: &str) -> Result<()> {
@@ -222,11 +221,10 @@ impl Route {
     }
 
     fn require_checkout(&self, path: &Path) -> Result<()> {
-        self.require_path(path)?;
+        let path = self.require_path(path)?;
         if !self.remote_authority() {
             return Ok(());
         }
-        let path = normalize(path)?;
         let tree = match path.ancestors().find(|dir| dir.is_dir()) {
             Some(location) => GitTree::of(location)?,
             None => None,
@@ -248,7 +246,9 @@ impl Route {
         destination: Option<&Path>,
     ) -> Result<()> {
         match (operation, destination) {
-            (Operation::Maintenance, Some(path)) => self.require_path(path)?,
+            (Operation::Maintenance, Some(path)) => {
+                self.require_path(path)?;
+            }
             (Operation::Maintenance, None) => {
                 return Err(Error::Validation(
                     "records route maintenance requires --destination".into(),

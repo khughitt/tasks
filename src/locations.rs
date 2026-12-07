@@ -249,6 +249,16 @@ pub fn storage_state(root: &std::path::Path) -> std::io::Result<StorageState> {
 /// Absolute, with the longest existing ancestor canonicalized and the rest appended
 /// lexically. `..` after a missing component cannot be resolved and is refused.
 pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, String> {
+    Ok(normalize_guarded(path, base, |_| true)?.expect("the unguarded path cannot be refused"))
+}
+
+/// Check each path component against the caller's boundary before following it
+/// and again after resolving it. A refused component has no normalized result.
+pub(crate) fn normalize_guarded(
+    path: &Path,
+    base: &Path,
+    mut allowed: impl FnMut(&Path) -> bool,
+) -> std::result::Result<Option<PathBuf>, String> {
     use std::path::Component;
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -272,9 +282,13 @@ pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, Strin
             }
             Component::Normal(name) => {
                 out.push(name);
+                if !allowed(&out) {
+                    return Ok(None);
+                }
                 if !missing {
                     match out.canonicalize() {
-                        Ok(real) => out = real,
+                        Ok(real) if allowed(&real) => out = real,
+                        Ok(_) => return Ok(None),
                         Err(e)
                             if matches!(
                                 e.kind(),
@@ -289,7 +303,7 @@ pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, Strin
             }
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

@@ -1342,6 +1342,42 @@ fn route_reappeared_retired_path_cannot_claim_an_independent_store() {
 }
 
 #[test]
+fn route_refuses_a_retired_path_under_an_aliased_parent_before_init() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let revived = home.join("revived-target");
+    fs::create_dir(&revived).unwrap();
+    std::os::unix::fs::symlink(&revived, &route.old).unwrap();
+    let alias = home.join("synced-alias");
+    std::os::unix::fs::symlink(home, &alias).unwrap();
+    let destination = alias.join(route.old.file_name().unwrap());
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["records", "route", "--config"])
+            .arg(&route.policy)
+            .args(["--operation", "maintenance", "--destination"])
+            .arg(&destination)
+            .output()
+            .unwrap(),
+    );
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["init", "--prefix", "local", "--records"])
+            .arg(&destination)
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read_dir(&revived).unwrap().next().is_none());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+}
+
+#[test]
 fn route_missing_descriptor_after_enrollment_does_not_publish() {
     let route = RouteFixture::new();
     fs::remove_file(&route.policy).unwrap();
