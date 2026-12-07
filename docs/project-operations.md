@@ -81,6 +81,13 @@ unregistered path.
 
 ## Taking up synced records
 
+For a single-authority deployment, retire the former synced path before
+resuming writers. A client removes each moved registration with
+`tasks unregister` while writers are frozen and retains its identity in the
+host-local route descriptor. The authority re-pairs its active code checkouts
+to the new store. Keep independent registrations and retirements accounted for
+in the [cutover inventory](records-sync.md#freeze-and-bind-the-inventory).
+
 The registry is per host; the records stores are shared. Two commands bring a host
 up to date with what other hosts put in a store it already knows (the parent of a
 registered records entry; see `resolve --all`).

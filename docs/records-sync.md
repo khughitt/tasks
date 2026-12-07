@@ -2,6 +2,108 @@
 
 Type: guide; document types 1.
 
+## Rehearse cutover to a single records checkout
+
+Use disposable repositories and isolated host configuration to exercise the
+entire sequence before scheduling a live move. The live operator needs a
+separate grant for the exact paths, executables, remote destinations,
+writer freeze, service operations, retry allowance, and rollback. Keep the
+GitHub publisher and encrypted Drive job independently usable while the
+move is pending.
+
+### Freeze and bind the inventory
+
+1. Record the resolved checkout and installed binary for each host and profile.
+   Inventory the actual session start and resume paths, test recipes, Git
+   aliases, hooks, maintenance tools, document readers, and attachment routes.
+   Check both independent in-tree and linked routes. For an in-scope project,
+   the client starts its harness and editor on the authority through the
+   existing authenticated session. Record how each entry point is proved or
+   disabled. A required route with no controlled path blocks cutover.
+2. Freeze record writers and direct editors, registry automation, and index
+   sweep and retention on both hosts. Account for grants and every open claim
+   and park. Keep a quiesced claim as historical evidence. Re-establish an open
+   park only after checking the target host and worktree, quiet predicates,
+   revision pin, and linked decision against the new authority. Assign an owner
+   and repair action to an unresolved park.
+3. Pin both source views. Record the worktree and index, pending drafts and
+   conflict copies, active and retired project directories, task IDs, documents,
+   attachments, code checkout commits, registries, and host-local state.
+   Record every durable ref name, object ID, class, and consumer. Account for
+   the legacy index-recovery refs by class and preserve their full inventory,
+   saved indexes, and manifests. Recover a representative index in isolation.
+4. Inspect both retention journals. An incomplete or unknown batch that
+   includes records, including a mixed batch, stops the move. Under the
+   applicable retention grant, reconcile it with the recorded scopes and
+   verify its outcome before excluding the records repository. Retain the
+   original journals and the disposition, and prove ordinary synced
+   repositories still receive coverage on both hosts.
+5. Bind the version-1 manifest to both host views. Include the old and candidate
+   roots, source commit, each preserved ref, registry and state capture hashes,
+   every project and route disposition, the paths and hashes of the rollback
+   inputs, and the hash, owner and decision for every ambiguous item. Keep the
+   frozen image and verified copies on storage outside the active synced path.
+   A missing, unreadable, or ambiguous item holds the next phase.
+
+### Establish and verify the candidate
+
+1. Restore the reconciled source on the authority's local storage. Verify Git
+   object connectivity, the full task, document and attachment inventories,
+   and each pinned ref. Place the old images and index-recovery evidence
+   outside the synced root. The former path must stay absent. The index guard
+   and sweep should exclude both the archive and the new checkout while
+   retaining normal coverage of an unrelated synced repository. Check both
+   inventories used by retention, including saved records and repository refs.
+2. Re-pair each existing moved detached registration with
+   `tasks init --records <new-root> --force` from its code checkout. Preserve
+   independent registrations and the disposition of every catalog-only and
+   retired project. On the client, unregister each moved project with
+   `tasks unregister <prefix>` before enabling the guard. Preserve its checkout,
+   common Git directory, and prior aliases in the descriptor. Check the
+   inventory after this step, since unregister removes the registration and
+   its location history.
+3. Verify the client can still resolve a private linked project and start its
+   profile with the authority unavailable. Install the [records route
+   descriptor and enrollment marker](configuration.md#single-host-records-routing)
+   under the freeze and verify the deployed ingress bindings. Refuse old paths,
+   old aliases, and an enrolled host with a missing descriptor. Confirm
+   catalogue discovery cannot register the archive and `records-migrate`
+   cannot fetch or merge into the former store. Run the independent test and
+   commit routes using the actual installed launchers.
+4. Check the candidate source, main, effective push URL, and reviewed private
+   seed paths in the backup configurations. Pin the final candidate after its
+   pairing edits land. Verify both backup destinations against it. Restore a
+   capture from the new source into a cold checkout. Verify the exact object
+   ID and readable bytes of a private pin absent from the GitHub copy. Keep
+   the cutover snapshot and approved private refs out of rotation until verified
+   equivalent custody exists. Keep separate verification for attachment blob
+   recovery and the previously qualified scheduled push and Drive backup.
+5. When a handoff depends on client-only code or a file, record the intended
+   checkout and full commit or attachment SHA-256. Verify it against the
+   authority's input. Transfer missing authorized bytes through the authenticated
+   session into private staging and verify again before use.
+
+### Reopen or roll back
+
+Before admitting writers, read both routes against the same authority and
+verify the disposition of every park and all backup receipts. If the candidate
+fails before any new write, restore the routing preimages and verify the old
+authority from both hosts. Reopen it alone.
+
+If a new write or direct draft save has occurred, freeze the new route. Save
+the newer committed head, index, and draft bytes, recording and verifying their
+hashes. Reconcile them into the chosen rollback authority, then confirm the
+newest data from both clients before reopening that authority. If a session
+disconnected while writing, inspect the exact operation before retrying.
+
+After a separately approved live cutover, observe 48 hours of normal work
+before closure. Correlate each successful write with the next successful read
+from each connected client. Require successful reads and writes from both
+clients on each day, working backup receipts, and zero stale reads or lost
+bytes. Count connected obstruction once per client for overlapping delays
+and keep it within 5% of connected client time. Report offline time separately.
+Invoke the approved rollback or recovery decision when a gate fails.
+
 ## Publish to the private Git origin
 
 Use `tasks records push --config <path>` from the designated publisher. The
