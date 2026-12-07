@@ -1378,6 +1378,58 @@ fn route_refuses_a_retired_path_under_an_aliased_parent_before_init() {
 }
 
 #[test]
+fn route_refuses_a_symlink_chain_through_a_revived_retired_root() {
+    let route = RouteFixture::new();
+    let home = route.code.env.home.path();
+    let revived = home.join("revived-target");
+    fs::create_dir(&revived).unwrap();
+    std::os::unix::fs::symlink(&revived, &route.old).unwrap();
+    let alias = home.join("old-alias");
+    std::os::unix::fs::symlink(route.old.file_name().unwrap(), &alias).unwrap();
+
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["records", "route", "--config"])
+            .arg(&route.policy)
+            .args(["--operation", "maintenance", "--destination"])
+            .arg(&alias)
+            .output()
+            .unwrap(),
+    );
+    RouteFixture::denied(
+        route
+            .code
+            .env
+            .raw(home)
+            .args(["init", "--prefix", "local", "--records"])
+            .arg(&alias)
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read_dir(&revived).unwrap().next().is_none());
+    assert!(!home.join(".config/tasks/projects.toml").exists());
+
+    let independent = home.join("independent-alias");
+    std::os::unix::fs::symlink(&revived, &independent).unwrap();
+    let admitted = home.join("admitted-alias");
+    std::os::unix::fs::symlink(&independent, &admitted).unwrap();
+    let out = route
+        .code
+        .env
+        .raw(home)
+        .args(["records", "route", "--config"])
+        .arg(&route.policy)
+        .args(["--operation", "maintenance", "--destination"])
+        .arg(admitted)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn route_missing_descriptor_after_enrollment_does_not_publish() {
     let route = RouteFixture::new();
     fs::remove_file(&route.policy).unwrap();

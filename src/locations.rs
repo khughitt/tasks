@@ -252,14 +252,27 @@ pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, Strin
     Ok(normalize_guarded(path, base, |_| true)?.expect("the unguarded path cannot be refused"))
 }
 
-/// Check each path component against the caller's boundary before following it
-/// and again after resolving it. A refused component has no normalized result.
+/// Check each component against the caller's boundary, including the components
+/// of every symlink target. A refused component has no normalized result.
 pub(crate) fn normalize_guarded(
     path: &Path,
     base: &Path,
     mut allowed: impl FnMut(&Path) -> bool,
 ) -> std::result::Result<Option<PathBuf>, String> {
-    use std::path::Component;
+    const MAX_SYMLINKS: u8 = 40;
+    let mut symlinks_left = MAX_SYMLINKS;
+    normalize_components(path, base, &mut symlinks_left, &mut allowed)
+        .map(|out| out.map(|(path, _)| path))
+}
+
+fn normalize_components(
+    path: &Path,
+    base: &Path,
+    symlinks_left: &mut u8,
+    allowed: &mut impl FnMut(&Path) -> bool,
+) -> std::result::Result<Option<(PathBuf, bool)>, String> {
+    use std::{fs, io::ErrorKind, path::Component};
+
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -285,25 +298,45 @@ pub(crate) fn normalize_guarded(
                 if !allowed(&out) {
                     return Ok(None);
                 }
-                if !missing {
-                    match out.canonicalize() {
-                        Ok(real) if allowed(&real) => out = real,
-                        Ok(_) => return Ok(None),
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            missing = true
-                        }
-                        Err(e) => return Err(format!("{}: {e}", out.display())),
+                if missing {
+                    continue;
+                }
+                let metadata = match fs::symlink_metadata(&out) {
+                    Ok(metadata) => metadata,
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                    {
+                        missing = true;
+                        continue;
                     }
+                    Err(e) => return Err(format!("{}: {e}", out.display())),
+                };
+                if !metadata.is_symlink() {
+                    continue;
+                }
+                *symlinks_left = symlinks_left
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("{}: too many symbolic links", out.display()))?;
+                let target = fs::read_link(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+                let Some((resolved, dangling)) = normalize_components(
+                    &target,
+                    out.parent().expect("a symlink component is below the root"),
+                    symlinks_left,
+                    allowed,
+                )?
+                else {
+                    return Ok(None);
+                };
+                if dangling {
+                    // The link itself was the first unresolved part of the input.
+                    missing = true;
+                } else {
+                    out = resolved;
                 }
             }
         }
     }
-    Ok(Some(out))
+    Ok(Some((out, missing)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
