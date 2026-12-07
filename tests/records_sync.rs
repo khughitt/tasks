@@ -424,3 +424,42 @@ exit 1
     assert_eq!(fs::read_to_string(hook_receipt).unwrap().trim(), old);
     assert_eq!(p.tip(&p.remote), old);
 }
+
+#[test]
+fn url_scoped_https_redirect_policy_cannot_override_the_transport_guard() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Publisher::new();
+    let config = p.env.home.path().join("shared.gitconfig");
+    fs::write(
+        &config,
+        "[http \"https://fixture.invalid/records.git\"]\nfollowRedirects = true\n",
+    )
+    .unwrap();
+    let wrapper = p.env.fake_bin().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/bash
+index=1
+for arg in "$@"; do
+    if [ "$arg" = ls-remote ]; then
+        # Inspect the same pinned config and command flags without visiting the URL.
+        effective=$(/bin/git "${@:1:index-1}" config --type=bool --get-urlmatch http.followRedirects https://fixture.invalid/records.git)
+        [ "$effective" = false ] || exit 1
+        break
+    fi
+    index=$((index + 1))
+done
+exec /bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = p
+        .command()
+        .env("GIT_CONFIG_GLOBAL", config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}

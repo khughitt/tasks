@@ -32,6 +32,10 @@ impl FrozenConfig {
             if key.starts_with("include.") || key.starts_with("includeif.") {
                 continue;
             }
+            // Git prefers URL-scoped settings to a general command-line setting.
+            if key.starts_with("http.") && key.ends_with(".followredirects") {
+                continue;
+            }
             entries.push((key.to_owned(), value.to_owned()));
         }
         Ok(Self(entries))
