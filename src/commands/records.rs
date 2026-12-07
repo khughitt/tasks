@@ -6,10 +6,22 @@ use crate::output::Output;
 use std::path::Path;
 
 pub(super) fn run(dir: Option<&Path>, action: &RecordsAction) -> Result<Output> {
+    let dir = dir.unwrap_or_else(|| Path::new("."));
     match action {
-        RecordsAction::Push { config } => {
-            let path = dir.unwrap_or_else(|| Path::new(".")).join(config);
-            Ok(Output::RecordsPush(crate::records_sync::push(&path)?))
-        }
+        RecordsAction::Push { config } => Ok(Output::RecordsPush(crate::records_sync::push(
+            &dir.join(config),
+        )?)),
+        RecordsAction::Backup { config } => Ok(Output::RecordsBackup(crate::records_sync::backup(
+            &dir.join(config),
+        )?)),
+        RecordsAction::Restore {
+            config,
+            capture,
+            destination,
+        } => Ok(Output::RecordsBackup(crate::records_sync::restore(
+            &dir.join(config),
+            capture,
+            &dir.join(destination),
+        )?)),
     }
 }

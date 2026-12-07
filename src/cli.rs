@@ -1660,6 +1660,24 @@ pub enum RecordsAction {
         #[arg(long, value_name = "PATH")]
         config: PathBuf,
     },
+    /// Capture a verified encrypted records backup.
+    Backup {
+        /// Read the backup deployment configuration.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+    },
+    /// Restore a verified encrypted records backup.
+    Restore {
+        /// Read the backup deployment configuration.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        /// Identifier of the completed capture.
+        #[arg(long)]
+        capture: String,
+        /// Create the restored checkout at this unused destination.
+        #[arg(long, value_name = "PATH")]
+        destination: PathBuf,
+    },
 }
 
 impl Command {

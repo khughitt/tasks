@@ -1,4 +1,4 @@
-//! Disposable repositories for the committed-records publication entry point.
+//! Disposable repositories for the committed-records publication and recovery commands.
 
 mod common;
 
@@ -462,4 +462,545 @@ exec /bin/git "$@"
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+struct BackupFixture {
+    repo: Publisher,
+    directory: PathBuf,
+    config: PathBuf,
+}
+
+impl BackupFixture {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = Publisher::new();
+        let directory = repo.env.home.path().join("backup-remote");
+        fs::create_dir(&directory).unwrap();
+        let config = repo.env.home.path().join("backup.toml");
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        fs::write(
+            &config,
+            format!(
+                "host = {:?}\nsource = {:?}\nstate_dir = {:?}\nremote = 'crypt:records-backup'\nquota_remote = 'drive'\nreserve_bytes = 1000000\ncapacity_bytes = 2000000\n",
+                host.trim(),
+                repo.source.to_str().unwrap(),
+                repo.state.to_str().unwrap(),
+            ),
+        ).unwrap();
+        fs::write(directory.join("quota"), "2000000\n").unwrap();
+        let bin = repo.env.fake_bin().join("rclone");
+        fs::write(
+            &bin,
+            concat!(
+                "#!/usr/bin/env python3\n",
+                r#"
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["FIXTURE_BACKUP_REMOTE"])
+objects = root / "objects"
+objects.mkdir(exist_ok=True)
+op, *args = sys.argv[1:]
+if op not in ("config", "about") and "FIXTURE_BACKUP_CRYPT_CONFIG" in os.environ:
+    os.execvp("env", ["env", "PATH=/usr/bin:/bin", "rclone",
+                      "--config", os.environ["FIXTURE_BACKUP_CRYPT_CONFIG"], *sys.argv[1:]])
+def object_path(argument):
+    prefix = "crypt:records-backup/"
+    assert argument.startswith(prefix), argument
+    value = argument[len(prefix):]
+    assert Path(value).name == value and value not in ("", "..", ".")
+    return objects / value
+
+if op == "config" and args == ["dump"]:
+    print(json.dumps({"crypt": {"type":"crypt", "remote":"drive:vault"}, "drive":{"type":"drive"}}))
+elif op == "about":
+    assert args == ["drive:", "--json"], args
+    answers = (root / "quota").read_text().splitlines()
+    answer = answers[0]
+    if answer == "exact":
+        staged = Path(os.environ["FIXTURE_BACKUP_STATE"]) / "pending"
+        names = ["manifest.json"]
+        if not any(p.suffix == ".bundle" for p in objects.iterdir()):
+            names.append("bundle")
+        sizes = [(staged / name).stat().st_size for name in names]
+        free = 1000000 + sum(n + 32 + 16 * ((n + 65535) // 65536) for n in sizes)
+    else:
+        free = None if answer == "invalid" else int(answer)
+    with (root / "quota-reads").open("a") as log:
+        log.write(str(free) + "\n")
+    print(json.dumps({"free": free}))
+    if len(answers) > 1:
+        (root / "quota").write_text("\n".join(answers[1:]))
+elif op == "lsjson":
+    assert args[-1] == "crypt:records-backup", args
+    entries = [{"Name": p.name, "Size": p.stat().st_size} for p in objects.iterdir()]
+    if (root / "duplicate").exists():
+        entries.append(entries[0])
+    print(json.dumps(entries))
+elif op == "copyto":
+    source, dest = args[:2]
+    assert ["--retries", "1", "--low-level-retries", "1"] == args[-4:]
+    assert "--immutable" in args
+    target = object_path(dest)
+    if (root / "provider-refuses").exists():
+        (root / "provider-refuses").unlink()
+        sys.exit(5)
+    with target.open("xb") as out:
+        out.write(Path(source).read_bytes())
+    with (root / "uploads").open("a") as log:
+        log.write(target.name + "\n")
+    if (root / "lost-ack").exists():
+        (root / "lost-ack").unlink()
+        sys.exit(5)
+elif op == "cat":
+    name = object_path(args[0])
+    sys.stdout.buffer.write(name.read_bytes())
+elif op == "deletefile":
+    assert "--drive-use-trash=true" in args
+    if (root / "deletion-refuses").exists():
+        sys.exit(5)
+    target = object_path(args[0])
+    with (root / "pruned").open("a") as log:
+        log.write(target.name + "\n")
+    target.unlink()
+else:
+    raise AssertionError(sys.argv)
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            repo,
+            directory,
+            config,
+        }
+    }
+
+    fn cmd(&self, operation: &str) -> std::process::Command {
+        let mut command = self.repo.env.raw(&self.repo.source);
+        command
+            .args(["records", operation, "--config"])
+            .arg(&self.config)
+            .env("FIXTURE_BACKUP_REMOTE", &self.directory)
+            .env("FIXTURE_BACKUP_STATE", &self.repo.state);
+        command
+    }
+
+    fn capture(&self) -> serde_json::Value {
+        let out = self.cmd("backup").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn uploads(&self) -> usize {
+        fs::read_to_string(self.directory.join("uploads"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+}
+
+#[test]
+fn encrypted_backup_restores_main_and_a_private_pin_without_origin() {
+    use std::io::Write;
+
+    let b = BackupFixture::new();
+    let revision = b.repo.commit(&b.repo.source, "chore: captured records");
+    b.repo.git(&b.repo.source, &["tag", "private"]);
+    b.repo.git(
+        &b.repo.source,
+        &["update-ref", "refs/ops/index-health/undo", &revision],
+    );
+    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
+    writeln!(config, "[refs]\n\"refs/tags/private\" = {revision:?}").unwrap();
+
+    let snapshot = b.capture();
+    assert_eq!(snapshot["status"], "captured");
+    assert_eq!(b.uploads(), 2);
+    let refreshed = b.capture();
+    assert_eq!(refreshed["status"], "already-verified");
+    assert_eq!(b.uploads(), 2);
+    assert_eq!(refreshed["captured_at"], snapshot["captured_at"]);
+
+    let target = b.repo.env.home.path().join("cold");
+    let out = b
+        .cmd("restore")
+        .args([
+            "--capture",
+            snapshot["capture"].as_str().unwrap(),
+            "--destination",
+        ])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    git_fixture::assert_repo(b.repo.env.home.path(), &target);
+    assert_eq!(b.repo.tip(&target), revision);
+    assert_eq!(
+        b.repo.git(&target, &["rev-parse", "refs/tags/private"]),
+        revision
+    );
+    assert_eq!(
+        b.repo.git(
+            &target,
+            &["for-each-ref", "--format=%(refname)", "refs/ops"]
+        ),
+        ""
+    );
+    assert_eq!(b.repo.git(&target, &["remote"]), "");
+}
+
+#[test]
+fn the_manifest_rechecks_quota_and_reuses_verified_payload_on_retry() {
+    let b = BackupFixture::new();
+    fs::write(b.directory.join("quota"), "2000000\n999999").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        common::err_detail(&refused).contains("reserve"),
+        "{refused:?}"
+    );
+    assert_eq!(b.uploads(), 1);
+
+    fs::write(b.directory.join("quota"), "2000000\n").unwrap();
+    assert_eq!(b.capture()["status"], "captured");
+    assert_eq!(b.uploads(), 2);
+}
+
+#[test]
+fn corrupt_remote_capture_never_creates_a_restore_destination() {
+    let b = BackupFixture::new();
+    let snapshot = b.capture();
+    let id = snapshot["capture"].as_str().unwrap();
+    fs::write(
+        b.directory.join("objects").join(format!("{id}.bundle")),
+        "corrupt",
+    )
+    .unwrap();
+    let target = b.repo.env.home.path().join("cold");
+    let out = b
+        .cmd("restore")
+        .args(["--capture", id, "--destination"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(!target.exists());
+}
+
+#[test]
+fn quota_shortfall_never_uploads_a_payload_or_a_manifest() {
+    let b = BackupFixture::new();
+    fs::write(b.directory.join("quota"), "999999").unwrap();
+    let out = b.cmd("backup").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(common::err_detail(&out).contains("reserve"), "{out:?}");
+    assert_eq!(b.uploads(), 0);
+}
+
+#[test]
+fn exact_drive_quota_fit_admits_both_objects_with_separate_queries() {
+    let b = BackupFixture::new();
+    fs::write(b.directory.join("quota"), "exact\n").unwrap();
+    let capture = b.capture();
+    assert_eq!(b.uploads(), 2);
+    let reads = fs::read_to_string(b.directory.join("quota-reads")).unwrap();
+    let free: Vec<u64> = reads.lines().map(|line| line.parse().unwrap()).collect();
+    assert_eq!(free.len(), 2);
+    let payload = capture["bytes"].as_u64().unwrap();
+    assert_eq!(
+        free[0] - free[1],
+        payload + 32 + 16 * payload.div_ceil(65536)
+    );
+}
+
+#[test]
+fn a_retry_rechecks_invalid_quota_after_the_drive_refused_upload() {
+    let b = BackupFixture::new();
+    fs::write(b.directory.join("provider-refuses"), "").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(common::err_detail(&refused).contains("staged for reconciliation"));
+    let draft = b.repo.state.join("pending/manifest.json");
+    let pinned = fs::read(&draft).unwrap();
+    assert_eq!(b.uploads(), 0);
+
+    fs::write(b.directory.join("quota"), "invalid\n").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(common::err_detail(&refused).contains("valid free-byte count"));
+    assert_eq!(b.uploads(), 0);
+    assert_eq!(fs::read(&draft).unwrap(), pinned);
+
+    fs::write(b.directory.join("quota"), "exact\n").unwrap();
+    let capture = b.capture();
+    let manifest: serde_json::Value = serde_json::from_slice(&pinned).unwrap();
+    assert_eq!(capture["capture"], manifest["capture"]);
+    assert_eq!(b.uploads(), 2);
+    assert_eq!(
+        fs::read_to_string(b.directory.join("quota-reads"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn unknown_upload_reuses_payload_and_duplicate_listing_stops_writes() {
+    let b = BackupFixture::new();
+    fs::write(b.directory.join("lost-ack"), "").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(b.uploads(), 1);
+    fs::write(b.directory.join("duplicate"), "").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert!(common::err_detail(&refused).contains("duplicate backup object"));
+    assert_eq!(b.uploads(), 1);
+    fs::remove_file(b.directory.join("duplicate")).unwrap();
+    assert_eq!(b.capture()["status"], "captured");
+    assert_eq!(b.uploads(), 2);
+}
+
+#[test]
+fn source_and_post_cutover_seed_hold_separate_pins_and_restore_earlier_points() {
+    let b = BackupFixture::new();
+    let seeded = b
+        .repo
+        .commit(&b.repo.source, "chore: private document revision");
+    fs::write(b.repo.source.join("spec.md"), "English specifications\n").unwrap();
+    b.repo.git(&b.repo.source, &["add", "spec.md"]);
+    let document = b
+        .repo
+        .commit(&b.repo.source, "docs: preserve exact recovery document");
+    b.repo.git(&b.repo.source, &["tag", "private-spec"]);
+    let seed = b.repo.env.home.path().join("seed");
+    b.repo.git(
+        b.repo.env.home.path(),
+        &[
+            "clone",
+            "--no-hardlinks",
+            "--quiet",
+            b.repo.source.to_str().unwrap(),
+            seed.to_str().unwrap(),
+        ],
+    );
+    git_fixture::assert_repo(b.repo.env.home.path(), &seed);
+    let initial = fs::read_to_string(&b.config).unwrap();
+    fs::write(
+        &b.config,
+        format!(
+            "{initial}seed_repo = {:?}\n[refs]\n\"refs/tags/private-spec\" = {document:?}\n",
+            seed.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    b.repo
+        .git(&b.repo.source, &["tag", "--delete", "private-spec"]);
+    b.repo.git(
+        &b.repo.source,
+        &["update-ref", "refs/ops/index-health/probe", &seeded],
+    );
+    let prior = b.capture();
+
+    b.repo
+        .commit(&b.repo.source, "chore: new main in active clone");
+    b.repo.git(
+        &b.repo.source,
+        &["update-ref", "-d", "refs/ops/index-health/probe"],
+    );
+    let current = b.capture();
+    assert_ne!(prior["capture"], current["capture"]);
+    assert_eq!(current["refs"]["refs/tags/private-spec"], document);
+    b.repo.git(&seed, &["tag", "--delete", "private-spec"]);
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(b.uploads(), 4);
+
+    let restore = b.repo.env.home.path().join("prior");
+    let output = b
+        .cmd("restore")
+        .args([
+            "--capture",
+            prior["capture"].as_str().unwrap(),
+            "--destination",
+        ])
+        .arg(&restore)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    git_fixture::assert_repo(b.repo.env.home.path(), &restore);
+    assert_eq!(b.repo.tip(&restore), document);
+    assert_eq!(
+        b.repo
+            .git(&restore, &["show", "refs/tags/private-spec:spec.md"]),
+        "English specifications"
+    );
+}
+
+#[test]
+fn retention_trashes_only_the_named_old_pair_and_keeps_charging_it() {
+    let b = BackupFixture::new();
+    let first = b.capture();
+    let id = first["capture"].as_str().unwrap();
+    for _ in 1..8 {
+        b.repo.commit(&b.repo.source, "chore: new recovery point");
+        b.capture();
+    }
+    let full = fs::read_dir(b.directory.join("objects"))
+        .unwrap()
+        .map(|entry| {
+            let bytes = entry.unwrap().metadata().unwrap().len();
+            bytes + 32 + 16 * bytes.div_ceil(65536)
+        })
+        .sum::<u64>();
+    let initial = fs::read_to_string(&b.config).unwrap();
+    let config = initial.replace(
+        "capacity_bytes = 2000000",
+        &format!("capacity_bytes = {full}"),
+    );
+    fs::write(&b.config, format!("{config}prune_capture = {id:?}\n")).unwrap();
+    assert_eq!(b.capture()["pruned"], id);
+    assert_eq!(
+        fs::read_to_string(b.directory.join("pruned")).unwrap(),
+        format!("{id}.json\n{id}.bundle\n")
+    );
+
+    b.repo.commit(
+        &b.repo.source,
+        "chore: another point would exceed charged capacity",
+    );
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(common::err_detail(&refused).contains("charged trash"));
+    assert_eq!(b.uploads(), 16);
+    assert_eq!(
+        fs::read_dir(b.directory.join("objects")).unwrap().count(),
+        14
+    );
+}
+
+#[test]
+fn a_failed_retention_operation_preserves_backups_and_halts_uploads() {
+    let b = BackupFixture::new();
+    let first = b.capture();
+    let id = first["capture"].as_str().unwrap();
+    for _ in 1..8 {
+        b.repo.commit(&b.repo.source, "chore: new recovery point");
+        b.capture();
+    }
+    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
+    use std::io::Write;
+    writeln!(config, "prune_capture = {id:?}").unwrap();
+    fs::write(b.directory.join("deletion-refuses"), "").unwrap();
+    let refused = b.cmd("backup").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let blocked = b.cmd("backup").output().unwrap();
+    assert!(common::err_detail(&blocked).contains("retention stopped during deletion"));
+    assert_eq!(b.uploads(), 16);
+    assert_eq!(
+        fs::read_dir(b.directory.join("objects")).unwrap().count(),
+        16
+    );
+}
+
+#[test]
+fn actual_local_crypt_round_trip_with_cold_config() {
+    let b = BackupFixture::new();
+    let home = b.repo.env.home.path();
+    let rclone = |arguments: &[&str]| {
+        std::process::Command::new("rclone")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .args(arguments)
+            .output()
+    };
+    // The portable test job has no rclone dependency. A qualification host must
+    // run this case with rclone installed and look for the ciphertext check below.
+    let obscured = match rclone(&["obscure", "test fixture password; not a real credential"]) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("local crypt fixture unavailable: rclone is not installed");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    assert!(obscured.status.success(), "{obscured:?}");
+    let cipher = home.join("encrypted");
+    fs::create_dir(&cipher).unwrap();
+    let crypt = home.join("fixture-rclone.conf");
+    fs::write(
+        &crypt,
+        format!(
+            "[crypt]\ntype = crypt\nremote = {}\npassword = {}\n",
+            cipher.display(),
+            String::from_utf8(obscured.stdout).unwrap().trim()
+        ),
+    )
+    .unwrap();
+    let setup = rclone(&[
+        "--config",
+        crypt.to_str().unwrap(),
+        "mkdir",
+        "crypt:records-backup",
+    ])
+    .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let backup = b
+        .cmd("backup")
+        .env("FIXTURE_BACKUP_CRYPT_CONFIG", &crypt)
+        .output()
+        .unwrap();
+    assert!(backup.status.success(), "{backup:?}");
+    let snapshot: serde_json::Value = serde_json::from_slice(&backup.stdout).unwrap();
+    let container = fs::read_dir(&cipher).unwrap().next().unwrap().unwrap();
+    let files: Vec<_> = fs::read_dir(container.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2);
+    for path in files {
+        assert!(
+            !path
+                .to_string_lossy()
+                .contains(snapshot["capture"].as_str().unwrap())
+        );
+        let raw = fs::read(path).unwrap();
+        assert_eq!(&raw[..8], b"RCLONE\0\0");
+    }
+
+    let config = home.join("restore-only.toml");
+    fs::write(
+        &config,
+        "remote = 'crypt:records-backup'\nquota_remote = 'drive'\ncapacity_bytes = 2000000\n",
+    )
+    .unwrap();
+    let target = home.join("cold-crypt");
+    let revision = b.repo.tip(&b.repo.source);
+    fs::remove_dir_all(&b.repo.source).unwrap();
+    fs::remove_dir_all(&b.repo.remote).unwrap();
+    fs::remove_dir_all(&b.repo.state).unwrap();
+    let restore = b
+        .repo
+        .env
+        .raw(home)
+        .env("FIXTURE_BACKUP_REMOTE", &b.directory)
+        .env("FIXTURE_BACKUP_CRYPT_CONFIG", &crypt)
+        .args(["records", "restore", "--config"])
+        .arg(config)
+        .args([
+            "--capture",
+            snapshot["capture"].as_str().unwrap(),
+            "--destination",
+        ])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(restore.status.success(), "{restore:?}");
+    git_fixture::assert_repo(home, &target);
+    assert_eq!(b.repo.tip(&target), revision);
+    eprintln!("local crypt fixture verified both ciphertext objects and a cold restore");
 }

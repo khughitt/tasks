@@ -1,6 +1,8 @@
-# Publish committed records from staging
+# Publish and back up committed records
 
 Type: guide; document types 1.
+
+## Publish to the private Git origin
 
 Use `tasks records push --config <path>` from the designated publisher. The
 scheduled and operator-triggered invocations use the same configuration and
@@ -44,3 +46,85 @@ destination, staged pre-push policy and first outgoing revision on the
 designated host. Confirm the timer's journal and verify a scheduled receipt.
 To stop publication, disable and stop the timer and stop any still-running
 publisher unit.
+
+## Back up to encrypted Drive
+
+Run `tasks records backup --config <path>` from the designated backup host.
+The daily user timer invokes the same command. Create its state directory on
+private host-local storage with mode 0700. Provision a dedicated, initially
+empty `records-backup` directory in the encrypted rclone remote. Keep the backup
+configuration away from the attachment namespace. This example uses
+illustrative byte limits.
+
+```toml
+host = "publisher-hostname"
+source = "/path/to/records"
+state_dir = "/path/to/private/local/backup-state"
+remote = "records-crypt:records-backup"
+quota_remote = "drive"
+reserve_bytes = 107374182400
+capacity_bytes = 4294967296
+
+[refs]
+"refs/tags/historical-document" = "0123456789abcdef0123456789abcdef01234567"
+```
+
+Qualify the dedicated crypt binding, Drive account quota, fixed-cost overflow
+behavior, configured reserve for concurrent account use, and byte ceiling
+using the measured encrypted size. Each object upload checks the current
+account free bytes against the reserve and encrypted bytes still to send.
+The read-back of each object verifies decrypted bytes. Keep the secrets,
+salt, remote names, and recovery configuration accessible from a separate
+host before enabling the timer.
+
+The source supplies committed `refs/heads/main`. The optional `seed_repo`
+points to an absolute local Git path holding the reviewed non-main refs when
+they are stored separately. Each configured archive head or tag must still
+resolve to its approved full object ID. Inventory and approve the durable
+refs before the first run and before changing the inventory. Hostkit
+`refs/ops/index-health/*` and remote-tracking refs have separate custody.
+Drafts, claims, parks, host configuration, and attachment blob bytes need
+their own recovery routes.
+
+The runner verifies the objects in private staging, writes a full bundle,
+and journals that candidate before sending any bytes. The remote receives
+the immutable bundle before the immutable completion manifest. The receipt
+identifies the capture and distinguishes `captured_at` from `verified_at`.
+An unchanged inventory reads back the last capture and reports
+`already-verified`. If an upload result is uncertain, retry with the same
+configuration and state directory. The runner reconciles the pending names
+and hashes before sending a missing object. Keep the pending directory and
+`custody.json` intact. If there is an unresolved orphan, duplicate, or changed
+object, stop the timer and reconcile the named objects and custody record
+before resuming uploads.
+
+Retention targets seven verified captures and allows one incoming capture.
+The capacity ceiling counts encrypted live objects, the incoming objects,
+and previously deleted objects still charged to Drive trash. Set
+`prune_capture = "<capture identifier>"` outside the `[refs]` table only for
+a specific older verified capture named by an active grant. Before pruning,
+the runner verifies the current capture and checks that the named pair falls
+outside the seven newest. Deletion moves only that manifest and bundle to
+trash. An interrupted deletion blocks further writes. Reconcile the recorded
+deletion with both visible objects and Drive trash before changing custody
+state. Keep conservatively charged bytes in that record until the provider
+confirms their release. If no grant or capacity is available, retain the
+verified copies and stop new uploads at the ceiling. To pause the job,
+disable and stop the timer and stop any running backup unit.
+
+## Cold restore
+
+On the recovery host, configure rclone with the separately held credentials
+and crypt settings. The restore TOML requires `remote`, `quota_remote`, and
+`capacity_bytes`. Run the following with the identifier from the successful
+backup receipt and a new destination under an existing directory.
+
+```sh
+tasks records restore --config <restore-config> --capture <capture-id> --destination <new-checkout>
+```
+
+Restore verifies the completed pair, decrypted bundle length and SHA-256,
+and exact imported refs in an empty checkout. It creates the destination with
+`main` checked out after validation. Use isolated tasks registration to inspect
+a current record and a pinned historical document. Restore attachment blobs
+through their separate export route.

@@ -41,7 +41,7 @@ impl OutputMeta {
 impl Output {
     pub fn meta(&self) -> OutputMeta {
         match self {
-            Output::RecordsPush(_) => OutputMeta::plain(&[]),
+            Output::RecordsPush(_) | Output::RecordsBackup(_) => OutputMeta::plain(&[]),
             Output::RetainedState(o) => OutputMeta::plain(&o.warnings),
             Output::RetainedMutation(o) => OutputMeta::plain(&o.warnings),
             Output::AttachmentEligibility(_) => OutputMeta::plain(&[]),

@@ -193,6 +193,20 @@ summary = "Publish a verified committed records revision"
 options = [{ shared = "config", value = "path", required = true }]
 
 [[cli.tasks.commands]]
+path = ["records", "backup"]
+summary = "Capture a verified encrypted records backup"
+options = [{ shared = "config", value = "path", required = true }]
+
+[[cli.tasks.commands]]
+path = ["records", "restore"]
+summary = "Restore a verified encrypted records backup"
+options = [
+  { shared = "config", value = "path", required = true },
+  { names = ["--capture"], value = "string", required = true },
+  { names = ["--destination"], value = "path", required = true },
+]
+
+[[cli.tasks.commands]]
 path = ["retained"]
 summary = "Query retained state and execute verified lifecycle operations"
 

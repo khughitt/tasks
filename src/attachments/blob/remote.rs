@@ -25,6 +25,7 @@ use std::time::Duration;
 pub struct RcloneClient {
     pub bin: PathBuf,
     pub extra_env: Vec<(OsString, OsString)>,
+    timeout: Option<&'static str>,
 }
 
 impl Default for RcloneClient {
@@ -35,6 +36,7 @@ impl Default for RcloneClient {
         Self {
             bin,
             extra_env: Vec::new(),
+            timeout: None,
         }
     }
 }
@@ -149,6 +151,15 @@ pub fn check_quota_admission(
             detail: "encrypted size calculation overflowed u64".into(),
         });
     };
+    check_encrypted_quota_admission(enc_bytes, reserve_bytes, free_bytes, reason_if_unknown)
+}
+
+pub(crate) fn check_encrypted_quota_admission(
+    enc_bytes: u64,
+    reserve_bytes: u64,
+    free_bytes: Option<u64>,
+    reason_if_unknown: &str,
+) -> RemoteResult<u64> {
     let Some(needed) = enc_bytes.checked_add(reserve_bytes) else {
         return Err(RemoteError::Capacity {
             required_upload_bytes: enc_bytes,
@@ -344,8 +355,22 @@ fn matches_digest_candidate(name: &str, sha256: &str) -> bool {
 }
 
 impl RcloneClient {
-    fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.bin);
+    pub(crate) fn bounded() -> Self {
+        Self {
+            bin: PathBuf::from("rclone"),
+            extra_env: Vec::new(),
+            timeout: Some("300s"),
+        }
+    }
+
+    pub(crate) fn command(&self) -> Command {
+        let mut cmd = if let Some(timeout) = self.timeout {
+            let mut cmd = Command::new("timeout");
+            cmd.args(["--kill-after=5s", timeout]).arg(&self.bin);
+            cmd
+        } else {
+            Command::new(&self.bin)
+        };
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
@@ -356,19 +381,28 @@ impl RcloneClient {
     /// and rejects rclone connection-string or environment overrides that could redirect the crypt
     /// remote or quota remote away from the validated config-file binding.
     pub fn verify_quota_binding(&self, store: &BlobStoreConfig) -> RemoteResult<()> {
-        let crypt_name = remote_prefix_name(&store.remote).ok_or_else(|| {
+        self.verify_crypt_binding(&store.remote, &store.quota_remote, false)
+    }
+
+    pub(crate) fn verify_crypt_binding(
+        &self,
+        remote: &str,
+        quota_remote: &str,
+        require_drive: bool,
+    ) -> RemoteResult<()> {
+        let crypt_name = remote_prefix_name(remote).ok_or_else(|| {
             RemoteError::BindingMismatch(format!(
                 "configured remote {:?} must name an rclone remote with ':'",
-                store.remote
+                remote
             ))
         })?;
         if crypt_name.contains(',') {
             return Err(RemoteError::BindingMismatch(format!(
                 "configured remote {:?} must not use rclone connection-string overrides",
-                store.remote
+                remote
             )));
         }
-        let quota_name = store.quota_remote.trim_end_matches(':');
+        let quota_name = quota_remote.trim_end_matches(':');
         if quota_name.is_empty() {
             return Err(RemoteError::BindingMismatch(
                 "configured quota_remote is empty".into(),
@@ -377,7 +411,7 @@ impl RcloneClient {
         if quota_name.contains(',') {
             return Err(RemoteError::BindingMismatch(format!(
                 "configured quota_remote {:?} must not use rclone connection-string overrides",
-                store.quota_remote
+                quota_remote
             )));
         }
 
@@ -448,6 +482,20 @@ impl RcloneClient {
             return Err(RemoteError::BindingMismatch(format!(
                 "crypt remote {crypt_name:?} targets underlying remote {underlying_name:?}, which does not match configured quota_remote {quota_name:?}"
             )));
+        }
+        if require_drive
+            && (parsed
+                .get(quota_name)
+                .and_then(|section| section.get("type"))
+                .and_then(Value::as_str)
+                != Some("drive")
+                || section.get("no_data_encryption").is_some_and(|value| {
+                    value.as_str() != Some("false") && value.as_bool() != Some(false)
+                }))
+        {
+            return Err(RemoteError::BindingMismatch(
+                "records backups require data encryption over the configured Drive account".into(),
+            ));
         }
         Ok(())
     }
@@ -946,6 +994,7 @@ mod tests {
                 OsString::from("FAKE_RCLONE_DIR"),
                 dir.as_os_str().to_os_string(),
             )],
+            timeout: None,
         }
     }
 
