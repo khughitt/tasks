@@ -117,7 +117,9 @@ pinned task must bind the exact recorded locator, generated name and SHA-256 to
 its original observation. The attachment ledger or multipart declaration and
 the pinned and current bytes must verify against that digest. The operation
 still checks every retained member and any required prior versions. Keep
-external manifest locators available at their recorded paths.
+external manifest locators available at their recorded paths. A checkout with
+a prior in-tree import can relocate its destination-generated manifests the
+same way. Imported source observations still require their migration bindings.
 
 ## Bases, sources and artifact locators
 

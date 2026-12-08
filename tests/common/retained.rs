@@ -165,6 +165,22 @@ impl RetainedEnv {
     }
 }
 
+pub fn move_retained_records(f: &mut RetainedEnv) {
+    let old_root = f.records.parent().unwrap();
+    let moved_root = old_root.with_file_name("moved-records");
+    std::fs::rename(old_root, &moved_root).unwrap();
+    assert!(!old_root.exists());
+    f.json(&[
+        "init",
+        "--prefix",
+        "sci",
+        "--records",
+        moved_root.to_str().unwrap(),
+        "--force",
+    ]);
+    f.records = moved_root.join("sci");
+}
+
 pub fn checkpoint_fixture() -> RetainedEnv {
     let f = RetainedEnv::new("detached");
     f.json(&["start", &f.id]);

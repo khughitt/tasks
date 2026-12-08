@@ -177,6 +177,75 @@ fn migration_mixed_epoch_refuses() {
 }
 use common::retained_migration::{manual_manifest, migration_fixture_with};
 #[test]
+fn migration_relocated_destination_manifests() {
+    use common::retained::{
+        checkpoint, checkpoint_request, declaration, move_retained_records, transfer,
+        transfer_request,
+    };
+    use serde_json::json;
+
+    let mut migrated = migration_fixture(HistoricalScenario::CheckpointCompleted);
+    let f = &mut migrated.f;
+    let imported = f.id.clone();
+    let new = f.json(&["add", "Destination scratch"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let receiver = f.json(&["add", "Receiver"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in [&imported, &new, &receiver] {
+        f.json(&["start", id]);
+    }
+    let mut originals = Vec::new();
+    for (seq, id) in [&imported, &new].into_iter().enumerate() {
+        f.id = id.clone();
+        let tree = f.dir.join(format!("destination-scratch-{seq}"));
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join("report"), "payload").unwrap();
+        let first = checkpoint(
+            f,
+            &checkpoint_request(f, 81 + seq as u64, json!([declaration(&tree, "scratch")])),
+        );
+        assert_eq!(first["outcome"], "verified");
+        let state = f.state();
+        let scratch = state["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["identity"]["kind"] == "scratch")
+            .unwrap();
+        let path = std::path::PathBuf::from(scratch["record"]["manifest"].as_str().unwrap());
+        assert!(path.is_file());
+        originals.push(path);
+    }
+
+    move_retained_records(f);
+    for path in &originals {
+        assert!(!path.exists());
+    }
+    f.id = imported;
+    let refresh = checkpoint(f, &checkpoint_request(f, 83, json!([])));
+    assert_eq!(refresh["outcome"], "verified", "{refresh}");
+
+    f.id = new;
+    let transfer_result = transfer(f, &receiver, &transfer_request(f, &receiver));
+    assert_eq!(
+        transfer_result["outcome"], "transferred",
+        "{transfer_result}"
+    );
+    assert_eq!(f.state()["items"][0]["record"]["state"], "released");
+    let received = f.json(&["retained", "state", &receiver]);
+    assert_eq!(received["items"][0]["record"]["verification"], "verified");
+    let name = originals[1].file_name().unwrap();
+    assert_eq!(
+        received["items"][0]["record"]["manifest"],
+        json!(f.records.join("tasks/files").join(receiver).join(name))
+    );
+}
+
+#[test]
 fn migration_generated_manifest() {
     let mut f = migration_fixture(HistoricalScenario::CheckpointDirectory);
     f.bind_manifests();

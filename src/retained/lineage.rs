@@ -429,11 +429,72 @@ pub fn manifest_path(
     }
 
     let exact = basis::read_exact(project, &pinned.task.id, &pinned.basis)?;
-    for operation in exact.task.notes.iter().filter_map(|n| {
+    if !detached_manifest_observed(project, &exact.task, record, &exact.basis.records_subdir)? {
+        return Ok(original);
+    }
+    let locator = ArtifactLocator::Attachment {
+        task: exact.task.id.to_string(),
+        name: name.into(),
+        basis: Some(exact.basis),
+        sha256: digest.into(),
+    };
+    super::verify::artifact(project, &locator, &mut super::verify::Metrics::default())?;
+    current_manifest_path(project, pinned, name, digest)
+}
+
+/// Bind the old absolute locator to a native observation in the same detached
+/// layout. In-tree observations still require their explicit migration binding.
+pub(super) fn detached_manifest_observed(
+    project: &Project,
+    task: &Task,
+    record: &RetentionRecord,
+    subdir: &str,
+) -> Result<bool> {
+    let Some(raw) = record.manifest.value() else {
+        return Ok(false);
+    };
+    let path = std::path::Path::new(raw);
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    let Some(sha256) = name
+        .strip_prefix("retained-manifest-")
+        .and_then(|name| name.strip_suffix(".json"))
+        .filter(|s| digest(s))
+    else {
+        return Ok(false);
+    };
+    let task_id = task.id.to_string();
+    let suffix = std::path::Path::new(subdir)
+        .join("tasks/files")
+        .join(&task_id)
+        .join(name);
+    if !path.is_absolute()
+        || !path.ends_with(suffix)
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || record
+            .sha256
+            .value()
+            .is_some_and(|expected| expected != sha256)
+    {
+        return Ok(false);
+    }
+    for operation in task.notes.iter().filter_map(|n| {
         n.text
             .strip_prefix("retention operation: ")
             .and_then(|raw| decode_operation(raw).ok())
     }) {
+        if !operation.input_bases.iter().any(|input| {
+            input.task == task_id
+                && input.basis.project == task.id.prefix
+                && input.basis.layout == "detached"
+                && input.basis.records_subdir == subdir
+                && input.basis.task_path == task_path(subdir, &task.id)
+        }) {
+            continue;
+        }
         let ordinals = match &operation.outputs {
             PhaseOutputs::Items(out) => &out.items,
             PhaseOutputs::Receiver(out) => &out.items,
@@ -441,9 +502,7 @@ pub fn manifest_path(
             _ => continue,
         };
         let observed = ordinals.iter().any(|ordinal| {
-            exact
-                .task
-                .notes
+            task.notes
                 .get(*ordinal as usize - 1)
                 .and_then(|n| n.text.strip_prefix("retained: "))
                 .and_then(|raw| decode_record(raw).ok())
@@ -451,32 +510,22 @@ pub fn manifest_path(
                     r.verification == "verified"
                         && r.identity() == record.identity()
                         && r.manifest.value() == Some(raw)
-                        && r.sha256.value() == Some(digest)
+                        && r.sha256.value() == Some(sha256)
                 })
         });
-        if !observed {
-            continue;
-        }
-        let task = exact.task.id.to_string();
-        let bound = super::publish::observation_artifacts(project, &exact.task, &operation)?
-            .iter()
-            .any(|artifact| {
-                matches!(artifact, ArtifactLocator::Attachment {
-                task: owner, name: attachment, sha256, ..
-            } if owner == &task && attachment == name && sha256 == digest)
-            });
-        if bound {
-            let locator = ArtifactLocator::Attachment {
-                task,
-                name: name.into(),
-                basis: Some(exact.basis),
-                sha256: digest.into(),
-            };
-            super::verify::artifact(project, &locator, &mut super::verify::Metrics::default())?;
-            return current_manifest_path(project, pinned, name, digest);
+        if observed
+            && super::publish::observation_artifacts(project, task, &operation)?
+                .iter()
+                .any(|artifact| {
+                    matches!(artifact, ArtifactLocator::Attachment {
+                    task: owner, name: attachment, sha256: expected, ..
+                } if owner == &task_id && attachment == name && expected == sha256)
+                })
+        {
+            return Ok(true);
         }
     }
-    Ok(original)
+    Ok(false)
 }
 
 fn current_manifest_path(

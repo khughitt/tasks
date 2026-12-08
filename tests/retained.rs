@@ -1,5 +1,6 @@
 mod common;
 use common::git;
+use common::retained::move_retained_records;
 use common::retained::{
     RetainedEnv, checkpoint, checkpoint_fixture, checkpoint_request, cross_receiver, declaration,
     host, transfer, transfer_fixture, transfer_request,
@@ -334,22 +335,6 @@ fn retained_checkpoint_unchanged() {
         0
     );
 }
-fn move_retained_records(f: &mut RetainedEnv) {
-    let old_root = f.records.parent().unwrap();
-    let moved_root = old_root.with_file_name("moved-records");
-    std::fs::rename(old_root, &moved_root).unwrap();
-    assert!(!old_root.exists());
-    f.json(&[
-        "init",
-        "--prefix",
-        "sci",
-        "--records",
-        moved_root.to_str().unwrap(),
-        "--force",
-    ]);
-    f.records = moved_root.join("sci");
-}
-
 #[test]
 fn retained_relocated_manifest_checkpoint_and_transfer() {
     for multipart in [false, true] {
