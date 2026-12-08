@@ -194,6 +194,20 @@ in JSON. A positional ID limits candidates to that task and its descendants.
 or without `--all`. Dependency and frontier views use their own selection and
 reject the record filters.
 
+`--by-project` groups pretty `list` and `search` output into one section per
+project, headed by its prefix and ordered A–Z by canonical prefix. The order,
+`--reverse` and `-n` apply to the whole selection first, so the switch never
+changes which tasks appear, and `--reverse` never reorders the sections. Fixed
+columns line up across sections. It works with `--periodic`, `--deferred` and
+`--parked`; a park key that is not a task id appears last, under
+`unresolved (invalid id)`. JSON stays flat: under JSON output the switch is
+refused with `requires_pretty` before anything is read, and `--pending` rejects it.
+
+```sh
+tasks --pretty list --all-projects --by-project -n 20
+tasks --pretty search claim --all-projects --by-project
+```
+
 `TASKS_MAX_COMPLEXITY` hides higher-rated and unassessed tasks from `ready`,
 `next` and `prime`; `--max-complexity` overrides a valid environment setting for
 one supported call. `TASKS_WITHOUT` is a comma-separated list of needs the

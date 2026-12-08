@@ -266,6 +266,12 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             std::process::exit(1);
         }
     }
+    if format == Format::Json
+        && let Some(error) = cli.command.pretty_only_error()
+    {
+        to_stderr(&format!("{}\n", output::render_error(&error)));
+        std::process::exit(1);
+    }
     let tasks_color = match std::env::var("TASKS_COLOR") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,

@@ -6,7 +6,7 @@ use crate::style::{Painter, Role, Style};
 use super::contract::{
     ActionKind, CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState,
     DroppedOut, FrontierEdgeKind, FrontierEvidence, FrontierOut, GoalWork, HaltRow, MigrateOut,
-    Output, ParkedRow, TaskSummary, TreeLayout, TreeNode,
+    Output, ParkedRow, ProjectSection, TaskSummary, TreeLayout, TreeNode,
 };
 use super::project::count_columns;
 
@@ -953,12 +953,22 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         ),
         Output::Recent(o) => recent_lines(o, painter, layout.width),
         Output::List(o) => {
-            let mut rendered = format!(
-                "{}{}",
-                halt_line(&o.halts),
-                task_table(&o.tasks, o.date, painter, layout)
-            );
-            append_actions(&mut rendered, o.tasks.iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
+            let table = match &o.sections {
+                None => task_table(&o.tasks, o.date, painter, layout),
+                Some(sections) => {
+                    let marks = Marks::of(&o.tasks);
+                    project_sections_table(
+                        sections,
+                        &task_columns(marks, false),
+                        |index| Some(task_row(&o.tasks[index], o.date, painter, marks, false, "")),
+                        painter,
+                        layout,
+                    )
+                }
+            };
+            let mut rendered = format!("{}{table}", halt_line(&o.halts));
+            let shown = displayed(&o.tasks, o.sections.as_deref());
+            append_actions(&mut rendered, shown.into_iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
             rendered
         }
         Output::Pending(o) => {
@@ -1062,14 +1072,22 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             )
         }
         Output::Parked(o) => {
-            let mut rendered = parked_table(
-                &o.tasks,
-                painter,
-                layout,
-                None,
-                o.tasks.iter().any(|row| row.needs_review == Some(true)),
-            );
-            append_actions(&mut rendered, o.tasks.iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
+            let review = o.tasks.iter().any(|row| row.needs_review == Some(true));
+            let mut rendered = match &o.sections {
+                None => parked_table(&o.tasks, painter, layout, None, review),
+                Some(sections) => project_sections_table(
+                    sections,
+                    &parked_columns(),
+                    |index| {
+                        let row = &o.tasks[index];
+                        row.park.is_some().then(|| parked_row(row, painter, review))
+                    },
+                    painter,
+                    layout,
+                ),
+            };
+            let shown = displayed(&o.tasks, o.sections.as_deref());
+            append_actions(&mut rendered, shown.into_iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
             rendered
         }
         Output::Quiet(o) => quiet_table(&o.tasks, painter, layout),
@@ -2104,6 +2122,61 @@ fn tree_rows(
     }
 }
 
+/// `--by-project`: each section's heading, then its table, with one blank line between
+/// sections and every fixed column sized once across all of them so they line up. A
+/// section left without rows (`row_of` gives none) prints nothing.
+fn project_sections_table(
+    sections: &[ProjectSection],
+    columns: &[crate::table::Column],
+    row_of: impl Fn(usize) -> Option<crate::table::Row>,
+    painter: &Painter,
+    layout: &crate::table::Layout,
+) -> String {
+    let built: Vec<(&ProjectSection, Vec<crate::table::Row>)> = sections
+        .iter()
+        .map(|section| {
+            (
+                section,
+                section
+                    .rows
+                    .iter()
+                    .filter_map(|&index| row_of(index))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let slices: Vec<&[crate::table::Row]> = built.iter().map(|(_, rows)| rows.as_slice()).collect();
+    let shared = crate::table::shared_widths(columns, &slices, layout.headers);
+    let mut rendered = String::new();
+    for (position, (section, rows)) in built.iter().enumerate() {
+        if position > 0 {
+            rendered.push('\n');
+        }
+        rendered.push_str(&present::heading(&section.heading, section.color).paint(painter));
+        rendered.push('\n');
+        rendered.push_str(&crate::table::render(
+            columns,
+            rows,
+            layout,
+            Some(&shared),
+            painter,
+        ));
+    }
+    rendered
+}
+
+/// The rows in the order a listing shows them: its sections' order under `--by-project`.
+fn displayed<'a, T>(rows: &'a [T], sections: Option<&[ProjectSection]>) -> Vec<&'a T> {
+    match sections {
+        None => rows.iter().collect(),
+        Some(sections) => sections
+            .iter()
+            .flat_map(|section| section.rows.iter().map(|&index| &rows[index]))
+            .collect(),
+    }
+}
+
 fn task_table(
     rows: &[TaskSummary],
     date: DateColumn,
@@ -2613,6 +2686,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         let text = pretty(&out, &plain(), &crate::table::Layout::default());
         let lines: Vec<&str> = text.lines().collect();
@@ -3246,6 +3320,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         let list_text = pretty(&list_out, &plain(), &headed);
         let list_hdr: Vec<&str> = list_text

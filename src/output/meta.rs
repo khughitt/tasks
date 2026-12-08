@@ -197,6 +197,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         assert!(list.meta().needs_theme);
         assert!(list.meta().shows_priority);
@@ -210,6 +211,7 @@ mod tests {
         let parked = Output::Parked(ParkedOut {
             tasks: vec![],
             warnings: vec![],
+            sections: None,
         });
         assert!(parked.meta().needs_theme);
         assert!(!parked.meta().shows_priority);

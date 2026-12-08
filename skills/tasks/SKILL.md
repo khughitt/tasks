@@ -113,6 +113,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    `--sort created` for the most recently touched or added first (`--reverse` flips it).
    `-n/--limit <N>` keeps only the first N rows, after every filter and the chosen
    order, in every list mode and in `search`.
+   `--by-project` (pretty only) groups `list` and `search` rows into A–Z project
+   sections after that order and limit, so it never changes which rows appear; JSON
+   refuses it with `requires_pretty`.
    `list` and `ready` also take `-p/--priority`, `--size`, `--complexity`, and `--process`,
    each repeatable: repeats of one of these widen (any of them), and different flags
    narrow (all of them). `--size`, `--complexity`, and `--process` accept `none` for an

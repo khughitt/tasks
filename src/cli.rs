@@ -351,6 +351,10 @@ pub struct ListArgs {
     /// Reverse the chosen order.
     #[arg(long)]
     pub reverse: bool,
+    /// Group rows into sections by project, A-Z by prefix, after the order and -n apply
+    /// (--pretty only).
+    #[arg(long, conflicts_with = "pending")]
+    pub by_project: bool,
     /// Only parked tasks, most recently parked first.
     #[arg(long, conflicts_with_all = ["sort", "reverse"])]
     pub parked: bool,
@@ -376,6 +380,30 @@ pub struct ListArgs {
 
     #[command(flatten)]
     pub scope: ScopeArgs,
+}
+
+impl ListArgs {
+    /// The pretty-only display switches given, in canonical order.
+    pub fn active_pretty_flags(&self) -> Vec<&'static str> {
+        [("--by-project", self.by_project)]
+            .into_iter()
+            .filter_map(|(flag, on)| on.then_some(flag))
+            .collect()
+    }
+
+    /// The refusal for pretty-only display switches under JSON output, naming each one.
+    pub fn pretty_only_error(&self) -> Option<crate::error::Error> {
+        let flags = self.active_pretty_flags();
+        let (last, rest) = flags.split_last()?;
+        let (named, verb) = if rest.is_empty() {
+            (last.to_string(), "requires")
+        } else {
+            (format!("{} and {last}", rest.join(", ")), "require")
+        };
+        Some(crate::error::Error::RequiresPretty(format!(
+            "{named} {verb} --pretty (or TASKS_FORMAT=pretty); JSON output stays flat"
+        )))
+    }
 }
 
 /// Selection over record fields, shared by `list` and `ready`. Repeats of one flag widen
@@ -1029,7 +1057,7 @@ pub enum Command {
     },
     /// List tasks (open by default).
     #[command(
-        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs\n  tasks list --min-priority 2 --since 2h"
+        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs\n  tasks list --min-priority 2 --since 2h\n  tasks --pretty list --all-projects --by-project"
     )]
     List {
         #[command(flatten)]
@@ -1037,7 +1065,7 @@ pub enum Command {
     },
     /// List tasks whose title or body contains a phrase; takes every list option.
     #[command(
-        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2"
+        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
     )]
     Search {
         /// The phrase to find; quote several words to search for them together.
@@ -1763,6 +1791,15 @@ pub enum RecordsAction {
 }
 
 impl Command {
+    /// The refusal `list` and `search` give, before any scan, when a pretty-only display
+    /// switch meets JSON output.
+    pub fn pretty_only_error(&self) -> Option<crate::error::Error> {
+        match self {
+            Command::List { list } | Command::Search { list, .. } => list.pretty_only_error(),
+            _ => None,
+        }
+    }
+
     /// The verb a record commit names for this command, or `None` for a command that never
     /// writes a record (docs/project-operations.md). `init`, `rename`, `retire`, `unretire` and
     /// `unregister` keep their own procedures and commit nothing.

@@ -33339,3 +33339,526 @@ fn links_forest_next_embeds_the_same_relationships_for_a_ready_task() {
         &["demo-000001", "demo-000020", "demo-000021", "demo-000099"],
     );
 }
+
+/// Each line of a pretty listing as the task id it shows (the first of `ids` found on
+/// it), `""` for a blank line, or its trimmed text (a section heading, a header row).
+fn by_project_layout(text: &str, ids: &[&str]) -> Vec<String> {
+    text.trim_end_matches('\n')
+        .lines()
+        .map(|line| {
+            ids.iter()
+                .find(|id| line.contains(**id))
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| line.trim().to_string())
+        })
+        .collect()
+}
+
+/// Two projects, `alpha` registered after `beta`; five `cli` tasks whose priorities fix
+/// one global order a0 (P0), b1 (P1), a2 (P2), b3 (P3), a4 (P4), plus one untagged task.
+struct ByProjectFixture {
+    env: TestEnv,
+    alpha: std::path::PathBuf,
+    beta: std::path::PathBuf,
+    nowhere: tempfile::TempDir,
+    a0: String,
+    b1: String,
+    a2: String,
+    b3: String,
+    a4: String,
+}
+
+impl ByProjectFixture {
+    fn new() -> Self {
+        let mut env = TestEnv::new();
+        let beta = env.init("beta");
+        let alpha = env.init("alpha");
+        let add = |env: &TestEnv, dir: &std::path::Path, title: &str, p: &str| {
+            id_of(env.json(dir, &["add", title, "-p", p, "--tag", "cli"]))
+        };
+        let a0 = add(&env, &alpha, "Alpha match zero", "0");
+        let b1 = add(&env, &beta, "Beta match one", "1");
+        let a2 = add(&env, &alpha, "Alpha match two", "2");
+        let b3 = add(&env, &beta, "Beta match three", "3");
+        let a4 = add(&env, &alpha, "Alpha match four", "4");
+        env.json(&alpha, &["add", "Untagged", "-p", "0"]);
+        Self {
+            env,
+            alpha,
+            beta,
+            nowhere: tempfile::tempdir().unwrap(),
+            a0,
+            b1,
+            a2,
+            b3,
+            a4,
+        }
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        vec![&self.a0, &self.b1, &self.a2, &self.b3, &self.a4]
+    }
+
+    fn layout(&self, args: &[&str]) -> Vec<String> {
+        let text = self.env.pretty(self.nowhere.path(), args);
+        by_project_layout(&text, &self.ids())
+    }
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+#[test]
+fn list_and_search_by_project_conflicts_and_json_refusal() {
+    let f = ByProjectFixture::new();
+    let nowhere = f.nowhere.path();
+    f.env
+        .usage(nowhere, &["--pretty", "list", "--pending", "--by-project"]);
+    f.env.usage(
+        nowhere,
+        &["--pretty", "search", "q", "--pending", "--by-project"],
+    );
+
+    let detail = "--by-project requires --pretty (or TASKS_FORMAT=pretty); JSON output stays flat";
+    let outside = tempfile::tempdir().unwrap();
+    let refusals: [(&[&str], Option<&str>); 6] = [
+        (&["list", "--by-project"], None),
+        (&["search", "q", "--by-project"], None),
+        (&["--json", "list", "--by-project"], None),
+        (&["--json", "search", "q", "--by-project"], None),
+        (&["list", "--by-project"], Some("json")),
+        (&["search", "q", "--by-project"], Some("json")),
+    ];
+    for (args, format) in refusals {
+        let mut cmd = f.env.cmd(outside.path());
+        if let Some(format) = format {
+            cmd.env("TASKS_FORMAT", format);
+        }
+        let out = cmd.args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {format:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(err_kind(&out), "requires_pretty", "{args:?}");
+        assert_eq!(err_detail(&out), detail, "{args:?}");
+    }
+
+    let out = f
+        .env
+        .cmd(nowhere)
+        .env("TASKS_FORMAT", "pretty")
+        .args(["list", "--tag", "cli", "--all-projects", "--by-project"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        by_project_layout(&text, &f.ids()),
+        strings(&["alpha", &f.a0, &f.a2, &f.a4, "", "beta", &f.b1, &f.b3]),
+        "{text}"
+    );
+}
+
+#[test]
+fn list_and_search_by_project_orders_sections_az_limits_globally_and_keeps_az_on_reverse() {
+    let f = ByProjectFixture::new();
+    let grouped = strings(&["alpha", &f.a0, &f.a2, &f.a4, "", "beta", &f.b1, &f.b3]);
+    let list = ["list", "--tag", "cli", "--all-projects", "--by-project"];
+    assert_eq!(f.layout(&list), grouped);
+    // The flat listing keeps its global order.
+    assert_eq!(
+        f.layout(&["list", "--tag", "cli", "--all-projects"]),
+        strings(&[&f.a0, &f.b1, &f.a2, &f.b3, &f.a4])
+    );
+    // -n cuts the global order before grouping.
+    let mut limited = list.to_vec();
+    limited.extend(["-n", "3"]);
+    assert_eq!(
+        f.layout(&limited),
+        strings(&["alpha", &f.a0, &f.a2, "", "beta", &f.b1])
+    );
+    // --reverse reverses rows inside each section, never the sections.
+    let mut reversed = list.to_vec();
+    reversed.push("--reverse");
+    assert_eq!(
+        f.layout(&reversed),
+        strings(&["alpha", &f.a4, &f.a2, &f.a0, "", "beta", &f.b3, &f.b1])
+    );
+    // search shares the switch; --projects order does not change section order.
+    assert_eq!(
+        f.layout(&["search", "match", "--all-projects", "--by-project"]),
+        grouped
+    );
+    assert_eq!(
+        f.layout(&[
+            "search",
+            "match",
+            "--projects",
+            "beta,alpha",
+            "--by-project"
+        ]),
+        grouped
+    );
+    f.env
+        .json(&f.beta, &["group", "set", "both", "beta", "alpha"]);
+    assert_eq!(
+        f.layout(&["list", "--tag", "cli", "--group", "both", "--by-project"]),
+        grouped
+    );
+    // One project in scope still names its section.
+    let single = f
+        .env
+        .pretty(&f.alpha, &["list", "--tag", "cli", "--by-project"]);
+    assert_eq!(
+        by_project_layout(&single, &f.ids()),
+        strings(&["alpha", &f.a0, &f.a2, &f.a4])
+    );
+
+    // Headers repeat in each section.
+    let mut headed = list.to_vec();
+    headed.push("--headers");
+    let layout = f.layout(&headed);
+    assert_eq!(layout.len(), 10, "{layout:?}");
+    assert_eq!(layout[0], "alpha");
+    assert!(layout[1].starts_with("id"), "{layout:?}");
+    assert_eq!(layout[5], "");
+    assert_eq!(layout[6], "beta");
+    assert!(layout[7].starts_with("id"), "{layout:?}");
+    let mut unheaded = list.to_vec();
+    unheaded.push("--no-headers");
+    assert_eq!(f.layout(&unheaded), grouped);
+    let out = f
+        .env
+        .cmd(f.nowhere.path())
+        .env("TASKS_HEADERS", "true")
+        .args(["--pretty"])
+        .args(list)
+        .output()
+        .unwrap();
+    assert_eq!(
+        by_project_layout(&String::from_utf8_lossy(&out.stdout), &f.ids()),
+        layout
+    );
+
+    // Fixed columns line up across sections: a doing row in alpha widens the status
+    // column, and alpha's ids are already one cell wider than beta's, so widths sized per
+    // section would start alpha's titles two cells right of beta's.
+    f.env.json(&f.alpha, &["start", &f.a2]);
+    let text = f.env.pretty(f.nowhere.path(), &list);
+    let title_starts: Vec<usize> = text
+        .lines()
+        .filter(|line| line.contains(" match "))
+        .map(|line| line.find("Alpha").or_else(|| line.find("Beta")).unwrap())
+        .collect();
+    assert_eq!(title_starts.len(), 5, "{text}");
+    assert!(
+        title_starts.windows(2).all(|pair| pair[0] == pair[1]),
+        "titles misaligned across sections:\n{text}"
+    );
+
+    // --actions blocks follow the sections, in displayed order.
+    let mut acting = list.to_vec();
+    acting.push("--actions");
+    let text = f.env.pretty(f.nowhere.path(), &acting);
+    let blocks: Vec<&str> = text
+        .lines()
+        .filter(|line| f.ids().contains(&line.trim()))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        blocks,
+        vec![f.a0.as_str(), &f.a2, &f.a4, &f.b1, &f.b3],
+        "{text}"
+    );
+}
+
+#[test]
+fn list_by_project_groups_periodic_and_deferred_and_keeps_warnings() {
+    let mut env = TestEnv::new();
+    let beta = env.init("beta");
+    let alpha = env.init("alpha");
+    let nowhere = tempfile::tempdir().unwrap();
+    let ap = id_of(env.json(&alpha, &["add", "Alpha cadence", "--every", "7d"]));
+    let bp = id_of(env.json(&beta, &["add", "Beta cadence", "--every", "7d"]));
+    let ad = id_of(env.json(&alpha, &["add", "Alpha later", "--defer", "20d"]));
+    let bd = id_of(env.json(&beta, &["add", "Beta later", "--defer", "10d"]));
+    let ids = [ap.as_str(), &bp, &ad, &bd];
+    let periodic = env.pretty(
+        nowhere.path(),
+        &["list", "--periodic", "--all-projects", "--by-project"],
+    );
+    assert_eq!(
+        by_project_layout(&periodic, &ids),
+        strings(&["alpha", &ap, "", "beta", &bp]),
+        "{periodic}"
+    );
+    let deferred = env.pretty(
+        nowhere.path(),
+        &["list", "--deferred", "--all-projects", "--by-project"],
+    );
+    assert_eq!(
+        by_project_layout(&deferred, &ids),
+        strings(&["alpha", &ad, "", "beta", &bd]),
+        "{deferred}"
+    );
+    // -n applies in the deferred order (soonest first) before grouping.
+    let first = env.pretty(
+        nowhere.path(),
+        &[
+            "list",
+            "--deferred",
+            "--all-projects",
+            "--by-project",
+            "-n",
+            "1",
+        ],
+    );
+    assert_eq!(
+        by_project_layout(&first, &ids),
+        strings(&["beta", &bd]),
+        "{first}"
+    );
+
+    // Warnings are those of the flat listing.
+    std::fs::remove_file(alpha.join(format!("tasks/{ad}.md"))).unwrap_or(());
+    env.json(&beta, &["dep", &bd, "--on", &bp]);
+    std::fs::remove_file(beta.join(format!("tasks/{bp}.md"))).unwrap();
+    let stderr = |args: &[&str]| {
+        let out = env.cmd(nowhere.path()).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let flat = stderr(&["--pretty", "list", "--all-projects"]);
+    assert!(flat.contains("unreachable"), "{flat}");
+    assert_eq!(
+        stderr(&["--pretty", "list", "--all-projects", "--by-project"]),
+        flat
+    );
+}
+
+fn park_entry(key: &str, at: &str) -> String {
+    format!(
+        "[parks.\"{key}\"]\nowner = \"someone\"\nsession = \"s\"\nhost = \"h\"\n\
+         worktree = \"/gone\"\nat = \"{at}\"\nnext_step = \"resume it\"\n\
+         waiting_on = \"agent\"\ntitle = \"Ghost {key}\"\n"
+    )
+}
+
+fn append_parks(env: &TestEnv, prefix: &str, entries: &[String]) {
+    let path = env.claim_store(prefix);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    for entry in entries {
+        text.push_str(entry);
+    }
+    std::fs::write(&path, text).unwrap();
+}
+
+fn git_project(env: &TestEnv, root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("README.md"), format!("{name}\n")).unwrap();
+    git(&dir, &["add", "README.md"]);
+    git(&dir, &["commit", "-qm", "seed"]);
+    env.json(&dir, &["init", "--prefix", name]);
+    let config = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[git]\ncommit = true\n");
+    std::fs::write(&config, text).unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "init tasks"]);
+    dir
+}
+
+#[test]
+fn list_parked_by_project_limits_before_grouping_and_handles_displaced_and_malformed_keys() {
+    let env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    // `prd` retires for `suc`, then the two-step handoff reclaims the name: `prd -> prd1`,
+    // `suc -> prd`. An old `prd-<hex>` id now belongs to `prd1`, not to the live `prd`.
+    let prd = git_project(&env, &root, "prd");
+    let suc = git_project(&env, &root, "suc");
+    let old = id_of(env.json(&prd, &["add", "Displaced predecessor task"]));
+    let old_hex = old.split_once('-').unwrap().1.to_string();
+    env.json(&prd, &["start", &old]);
+    env.json(&prd, &["done", &old, "Done before retirement"]);
+    env.json(
+        &prd,
+        &["retire", "--successor", "suc", "--reason", "Replaced"],
+    );
+    git(&prd, &["add", "-A"]);
+    git(&prd, &["commit", "-qm", "retire prd"]);
+    env.json(&prd, &["rename", "prd", "prd1"]);
+    env.json(&prd, &["commit", "-m", "rename prd -> prd1"]);
+    env.json(&suc, &["rename", "suc", "prd"]);
+    git(&prd, &["add", "-A"]);
+    git(&prd, &["commit", "-qm", "handoff predecessor config"]);
+    env.json(&suc, &["commit", "-m", "rename suc -> prd"]);
+    let live = id_of(env.json(&suc, &["add", "Live successor task"]));
+    let other = git_project(&env, &root, "aaa");
+    let first = id_of(env.json(&other, &["add", "First project task"]));
+
+    // Most recently parked first: aaa (newest), the displaced key, the live prd task, the
+    // malformed key (oldest).
+    let displaced_key = format!("prd-{old_hex}");
+    append_parks(&env, "aaa", &[park_entry(&first, "2026-01-05T00:00:00Z")]);
+    append_parks(
+        &env,
+        "prd",
+        &[
+            park_entry(&displaced_key, "2026-01-04T00:00:00Z"),
+            park_entry(&live, "2026-01-03T00:00:00Z"),
+            park_entry("not an id", "2026-01-02T00:00:00Z"),
+        ],
+    );
+    // The displaced task's record is gone, so its park stays unresolved under its raw key.
+    std::fs::remove_file(prd.join(format!("tasks/prd1-{old_hex}.md"))).unwrap();
+
+    let nowhere = tempfile::tempdir().unwrap();
+    let ids = [first.as_str(), &displaced_key, &live, "not an id"];
+    let out = env
+        .cmd(nowhere.path())
+        .args([
+            "--pretty",
+            "list",
+            "--parked",
+            "--all-projects",
+            "--by-project",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        by_project_layout(&text, &ids),
+        strings(&[
+            "aaa",
+            &first,
+            "",
+            "prd",
+            &live,
+            "",
+            "prd1",
+            &displaced_key,
+            "",
+            "unresolved (invalid id)",
+            "not an id",
+        ]),
+        "{text}"
+    );
+    assert!(
+        stderr.contains("\"not an id\" is not a task id"),
+        "{stderr}"
+    );
+    // One set of fixed widths across every section: each title starts at one column.
+    let titles: Vec<usize> = text
+        .lines()
+        .filter(|line| line.contains("resume it"))
+        .map(|line| {
+            ["First project", "Live successor", "Ghost "]
+                .iter()
+                .find_map(|title| line.find(title))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(titles.len(), 4, "{text}");
+    assert!(titles.windows(2).all(|pair| pair[0] == pair[1]), "{text}");
+
+    // -n keeps the newest parks before grouping.
+    let limited = env.pretty(
+        nowhere.path(),
+        &[
+            "list",
+            "--parked",
+            "--all-projects",
+            "--by-project",
+            "-n",
+            "2",
+        ],
+    );
+    assert_eq!(
+        by_project_layout(&limited, &ids),
+        strings(&["aaa", &first, "", "prd1", &displaced_key]),
+        "{limited}"
+    );
+}
+
+#[test]
+fn list_display_flags_emit_empty_output_on_zero_matches() {
+    let f = ByProjectFixture::new();
+    for extra in [&[][..], &["--headers"][..]] {
+        for base in [
+            &["list", "--tag", "absent", "--all-projects", "--by-project"][..],
+            &[
+                "search",
+                "nothing-like-this",
+                "--all-projects",
+                "--by-project",
+            ][..],
+            &["list", "--parked", "--all-projects", "--by-project"][..],
+        ] {
+            let mut args = base.to_vec();
+            args.extend_from_slice(extra);
+            let mut flat = args.clone();
+            flat.retain(|arg| *arg != "--by-project");
+            // Nothing but the final newline the flat listing prints: no section heading,
+            // no column header.
+            assert_eq!(f.env.pretty(f.nowhere.path(), &flat), "\n", "{flat:?}");
+            assert_eq!(f.env.pretty(f.nowhere.path(), &args), "\n", "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn list_and_parked_json_unchanged() {
+    let f = ByProjectFixture::new();
+    let nowhere = f.nowhere.path();
+    let list = f
+        .env
+        .json(nowhere, &["list", "--tag", "cli", "--all-projects"]);
+    let keys: Vec<&str> = list
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["tasks", "warnings"], "{list}");
+    let order: Vec<&str> = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, f.ids(), "JSON keeps the global order");
+    let search = f.env.json(nowhere, &["search", "match", "--all-projects"]);
+    assert_eq!(search["tasks"], list["tasks"]);
+    f.env.json(&f.alpha, &["start", &f.a0]);
+    f.env.json(&f.alpha, &["park", &f.a0, "resume"]);
+    let parked = f.env.json(nowhere, &["list", "--parked", "--all-projects"]);
+    let keys: Vec<&str> = parked
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["tasks", "warnings"], "{parked}");
+    assert_eq!(parked["tasks"][0]["id"], f.a0.as_str());
+}

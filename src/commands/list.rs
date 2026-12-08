@@ -10,7 +10,7 @@ use crate::model::{Status, Task, TaskId};
 use crate::needs::{Vocabularies, Without};
 use crate::output::{
     Counts, DateColumn, DeferredSummary, HaltRow, ListOut, NextOut, Output, ParkedOut, ParkedRow,
-    PeriodicSummary, PrimeOut, TaskSummary,
+    PeriodicSummary, PrimeOut, ProjectSection, TaskSummary,
 };
 use crate::query::{
     Picked, Readiness, SortKey, deferred_omission, is_candidate, list_order, list_sort_order,
@@ -187,6 +187,7 @@ fn list_at(
         filter,
         sort,
         reverse,
+        by_project,
         parked,
         waiting_on,
         periodic,
@@ -218,6 +219,7 @@ fn list_at(
             reference,
             limit,
             actions,
+            by_project,
             now,
         );
     }
@@ -289,6 +291,13 @@ fn list_at(
         )
     });
     let colors = ctx.project_colors();
+    let sections = by_project.then(|| {
+        project_sections(
+            tasks.iter().map(|task| task.id.to_string()),
+            &ctx.registry,
+            &colors,
+        )
+    });
     let mut out = Output::List(ListOut {
         tasks: tasks
             .iter()
@@ -308,6 +317,7 @@ fn list_at(
         } else {
             sort.date_column()
         },
+        sections,
     });
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);
@@ -536,6 +546,7 @@ fn list_parked(
     reference: Option<String>,
     limit: Option<usize>,
     actions: bool,
+    by_project: bool,
     now: OffsetDateTime,
 ) -> Result<Output> {
     let (all, claims) = ctx.scan_with_claims_at(now)?;
@@ -591,11 +602,60 @@ fn list_parked(
     if let Some(limit) = limit {
         tasks.truncate(limit);
     }
-    let mut out = Output::Parked(ParkedOut { tasks, warnings });
+    let colors = ctx.project_colors();
+    let sections = by_project.then(|| {
+        project_sections(
+            tasks.iter().map(|row| row.id.clone()),
+            &ctx.registry,
+            &colors,
+        )
+    });
+    let mut out = Output::Parked(ParkedOut {
+        tasks,
+        warnings,
+        sections,
+    });
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
-    out.paint_projects(&ctx.project_colors());
+    out.paint_projects(&colors);
     out.paint_activity(&activity);
     Ok(out)
+}
+
+/// `--by-project`: the rows' positions in their listing order, partitioned A-Z by each
+/// id's canonical project (a displaced suffix included). An id that does not parse, such
+/// as a malformed park key, is kept in a trailing [`ProjectSection::UNRESOLVED`] section.
+fn project_sections(
+    ids: impl Iterator<Item = String>,
+    registry: &Registry,
+    colors: &crate::output::ProjectColors,
+) -> Vec<ProjectSection> {
+    let mut projects: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut unresolved = Vec::new();
+    for (index, id) in ids.enumerate() {
+        match TaskId::parse(&id) {
+            Ok(id) => projects
+                .entry(registry.canonical_id(&id).prefix)
+                .or_default()
+                .push(index),
+            Err(_) => unresolved.push(index),
+        }
+    }
+    let mut sections: Vec<ProjectSection> = projects
+        .into_iter()
+        .map(|(prefix, rows)| ProjectSection {
+            color: colors.get(&prefix).copied(),
+            heading: prefix,
+            rows,
+        })
+        .collect();
+    if !unresolved.is_empty() {
+        sections.push(ProjectSection {
+            heading: ProjectSection::UNRESOLVED.to_string(),
+            color: None,
+            rows: unresolved,
+        });
+    }
+    sections
 }
 
 /// Why a live claim keeps a task out of a read command's rows. `ready` appends the
@@ -1063,6 +1123,7 @@ fn ready_at(
         halts,
         warnings: ctx.warnings,
         date: DateColumn::Updated,
+        sections: None,
     });
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);

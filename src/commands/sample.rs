@@ -122,6 +122,7 @@ pub fn sample(
         halts: vec![],
         warnings: ctx.warnings,
         date: DateColumn::Updated,
+        sections: None,
     });
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);

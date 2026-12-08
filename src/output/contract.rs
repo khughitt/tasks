@@ -1375,6 +1375,22 @@ pub struct ParkedRow {
 pub struct ParkedOut {
     pub tasks: Vec<ParkedRow>,
     pub warnings: Vec<String>,
+    /// `--by-project`: the pretty view's sections; JSON stays the flat `tasks`.
+    #[serde(skip)]
+    pub sections: Option<Vec<ProjectSection>>,
+}
+
+/// One section of a pretty listing grouped by project (`--by-project`): its heading and
+/// the positions of its rows in the listing's own order.
+pub struct ProjectSection {
+    pub heading: String,
+    pub color: Option<crate::palette::Rgb>,
+    pub rows: Vec<usize>,
+}
+
+impl ProjectSection {
+    /// The heading of the trailing section of park keys that are not task ids.
+    pub const UNRESOLVED: &'static str = "unresolved (invalid id)";
 }
 
 #[derive(Serialize)]
@@ -1422,6 +1438,9 @@ pub struct ListOut {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub date: DateColumn,
+    /// `--by-project`: the pretty view's sections; JSON stays the flat `tasks`.
+    #[serde(skip)]
+    pub sections: Option<Vec<ProjectSection>>,
 }
 
 #[derive(Serialize)]
