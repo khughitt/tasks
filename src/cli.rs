@@ -80,6 +80,7 @@ fn goals_after_help() -> String {
         )
     };
     let stall_days = crate::goals::STALL_AFTER.whole_days();
+    let closed_days = crate::goals::CLOSED_WINDOW.whole_days();
     let yellow = Style::new().fg_color(Some(AnsiColor::Yellow.into()));
     let red = Style::new().fg_color(Some(AnsiColor::Red.into()));
     let urgent = red.bold();
@@ -88,8 +89,8 @@ fn goals_after_help() -> String {
   {project}project A–Z, then newest activity first (default)
   {activity}newest activity first
   {priority}priority P0 first, then newest activity first
-  Ties: larger work total, then id. --closed adds the goals closed in the last 14 days,
-  ordered and dated by closure.
+  Open ties: larger work total, then id; closed ties: id. --closed adds the goals
+  closed in the last {closed_days} days, ordered and dated by closure.
 
 {columns}
   {work}done/total committed descendants and declared pieces

@@ -1198,6 +1198,8 @@ fn goals_help_explains_sort_columns_attention_and_evidence() {
         "N blocked (id)",
         "N you (id)",
         "this host's evidence",
+        "Open ties: larger work total, then id; closed ties: id.",
+        "closed in the last 14 days",
     ] {
         assert!(help.contains(expected), "{expected}: {help}");
     }
