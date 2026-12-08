@@ -85,7 +85,7 @@ pub(crate) fn parse_when(value: &str) -> Result<WhenExpr> {
         "unbounded" => return Ok(WhenExpr::Unbounded),
         "none" => {
             return Err(Error::Validation(
-                "use unbounded to disable a time bound".into(),
+                "none selects absent field values. Use unbounded to disable a time bound.".into(),
             ));
         }
         _ => {}
@@ -342,6 +342,8 @@ mod tests {
             let message = parse_when(value).unwrap_err().to_string();
             assert!(message.contains("unbounded"), "{message}");
         }
+        let message = parse_when("none").unwrap_err().to_string();
+        assert!(message.contains("absent field"), "{message}");
         for value in [
             "07d",
             "-1d",

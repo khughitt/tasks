@@ -32467,7 +32467,16 @@ fn query_filters_enforce_time_and_priority_within_each_special_pool() {
         ["sci-000001"],
         "park timestamps fall outside this window, but the selected task's updated time matches"
     );
+    let flat = env.json(&dir, &[&["list"][..], &bounded].concat());
+    assert_eq!(
+        flat.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["tasks", "warnings"]
+    );
     let unbounded = env.json(&dir, &["list", "--parked", "--since", "unbounded"]);
+    assert_eq!(
+        unbounded.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["tasks", "warnings"]
+    );
     let all = env.json(&dir, &["list", "--parked"]);
     assert_eq!(list_ids(&unbounded), list_ids(&all));
     assert!(list_ids(&all).iter().any(|id| id == "sci-ffffff"));
@@ -32507,6 +32516,10 @@ fn query_filters_enforce_time_and_priority_within_each_special_pool() {
             "--until",
             "2000-01-02",
         ],
+    );
+    assert_eq!(
+        pending.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["coverage", "items", "observed_at", "warnings"]
     );
     let pending_ids: Vec<_> = pending["items"]
         .as_array()
@@ -33085,5 +33098,87 @@ fn query_filters_tree_ties_use_canonical_ids_and_keep_stored_fields() {
     assert!(
         rendered.find("├─ zeta-000001").unwrap() < rendered.find("└─ alpha-000002").unwrap(),
         "{rendered}"
+    );
+}
+
+#[test]
+fn query_filters_tree_pretty_uses_the_matching_copy_for_goal_work() {
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let zeta = env.init("zeta");
+    query_predecessor(&env, &zeta);
+    let stamps = ("2026-12-01", "2026-12-01");
+    query_record(
+        &alpha,
+        "alpha-000001",
+        "Excluded leaf",
+        "todo",
+        3,
+        stamps,
+        "",
+    );
+    query_record(
+        &alpha,
+        "alpha-000002",
+        "Closed piece",
+        "done",
+        4,
+        stamps,
+        "",
+    );
+    query_record(
+        &zeta,
+        "zeta-000001",
+        "Selected goal",
+        "todo",
+        1,
+        stamps,
+        "depends: [alpha-000002]\npieces: [alpha-000002]\n",
+    );
+
+    let rendered = env.pretty(&alpha, &["tree", "--all-projects", "--min-priority", "1"]);
+    let row = rendered
+        .lines()
+        .find(|line| line.contains("zeta-000001"))
+        .unwrap();
+    assert!(row.contains("1/1"), "{rendered}");
+    assert!(!rendered.contains("Excluded leaf"), "{rendered}");
+}
+
+#[test]
+fn query_filters_leave_recent_zero_day_and_forward_deferral_intact() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let old = "sci-000001";
+    query_record(
+        &dir,
+        old,
+        "Old work",
+        "todo",
+        2,
+        ("2000-01-01", "2000-01-01"),
+        "",
+    );
+    assert!(!list_ids(&env.json(&dir, &["recent"])).contains(&old.to_string()));
+    assert_eq!(
+        list_ids(&env.json(&dir, &["recent", "--since", "0d"])),
+        [old]
+    );
+
+    let offset = time::Duration::days(2);
+    let before = time::OffsetDateTime::now_utc().date() + offset;
+    let deferred = id_of(env.json(&dir, &["add", "Deferred", "--defer", "2d"]));
+    let after = time::OffsetDateTime::now_utc().date() + offset;
+    let stored = env.json(&dir, &["show", &deferred]);
+    assert!(
+        [before, after]
+            .into_iter()
+            .any(|day| stored["task"]["defer"] == day.to_string()),
+        "{stored}"
+    );
+    let recurring = id_of(env.json(&dir, &["add", "Recurring", "--every", "7d"]));
+    assert_eq!(
+        env.json(&dir, &["show", &recurring])["periodic"]["every"],
+        "7d"
     );
 }

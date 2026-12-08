@@ -331,7 +331,13 @@ pub(super) fn tree_at(
             }
         }
         for rows in selected.into_values() {
-            nodes.extend(filtered_nodes(&rows, &hierarchy, &registry, now)?);
+            nodes.extend(filtered_nodes(
+                &rows,
+                &hierarchy,
+                &registry,
+                now,
+                membership.as_mut(),
+            )?);
         }
     } else {
         for (prefix, range) in projects {
@@ -360,7 +366,9 @@ pub(super) fn tree_at(
         }
     }
     if let Some(membership) = &mut membership {
-        populate_tree_goal_work(&mut nodes, &hierarchy, &registry, membership)?;
+        if !filtered {
+            populate_tree_goal_work(&mut nodes, &hierarchy, &registry, membership)?;
+        }
         for warning in membership.take_warnings() {
             if !ctx.warnings.contains(&warning) {
                 ctx.warnings.push(warning);
@@ -411,31 +419,36 @@ fn filtered_nodes(
     hierarchy: &HierarchyView<'_>,
     registry: &Registry,
     now: OffsetDateTime,
+    mut membership: Option<&mut Membership<'_>>,
 ) -> Result<Vec<TreeNode>> {
     let keys = parent_keys(rows.iter().map(|&(task, _)| task), registry)?;
     let forest = exact_forest(&keys);
-    let summarize = |rank: usize| {
+    let mut summarize = |rank: usize| -> Result<TaskSummary> {
         let (task, deps) = rows[rank];
-        TaskSummary::of(task, hierarchy, deps, None, registry, now)
+        let mut summary = TaskSummary::of(task, hierarchy, deps, None, registry, now);
+        if let Some(membership) = &mut membership {
+            summary.goal_work = GoalWork::of(task, summary.child_count, membership)?;
+        }
+        Ok(summary)
     };
 
     fn build(
         rank: usize,
         children: &[Vec<usize>],
-        summarize: &impl Fn(usize) -> TaskSummary,
-    ) -> TreeNode {
-        TreeNode {
-            summary: summarize(rank),
+        summarize: &mut impl FnMut(usize) -> Result<TaskSummary>,
+    ) -> Result<TreeNode> {
+        Ok(TreeNode {
+            summary: summarize(rank)?,
             children: children[rank]
                 .iter()
                 .map(|&rank| build(rank, children, summarize))
-                .collect(),
-        }
+                .collect::<Result<_>>()?,
+        })
     }
 
-    Ok(forest
+    forest
         .roots
         .iter()
-        .map(|&rank| build(rank, &forest.children, &summarize))
-        .collect())
+        .map(|&rank| build(rank, &forest.children, &mut summarize))
+        .collect()
 }
