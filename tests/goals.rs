@@ -843,7 +843,6 @@ fn pretty_progress_names_satisfied_dependencies() {
         line_of(&text, &g).contains("1/1") && line_of(&text, &g).contains("0/2"),
         "{text}"
     );
-    assert!(text.contains("deps: satisfied/total"));
     env.json(&bb, &["done", &x]);
     env.json(&bb, &["done", &y]);
     let text = pretty(&env, &aa);
@@ -1138,16 +1137,35 @@ fn goals_sort_json_shape() {
 }
 
 #[test]
-fn goals_pretty_contract_closed_intro_names_closure_dates() {
+fn goals_pretty_contract_prints_no_preamble_or_key() {
     let mut env = TestEnv::new();
     let aa = env.init("aa");
     let (g, c) = goal_with_child(&env, &aa, "Closed goal");
+    let (open, _) = goal_with_child(&env, &aa, "Open goal");
+    env.json(
+        &aa,
+        &[
+            "edit",
+            &open,
+            "--tldr",
+            "A summary line the report leaves out",
+        ],
+    );
     env.json(&aa, &["done", &c]);
     env.json(&aa, &["done", &g]);
     let text = env.pretty(&aa, &["goals", "--closed", "--color", "never", "--headers"]);
-    let intro = text.split(&g).next().unwrap();
-    assert!(intro.contains("closure"), "{text}");
-    assert!(intro.contains("sort:"), "{text}");
+    assert!(text.starts_with("id "), "{text}");
+    for gone in [
+        "sort:",
+        "closure",
+        "Key",
+        "work: done/total",
+        "parks and claims",
+        "A summary line",
+    ] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    assert!(text.trim_end().ends_with("Closed goal"), "{text}");
     assert_eq!(
         text.lines()
             .filter(|l| l.contains("status") && l.contains("title"))
@@ -1157,39 +1175,31 @@ fn goals_pretty_contract_closed_intro_names_closure_dates() {
 }
 
 #[test]
-fn goals_pretty_contract_legend_keeps_relocated_categories() {
+fn goals_help_explains_sort_columns_attention_and_evidence() {
     let mut env = TestEnv::new();
     let aa = env.init("aa");
-    let (g, _) = goal_with_child(&env, &aa, "A long title for the compact goals report");
-    let idea = add(&env, &aa, "An idea", &["--parent", &g, "--status", "idea"]);
-    set_field(&aa, &g, "depends", Some("[aa-ffffff]"));
-    let run = || {
-        let out = env
-            .cmd(&aa)
-            .env("COLUMNS", "60")
-            .args(["goals", "--pretty", "--color", "never"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let text = run();
-    let (_, key) = text.split_once("\n\nKey\n").unwrap();
-    for category in ["+ideas", "deps:", "?unresolved"] {
-        assert!(key.contains(category), "{text}");
-    }
-    assert!(text.contains("progress:"), "{text}");
-    env.json(&aa, &["drop", &idea, "not now"]);
-    set_field(&aa, &g, "depends", Some("[]"));
-    let text = run();
-    let (_, key) = text.split_once("\n\nKey\n").unwrap();
-    for category in ["+ideas", "deps:", "?unresolved"] {
-        assert!(!key.contains(category), "{text}");
+    let out = env.cmd(&aa).args(["goals", "--help"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !help.contains('\x1b'),
+        "piped help carries no escapes: {help:?}"
+    );
+    for expected in [
+        "Sort orders",
+        "project A–Z, then newest activity first",
+        "Columns",
+        "done/total committed descendants and declared pieces",
+        "+N uncommitted ideas",
+        "satisfied/total prerequisites outside the goal",
+        "?N prerequisites no record answers",
+        "Attention",
+        "N stalled (id, Nd)",
+        "N blocked (id)",
+        "N you (id)",
+        "this host's evidence",
+    ] {
+        assert!(help.contains(expected), "{expected}: {help}");
     }
 }
 
@@ -1224,26 +1234,6 @@ fn pretty_attention_styles_you_bold_red_blocked_red_stalled_yellow() {
     assert!(
         text.contains(&format!("\x1b[1;31m1 you ({you})\x1b[0m")),
         "{text:?}"
-    );
-}
-
-#[test]
-fn pretty_footer_names_host_local_park_and_claim_evidence() {
-    let mut env = TestEnv::new();
-    let aa = env.init("aa");
-    let (g, _) = goal_with_child(&env, &aa, "Goal");
-    let json = goals(&env, &aa, &[]);
-    let host = json["park_evidence"]["host"].as_str().unwrap();
-    let text = pretty(&env, &aa);
-    let expected =
-        format!("parks and claims: host-local evidence from {host} (drives stalled and you)");
-    assert!(
-        text.contains(&expected),
-        "expected {expected:?} in:\n{text}"
-    );
-    assert!(
-        text.find(&g).unwrap() < text.find("parks and claims:").unwrap(),
-        "{text}"
     );
 }
 

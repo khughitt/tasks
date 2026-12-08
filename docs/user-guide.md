@@ -54,8 +54,7 @@ tasks edit demo-abcdef --no-tldr
 whose title or long title equals the given title or long title, feedback recurrence
 compares the original report, and `search` also matches long titles and tldrs.
 Pretty views never print it; `show` prints the tldr under the title, and `goals`
-prints it under the goal row when the terminal is at least 100 columns wide (or
-piped). Writing either key moves the record to format 3
+leaves it out (JSON keeps it). Writing either key moves the record to format 3
 ([task model](task-model.md#identity-and-physical-format)).
 
 `start` establishes a host-local work claim and records an advisory owner.
@@ -321,15 +320,16 @@ sets remain visible as N/N, and rows without prerequisites show a dash. JSON kee
 its existing open/total/unresolved fields. Optional counter columns appear only
 when a category exists anywhere in the displayed open and closed report.
 
-The selected sort appears before the data and the counter key follows it, including with headers
-off, and a footer notes that parks and claims are host-local evidence from the
-running host. Long titles end in `…` to fit the available space, capped at 80
+Pretty `goals` prints only the table (and, under `--closed`, the divider before
+closed rows): the sort orders, the column and counter key, the attention flags in
+their colours, and the note that parks and claims are this host's evidence are in
+`tasks goals --help` instead. Long titles end in `…` to fit the available space, capped at 80
 display cells. Attention (`stalled` in yellow, `blocked` in red, `you` in bold
 red), then secondary counters, then core metadata move into labelled row
-details as space tightens; their legend clauses remain present. `COLUMNS` overrides
-the attached terminal width and must be a positive integer. Pipes with no known
-width keep one row per goal with the title cap; JSON and `tasks show <id>` preserve
-full titles. Project colors and `--color always` do not change width budgets. The goals view uses 100 columns when stdout width is unknown.
+details as space tightens. `COLUMNS` overrides the attached terminal width and must
+be a positive integer; when stdout width is unknown (a pipe), the view uses 100
+columns. JSON and `tasks show <id>` preserve full titles. Project colors and
+`--color always` do not change width budgets.
 
 Pretty `prime` (across `closeout`, `lanes`, `roadmap`, `ready` and `doing`) and
 `tree` also reserve a left-aligned `work` column for goals of every origin,

@@ -794,14 +794,18 @@ fn pieces_reader_goals_local_unregistered_and_empty_projects() {
 }
 
 #[test]
-fn pieces_reader_goals_legend() {
+fn pieces_reader_goals_work_counts_pieces_and_help_names_them() {
     let Two { env, aa, bb } = two();
     let x = add(&env, &bb, "Piece", &[]);
-    hub(&env, &aa, "Goal", &["--origin", "user"], &[&x]);
+    let goal = hub(&env, &aa, "Goal", &["--origin", "user"], &[&x]);
     let text = env.pretty(&aa, &["goals", "--color", "never"]);
+    assert!(line_of(&text, &goal).contains("0/1"), "{text}");
+    let help = env.cmd(&aa).args(["goals", "--help"]).output().unwrap();
+    assert!(help.status.success(), "{help:?}");
     assert!(
-        squash(&text).contains("work: done/total descendants and declared pieces"),
-        "{text}"
+        squash(&String::from_utf8_lossy(&help.stdout))
+            .contains("work done/total committed descendants and declared pieces"),
+        "{help:?}"
     );
 }
 
