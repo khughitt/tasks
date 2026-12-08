@@ -18,6 +18,22 @@ use crate::shorthand::Shorthand;
 /// The flag value that selects a record whose field is unset.
 pub const NONE: &str = "none";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParentFilter {
+    None,
+    Id(TaskId),
+}
+
+pub(crate) fn validate_parent_under(parent: Option<&str>, under: Option<&str>) -> Result<()> {
+    if parent == Some(NONE) && under.is_some() {
+        return Err(Error::Validation(
+            "--parent none cannot be combined with --under: descendants always have a parent"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 pub struct TaskFilter {
     statuses: Vec<Status>,
@@ -30,7 +46,7 @@ pub struct TaskFilter {
     needs: Vec<String>,
     owner: Option<String>,
     source: Option<String>,
-    parent: Option<TaskId>,
+    parent: Option<ParentFilter>,
     parallel: bool,
     needs_review: bool,
     under: Option<TaskId>,
@@ -80,6 +96,7 @@ impl TaskFilter {
         registry: &Registry,
         shorthand: &Shorthand,
     ) -> Result<TaskFilter> {
+        validate_parent_under(args.parent.as_deref(), args.under.as_deref())?;
         Ok(TaskFilter {
             statuses: statuses
                 .iter()
@@ -113,7 +130,12 @@ impl TaskFilter {
             parent: args
                 .parent
                 .as_deref()
-                .map(|id| crate::commands::parse_id(registry, shorthand, id))
+                .map(|value| {
+                    optional(value, |id| {
+                        crate::commands::parse_id(registry, shorthand, id)
+                    })
+                    .map(|id| id.map_or(ParentFilter::None, ParentFilter::Id))
+                })
                 .transpose()?,
             parallel: args.parallel,
             needs_review: args.needs_review,
@@ -190,10 +212,11 @@ impl TaskFilter {
                 .source
                 .as_deref()
                 .is_none_or(|source| fields.source == Some(source))
-            && self
-                .parent
-                .as_ref()
-                .is_none_or(|parent| fields.parent.as_ref() == Some(parent))
+            && match &self.parent {
+                Some(ParentFilter::None) => fields.parent.is_none(),
+                Some(ParentFilter::Id(parent)) => fields.parent.as_ref() == Some(parent),
+                None => true,
+            }
             && (!self.parallel || fields.parallel)
             && (!self.needs_review || fields.needs_review)
             && match (&self.under, &self.subtree) {
@@ -321,7 +344,7 @@ impl TextQuery {
     }
 }
 
-/// `--parent` must name a task in scope. `named_elsewhere` admits one that only a row
+/// A parent ID must name a task in scope. `named_elsewhere` admits one that only a row
 /// outside the scan names (a parked row read from another checkout).
 pub fn check_parent(
     filter: &TaskFilter,
@@ -329,7 +352,9 @@ pub fn check_parent(
     named_elsewhere: impl Fn(&TaskId) -> bool,
 ) -> Result<()> {
     match &filter.parent {
-        Some(parent) if !all.iter().any(|task| task.id == *parent) && !named_elsewhere(parent) => {
+        Some(ParentFilter::Id(parent))
+            if !all.iter().any(|task| task.id == *parent) && !named_elsewhere(parent) =>
+        {
             Err(Error::TaskNotFound(parent.to_string()))
         }
         _ => Ok(()),
@@ -374,6 +399,38 @@ mod tests {
         let filter = TaskFilter::default();
         assert!(filter.is_empty());
         assert!(filter.matches(&fields()));
+    }
+
+    #[test]
+    fn parent_none_matches_only_unparented_and_marks_filter_non_empty() {
+        let filter = TaskFilter {
+            parent: Some(ParentFilter::None),
+            ..TaskFilter::default()
+        };
+        assert!(!filter.is_empty());
+        assert!(filter.matches(&fields()));
+        let child = Fields {
+            parent: Some(TaskId::parse("xx-000002").unwrap()),
+            ..fields()
+        };
+        assert!(!filter.matches(&child));
+    }
+
+    #[test]
+    fn parent_none_with_under_is_rejected_at_parse() {
+        let args = FilterArgs {
+            parent: Some("none".into()),
+            under: Some("xx-000001".into()),
+            ..FilterArgs::default()
+        };
+        let err = TaskFilter::parse(
+            &args,
+            &[],
+            &Registry::default(),
+            &Shorthand::new("/".into()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
     }
 
     #[test]

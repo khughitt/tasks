@@ -686,6 +686,18 @@ pub fn scoped(current: &OsStr) -> Vec<CompletionCandidate> {
     candidates(tasks, current, local_prefix(&line).as_deref())
 }
 
+/// Read filters accept scoped IDs and the literal for an unset parent.
+pub(crate) fn parent_filter(current: &OsStr) -> Vec<CompletionCandidate> {
+    let mut candidates = scoped(current);
+    if current
+        .to_str()
+        .is_some_and(|prefix| crate::filter::NONE.starts_with(prefix))
+    {
+        candidates.push(CompletionCandidate::new(crate::filter::NONE));
+    }
+    candidates
+}
+
 /// `--parent`: a parent must live in the same project as its child, and never the child
 /// itself — `apply_fields` rejects a task named as its own parent the same way `dep`
 /// rejects a self-dependency.

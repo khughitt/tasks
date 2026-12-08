@@ -492,10 +492,12 @@ pub(super) fn open_filtered_read_ctx(
     under: Option<&str>,
     host: Arc<HostConfig>,
 ) -> Result<ReadCtx> {
+    crate::filter::validate_parent_under(parent, under)?;
+    let routing_parent = parent.filter(|value| *value != crate::filter::NONE);
     if scope.project.is_none()
         && !scope.all_projects
         && scope.group.is_none()
-        && let (Some(parent), Some(under)) = (parent, under)
+        && let (Some(parent), Some(under)) = (routing_parent, under)
     {
         // Agree before routing, retaining the original checkout's shorthand and errors.
         let (registry, shorthand) = match open_ctx(dir, host.clone()) {
@@ -514,13 +516,15 @@ pub(super) fn open_filtered_read_ctx(
             )));
         }
     }
-    open_id_read_ctx(dir, scope, parent.or(under), host.clone()).map_err(|error| match error {
-        Error::NoProject(dir) => Error::NoProjectNext {
-            dir,
-            next: "choose --all-projects or --project <prefix> to set the read scope".into(),
+    open_id_read_ctx(dir, scope, routing_parent.or(under), host.clone()).map_err(
+        |error| match error {
+            Error::NoProject(dir) => Error::NoProjectNext {
+                dir,
+                next: "choose --all-projects or --project <prefix> to set the read scope".into(),
+            },
+            error => error,
         },
-        error => error,
-    })
+    )
 }
 
 pub struct ReadCtx {

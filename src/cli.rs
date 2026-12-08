@@ -443,8 +443,9 @@ pub struct FilterArgs {
     /// never interpreted, so it answers "what came from here" for any origin.
     #[arg(long)]
     pub source: Option<String>,
-    /// Only direct children of this task. Its ID selects the project unless an explicit scope is set.
-    #[arg(long, value_name = "REF", add = ArgValueCompleter::new(crate::complete::scoped))]
+    /// Only direct children of this task, or use `none` for unparented tasks.
+    /// An ID selects the project unless an explicit scope is set.
+    #[arg(long, value_name = "REF", add = ArgValueCompleter::new(crate::complete::parent_filter))]
     pub parent: Option<String>,
     /// Only descendants of this task, at any depth (`--parent` is direct children only).
     /// Its ID selects the project unless an explicit scope is set.

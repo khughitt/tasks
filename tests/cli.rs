@@ -5490,12 +5490,12 @@ fn completion_follows_the_named_project_scope() {
             5,
             &["tasks", "list", "--project", "fam", "--parent", ""]
         ),
-        [foreign.as_str()],
+        [foreign.as_str(), "none"],
         "list --parent follows the same scope"
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--parent", ""]),
-        [local.as_str()],
+        [local.as_str(), "none"],
         "and the default is still local"
     );
     assert!(
@@ -15751,7 +15751,7 @@ fn filtered_completion_routes_filters_and_tree() {
             );
         }
     }
-    for fragment in ["", foreign.split_once('-').unwrap().1, "zzz-"] {
+    for fragment in [foreign.split_once('-').unwrap().1, "zzz-"] {
         assert!(
             env.complete_values(
                 env.home.path(),
@@ -15764,6 +15764,34 @@ fn filtered_completion_routes_filters_and_tree() {
         assert!(
             env.complete_values(env.home.path(), "bash", 2, &["tasks", "tree", fragment])
                 .is_empty()
+        );
+    }
+}
+
+#[test]
+fn parent_none_completion_is_filter_only() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let nowhere = env.home.path();
+    for command in [vec!["list"], vec!["search", "root"], vec!["ready"]] {
+        for fragment in ["", "n"] {
+            let mut words = vec!["tasks"];
+            words.extend(command.iter().copied());
+            words.extend(["--parent", fragment]);
+            assert_eq!(
+                env.complete_values(nowhere, "bash", words.len() - 1, &words),
+                ["none"]
+            );
+        }
+    }
+    for words in [
+        vec!["tasks", "list", "--under", ""],
+        vec!["tasks", "tree", ""],
+    ] {
+        assert!(
+            !env.complete_values(&sci, "bash", words.len() - 1, &words)
+                .iter()
+                .any(|value| value == "none")
         );
     }
 }
@@ -15874,7 +15902,7 @@ fn completion_scopes_ids_to_what_each_argument_accepts() {
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--parent", ""]),
-        [local.as_str()]
+        [local.as_str(), "none"]
     );
     let mut wide = env.complete(
         &sci,
@@ -15883,7 +15911,7 @@ fn completion_scopes_ids_to_what_each_argument_accepts() {
         &["tasks", "list", "--all-projects", "--parent", ""],
     );
     wide.sort();
-    let mut both = [foreign.clone(), local.clone()];
+    let mut both = [foreign.clone(), local.clone(), "none".to_string()];
     both.sort();
     assert_eq!(
         wide, both,
@@ -23509,6 +23537,170 @@ fn list_parent_filter_keeps_its_errors() {
 }
 
 #[test]
+fn list_parent_none_routing_scope_and_under_conflict() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let fam = env.init("fam");
+    let goal = id_of(env.json(&sci, &["add", "Root goal"]));
+    let root = id_of(env.json(&sci, &["add", "Root action"]));
+    let child = id_of(env.json(&sci, &["add", "Root child", "--parent", &goal]));
+    let foreign = id_of(env.json(&fam, &["add", "Root elsewhere"]));
+    env.json(&sci, &["group", "set", "both", "sci", "fam"]);
+
+    let mut roots = vec![goal.clone(), root.clone()];
+    roots.sort();
+    assert_eq!(
+        search_ids(&env.json(&sci, &["list", "--parent", "none"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(&sci, &["search", "Root", "--parent", "none"])),
+        roots
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["ready", "--parent", "none"])),
+        [root]
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--parent", &goal])),
+        [child]
+    );
+
+    let nowhere = env.home.path();
+    let error = error_of(&env, nowhere, &["list", "--parent", "none"]);
+    assert_eq!(error["error"]["kind"], "no_project");
+    let detail = error["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains("--all-projects") && detail.contains("--project <prefix>"));
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--project", "sci"])),
+        roots
+    );
+    roots.push(foreign);
+    roots.sort();
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--all-projects"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--group", "both"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(
+            nowhere,
+            &[
+                "search",
+                "Root",
+                "--parent",
+                "none",
+                "--projects",
+                "sci,fam"
+            ]
+        )),
+        roots
+    );
+    assert_eq!(env.fail(&sci, &["list", "--parent", "NONE"]), "invalid_id");
+    for (cwd, args) in [
+        (
+            sci.as_path(),
+            vec!["list", "--parent", "none", "--under", "zz-abcdef"],
+        ),
+        (
+            nowhere,
+            vec![
+                "list",
+                "--project",
+                "sci",
+                "--parent",
+                "none",
+                "--under",
+                "zz-abcdef",
+            ],
+        ),
+        (
+            nowhere,
+            vec![
+                "search",
+                "Root",
+                "--projects",
+                "sci,fam",
+                "--parent",
+                "none",
+                "--under",
+                "zz-abcdef",
+            ],
+        ),
+    ] {
+        let error = error_of(&env, cwd, &args);
+        assert_eq!(error["error"]["kind"], "validation");
+        assert!(
+            error["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("--parent none cannot be combined with --under")
+        );
+    }
+}
+
+#[test]
+fn list_parent_none_selects_unparented_in_special_modes() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let goal = id_of(env.json(&sci, &["add", "Goal"]));
+    let root = id_of(env.json(&sci, &["add", "Root to park"]));
+    let child = id_of(env.json(&sci, &["add", "Child to park", "--parent", &goal]));
+    let worktree = sci.to_str().unwrap();
+    for id in [root.as_str(), child.as_str(), "sci-ffffff"] {
+        write_park(&env, "sci", id, "agent-a", "agent", worktree);
+    }
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--parked", "--parent", "none"])),
+        std::slice::from_ref(&root)
+    );
+
+    for id in [&root, &child] {
+        env.json(
+            &sci,
+            &[
+                "decision", "open", id, "--kind", "question", "--origin", "workflow", "--text",
+                "Proceed?",
+            ],
+        );
+    }
+    let pending = env.json(&sci, &["list", "--pending", "--parent", "none"]);
+    let items = pending["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{pending}");
+    assert_eq!(items[0]["task"]["id"], root);
+
+    let periodic = id_of(env.json(&sci, &["add", "Root recurrence", "--every", "7d"]));
+    env.json(
+        &sci,
+        &[
+            "add",
+            "Child recurrence",
+            "--parent",
+            &goal,
+            "--every",
+            "7d",
+        ],
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--periodic", "--parent", "none"])),
+        [periodic]
+    );
+
+    let deferred = id_of(env.json(&sci, &["add", "Root deferred", "--defer", "30d"]));
+    env.json(
+        &sci,
+        &["add", "Child deferred", "--parent", &goal, "--defer", "30d"],
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--deferred", "--parent", "none"])),
+        [deferred]
+    );
+}
+
+#[test]
 fn filtered_read_routes_by_full_id() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
@@ -23692,7 +23884,9 @@ fn filtered_read_lookup_order_and_errors() {
     let sci = env.init("sci");
     let fam = env.init("fam");
     let goal = id_of(env.json(&fam, &["add", "Goal"]));
-    std::fs::write(sci.join("tasks/.config.toml"), "broken = [").unwrap();
+    let config = sci.join("tasks/.config.toml");
+    std::fs::write(&config, "broken = [").unwrap();
+    let config_prefix = format!("{}:", config.display());
     let registry = env.home.path().join(".config/tasks/projects.toml");
     for corrupt_registry in [false, true] {
         if corrupt_registry {
@@ -23709,7 +23903,7 @@ fn filtered_read_lookup_order_and_errors() {
                 out["error"]["detail"]
                     .as_str()
                     .unwrap()
-                    .starts_with("tasks/.config.toml:"),
+                    .starts_with(&config_prefix),
                 "{out}"
             );
         }
