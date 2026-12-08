@@ -657,8 +657,10 @@ In `tree`, `prime`'s roadmap and lanes sections, and `lanes`, each lane and each
 top-level goal (a goal directly under a lane, or a root goal with no lane above it)
 gets a heading line with its title above its row; the row keeps its id, metadata
 and title suffixes. Lane headings are bold in the project colour; each top-level
-goal heading is bold in its own hue, the project colour turned in OKLCH by a step
-fixed by the goal's id, and the rails inside its subtree take that hue. A project
+goal heading is bold in a hue that alternates between neighbours, the project
+colour turned in OKLCH one way or the other
+([recipe](configuration.md#task-colour-recipes)), and the rails inside its subtree
+take that hue. A project
 with no colour, or one too close to grey, gets bold headings in the default
 foreground. On Kitty, text sizing draws each word as a single block (lanes 1.5x,
 goals 1.25x, two terminal rows each). A heading with a word that exceeds Kitty's

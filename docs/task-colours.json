@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "about": "Task date and priority colour recipes, owned by tasks. Derivations: docs/configuration.md#task-colour-recipes. Copy the whole file; readers refuse any other version.",
+  "version": 2,
+  "about": "Task colour recipes (dates, priorities, titles, ID shades, heading hues, tree rails), owned by tasks. Derivations: docs/configuration.md#task-colour-recipes. Copy the whole file; readers refuse any other version.",
   "default_palette": {
     "fg": "#e5e3d7",
     "bg": "#13140d",
@@ -26,6 +26,21 @@
       1
     ],
     "toward_background": 0.75
+  },
+  "id": {
+    "toward_white": 0.3
+  },
+  "heading": {
+    "min_chroma": 0.04,
+    "goal_turns": [
+      120,
+      -120
+    ]
+  },
+  "tree": {
+    "start_mute": 0.45,
+    "depth_cap": 6,
+    "min_contrast": 3
   },
   "palettes": {
     "dark": {
@@ -1417,6 +1432,634 @@
       "rgb": null,
       "bold": false,
       "sgr": ""
+    }
+  ],
+  "heading_vectors": [
+    {
+      "project": null,
+      "role": "lane",
+      "ordinal": null,
+      "rgb": null
+    },
+    {
+      "project": null,
+      "role": "goal",
+      "ordinal": 0,
+      "rgb": null
+    },
+    {
+      "project": null,
+      "role": "goal",
+      "ordinal": 1,
+      "rgb": null
+    },
+    {
+      "project": null,
+      "role": "goal",
+      "ordinal": 2,
+      "rgb": null
+    },
+    {
+      "project": null,
+      "role": "goal",
+      "ordinal": 3,
+      "rgb": null
+    },
+    {
+      "project": "#2a9d8f",
+      "role": "lane",
+      "ordinal": null,
+      "rgb": "#2a9d8f"
+    },
+    {
+      "project": "#2a9d8f",
+      "role": "goal",
+      "ordinal": 0,
+      "rgb": "#967abc"
+    },
+    {
+      "project": "#2a9d8f",
+      "role": "goal",
+      "ordinal": 1,
+      "rgb": "#b47b44"
+    },
+    {
+      "project": "#2a9d8f",
+      "role": "goal",
+      "ordinal": 2,
+      "rgb": "#967abc"
+    },
+    {
+      "project": "#2a9d8f",
+      "role": "goal",
+      "ordinal": 3,
+      "rgb": "#b47b44"
+    },
+    {
+      "project": "#e76f51",
+      "role": "lane",
+      "ordinal": null,
+      "rgb": "#e76f51"
+    },
+    {
+      "project": "#e76f51",
+      "role": "goal",
+      "ordinal": 0,
+      "rgb": "#26b36c"
+    },
+    {
+      "project": "#e76f51",
+      "role": "goal",
+      "ordinal": 1,
+      "rgb": "#7d8df6"
+    },
+    {
+      "project": "#e76f51",
+      "role": "goal",
+      "ordinal": 2,
+      "rgb": "#26b36c"
+    },
+    {
+      "project": "#e76f51",
+      "role": "goal",
+      "ordinal": 3,
+      "rgb": "#7d8df6"
+    },
+    {
+      "project": "#8a8a8a",
+      "role": "lane",
+      "ordinal": null,
+      "rgb": null
+    },
+    {
+      "project": "#8a8a8a",
+      "role": "goal",
+      "ordinal": 0,
+      "rgb": null
+    },
+    {
+      "project": "#8a8a8a",
+      "role": "goal",
+      "ordinal": 1,
+      "rgb": null
+    },
+    {
+      "project": "#8a8a8a",
+      "role": "goal",
+      "ordinal": 2,
+      "rgb": null
+    },
+    {
+      "project": "#8a8a8a",
+      "role": "goal",
+      "ordinal": 3,
+      "rgb": null
+    }
+  ],
+  "tree_vectors": [
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 1,
+      "rgb": "#7d7d73"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 2,
+      "rgb": "#919086"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 3,
+      "rgb": "#a5a49a"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 4,
+      "rgb": "#bab9ae"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 5,
+      "rgb": "#cfcec2"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 6,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": null,
+      "depth": 7,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 1,
+      "rgb": "#47695f"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 2,
+      "rgb": "#658076"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 3,
+      "rgb": "#84988d"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 4,
+      "rgb": "#a4b0a5"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 5,
+      "rgb": "#c4c9be"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 6,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#2a9d8f",
+      "depth": 7,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 1,
+      "rgb": "#855a4b"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 2,
+      "rgb": "#987465"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 3,
+      "rgb": "#ac8f80"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 4,
+      "rgb": "#bfaa9c"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 5,
+      "rgb": "#d2c6b9"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 6,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#e76f51",
+      "depth": 7,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 1,
+      "rgb": "#61625e"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 2,
+      "rgb": "#7a7a75"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 3,
+      "rgb": "#93938c"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 4,
+      "rgb": "#aeada4"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 5,
+      "rgb": "#c9c8bd"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 6,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "dark",
+      "project": "#8a8a8a",
+      "depth": 7,
+      "rgb": "#e5e3d7"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 1,
+      "rgb": "#81817f"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 2,
+      "rgb": "#6f6f6d"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 3,
+      "rgb": "#5d5d5c"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 4,
+      "rgb": "#4c4c4b"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 5,
+      "rgb": "#3b3b3b"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 6,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": null,
+      "depth": 7,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 1,
+      "rgb": "#7d9690"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 2,
+      "rgb": "#7f9690"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 3,
+      "rgb": "#798d88"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 4,
+      "rgb": "#5e6a67"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 5,
+      "rgb": "#444948"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 6,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#2a9d8f",
+      "depth": 7,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 1,
+      "rgb": "#ad897f"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 2,
+      "rgb": "#ab8a80"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 3,
+      "rgb": "#a0847c"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 4,
+      "rgb": "#77655f"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 5,
+      "rgb": "#4f4744"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 6,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#e76f51",
+      "depth": 7,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 1,
+      "rgb": "#919190"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 2,
+      "rgb": "#919191"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 3,
+      "rgb": "#888887"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 4,
+      "rgb": "#676766"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 5,
+      "rgb": "#484848"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 6,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "light",
+      "project": "#8a8a8a",
+      "depth": 7,
+      "rgb": "#2b2b2b"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 1,
+      "rgb": "#767671"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 2,
+      "rgb": "#84847f"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 3,
+      "rgb": "#93938d"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 4,
+      "rgb": "#a2a29b"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 5,
+      "rgb": "#b1b1a9"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 6,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": null,
+      "depth": 7,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 1,
+      "rgb": "#55756e"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 2,
+      "rgb": "#68827b"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 3,
+      "rgb": "#7d918a"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 4,
+      "rgb": "#93a199"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 5,
+      "rgb": "#a9b0a8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 6,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#2a9d8f",
+      "depth": 7,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 1,
+      "rgb": "#906559"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 2,
+      "rgb": "#9a766a"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 3,
+      "rgb": "#a4887d"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 4,
+      "rgb": "#ae9a90"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 5,
+      "rgb": "#b7ada4"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 6,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#e76f51",
+      "depth": 7,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 1,
+      "rgb": "#6f6f6e"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 2,
+      "rgb": "#7c7c7a"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 3,
+      "rgb": "#8d8d89"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 4,
+      "rgb": "#9d9d98"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 5,
+      "rgb": "#afafa8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 6,
+      "rgb": "#c0c0b8"
+    },
+    {
+      "palette": "low-chroma",
+      "project": "#8a8a8a",
+      "depth": 7,
+      "rgb": "#c0c0b8"
     }
   ]
 }

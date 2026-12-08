@@ -342,8 +342,9 @@ Variables named for internal test stop points are not configuration interfaces.
 
 ### Task colour recipes
 
-Pretty output paints task dates and priorities by two recipes that tasks publishes
-for other renderers in [`task-colours.json`](task-colours.json). tasks embeds that
+Pretty output paints task dates, priorities, ID shades, lane and goal headings and
+tree rails by recipes that tasks publishes for other renderers in
+[`task-colours.json`](task-colours.json). tasks embeds that
 document and paints with its parameters, so the published data is the data in use.
 Readers refuse any `version` other than the one they implement, before reading
 further fields. A change to fields, input resolution or rendering semantics
@@ -404,9 +405,33 @@ so equally distant past and future dates match. Without a palette dates are plai
 toward it by `priority.steps`, and P0 is also bold. Without magenta, P0 and P1 are
 bold and P2 to P4 plain. Priority labels are always printed.
 
+**ID shade.** A task ID's shade is its project colour mixed `id.toward_white`
+toward white.
+
+**Headings.** A lane heading takes its project colour. A top-level goal heading
+(a goal directly under a lane, or a root goal with no lane above it) takes its
+project colour turned in OKLCH by `heading.goal_turns[n mod len]` degrees, keeping
+lightness and reducing chroma until it fits sRGB, where `n` counts the headed goals
+before it among its siblings (the lane's children, or the roots) in display order:
+neighbours alternate, and a goal's hue can change when an earlier sibling closes or
+a filter hides it. A project colour with OKLCH chroma below `heading.min_chroma`
+(or none) gives bold headings in the default foreground.
+
+**Tree rails.** The ink is the foreground when it reaches `tree.min_contrast`
+against the background, else the readable black or white. A rail at depth `d`
+(1-based, clamped to `tree.depth_cap`) mixes from its start toward the ink by
+`(d - 1) / (tree.depth_cap - 1)`; the start is the rail colour's ID shade (or the
+ink without a colour) mixed `tree.start_mute` toward the background. A result below
+`tree.min_contrast` moves toward the black-or-white ink (20 bisection steps) until it
+passes. A lane's rails take the project colour and the rails inside a top-level
+goal's subtree take that goal's heading hue.
+
 `date_vectors` and `priority_vectors` give the expected RGB and SGR parameters at
 truecolor for dark, light and low-chroma palettes, projects with and without color,
 today, yesterday, seven days either side, the horizon either side and beyond.
+`heading_vectors` give each project's lane hue and its first four goal hues (null
+when the headings stay uncoloured); `tree_vectors` give the rail at depths 1 to 7
+for each palette and project.
 
 ## Validation and rollout
 
