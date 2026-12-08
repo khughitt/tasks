@@ -49,7 +49,7 @@ def serve():
 
 
 class Session:
-    def __init__(self, world, dots, slot, per_role=2):
+    def __init__(self, world, dots, slot, per_role):
         self.role = ("authority", "client")[slot // per_role]
         self.path = world.root / f"slot-{slot}.sock"
         self.connected = True

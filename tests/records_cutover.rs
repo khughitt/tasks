@@ -93,6 +93,14 @@ assert Counter(job[0] for job in jobs) == {
     "note": 135, "add": 45, "edit": 45, "commit": 2, "test": 2, "backup": 1, "draft": 1,
 }
 assert [(job[1] // 8, job[-1]) for job in jobs if job[0] == "commit"] == [(0, 300), (1, 660)]
+for slots in range(4, 65, 2):
+    for pilot in (False, True):
+        scaled = event_schedule(Fixture(), pilot, slots=slots)
+        assert len({(job[1], job[-1]) for job in scaled}) == len(scaled), slots
+        fixed = [job for job in scaled if job[0] not in KINDS]
+        reference = [job for job in event_schedule(Fixture(), pilot) if job[0] not in KINDS]
+        assert [(job[0], job[1] // (slots // 2), job[-1]) for job in fixed] == [
+            (job[0], job[1] // 2, job[-1]) for job in reference], slots
 for bad in (2, 5, 0):
     try:
         event_schedule(Fixture(), False, slots=bad)

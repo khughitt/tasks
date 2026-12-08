@@ -126,13 +126,19 @@ def event_schedule(world, pilot, slots=4):
         task = (world.tasks("authority", tasks, "add", f"Untouched workload target {index}")["id"]
                 if kind != "add" else None)
         jobs.append((kind, slot, index, task, index * 4))
-    # A fixed operation racing an arrival uses the other session for that client.
-    # Slots are written for two sessions per role and keep their role and position.
+    # A fixed operation racing an arrival uses another session of the same client.
+    # Slots are written for two sessions per role; each keeps its role and moves to
+    # the next session of that role only when its position is busy at that arrival.
     fixed = ([("test", 0, 3), ("draft", 2, 7), ("commit", 0, 11), ("backup", 2, 18)]
              if pilot else [("test", 0, 120), ("draft", 1, 240), ("commit", 0, 300),
                             ("backup", 0, 360), ("test", 2, 480), ("commit", 3, 660)])
-    jobs.extend((kind, (slot // 2) * half + slot % 2, count + number, None, offset)
-                for number, (kind, slot, offset) in enumerate(fixed))
+    busy = {(job[1], job[-1]) for job in jobs}
+    for number, (kind, slot, offset) in enumerate(fixed):
+        role, position = divmod(slot, 2)
+        while (role * half + position, offset) in busy:
+            position = (position + 1) % half
+        busy.add((role * half + position, offset))
+        jobs.append((kind, role * half + position, count + number, None, offset))
     require(len({(job[1], job[-1]) for job in jobs}) == len(jobs),
             "two operations are scheduled on the same session at an arrival")
     return sorted(jobs, key=lambda job: job[-1])
@@ -152,7 +158,7 @@ def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines, 
     pending = []
     with ExitStack() as exit_stack, evidence.open("x") as log:
         sessions = [exit_stack.enter_context(Session(world, dots, number, half)) for number in range(slots)]
-        slots = [exit_stack.enter_context(ThreadPoolExecutor(max_workers=1)) for _ in sessions]
+        executors = [exit_stack.enter_context(ThreadPoolExecutor(max_workers=1)) for _ in sessions]
         claims = [start_session(world, session) for session in sessions]
         faults = fault_recovery(world, sessions, claims, log)
         started = time.monotonic()
@@ -175,7 +181,7 @@ def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines, 
                     pending.remove((future, earlier))
             log.write(json.dumps({"dispatch": job}) + "\n")
             log.flush()
-            pending.append((slots[job[1]].submit(timed_operation, world, job, backup_paths, sessions), job))
+            pending.append((executors[job[1]].submit(timed_operation, world, job, backup_paths, sessions), job))
         for future, job in pending:
             collect(future, job)
         time.sleep(max(0, started + duration - time.monotonic()))
