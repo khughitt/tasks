@@ -356,9 +356,11 @@ instant (the moment of rendering, read once per run) converts the same way. The
 date's distance is the absolute difference of the two civil dates in days, whatever
 the elapsed hours: an event at 23:30 local stays at distance 0 until local midnight,
 and a 23-hour or 25-hour daylight-saving day still counts as one. A date-only value
-(a deferral) is already a calendar day. Stored stamps, JSON, filters and a field
-that shows the exact stamp keep their UTC spelling; an exact stamp is shaded by its
-local day. `calendar_cases` fixes four rollover cases in `America/New_York`.
+(a deferral) is already a calendar day. A note header in `show` pairs that local
+day with the local wall-clock time (`HH:MM`) of the same instant, so the two name
+one local moment. Stored stamps, JSON, filters and a field that shows the exact
+stamp keep their UTC spelling; an exact stamp is shaded by its local day. `calendar_cases` fixes four rollover cases in `America/New_York`; the
+rollover test also checks each event's note header there.
 
 **Palette.** The scales need foreground, background, cyan and magenta, resolved in
 this order, with `TASKS_PALETTE` and `TASKS_THEME` both validated first whichever

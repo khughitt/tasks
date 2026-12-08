@@ -934,12 +934,13 @@ fn notes(notes: &[Note], project: Option<Rgb>, painter: &Painter, width: Option<
     );
     for note in notes {
         let (marker, text) = lifecycle(&note.text);
-        // Note timestamps are validated `YYYY-MM-DDTHH:MM:SSZ` when the record is read.
+        // Note timestamps are validated `YYYY-MM-DDTHH:MM:SSZ` when the record is read; the
+        // header shows the local day and local time of that one instant.
         let mut header = vec![
             present::date(&note.at, project),
             Span::plain(" "),
             Span {
-                text: note.at[11..16].into(),
+                text: crate::time::display_clock(&note.at),
                 style: Some(Style::Chrome),
             },
             Span::plain("  "),
@@ -1187,6 +1188,18 @@ mod tests {
         }
     }
 
+    /// The viewer's local day of `at`, as pretty output labels it. The zone conversion
+    /// itself is pinned under `America/New_York` in `rollover`; these fixtures only need
+    /// to agree with it in whatever zone the host runs.
+    fn day(at: &str) -> String {
+        crate::time::display_day(at)
+    }
+
+    /// A note header's local day and time of `at`.
+    fn moment(at: &str) -> String {
+        format!("{} {}", day(at), crate::time::display_clock(at))
+    }
+
     fn note(at: &str, by: &str, text: &str, session: Option<&str>) -> Note {
         Note {
             at: at.into(),
@@ -1256,9 +1269,9 @@ mod tests {
             "process:    direct\n".into(),
             "owner:      fix/sheet\n".into(),
             "tags:       web-ui, bug\n".into(),
-            "created:    2026-09-25\n".into(),
+            format!("created:    {}\n", day("2026-09-25T15:47:16Z")),
             "updated:    2026-10-02T08:03:41Z\n".into(),
-            "started:    2026-09-25\n".into(),
+            format!("started:    {}\n", day("2026-09-25T19:30:15Z")),
             "agent:      claude-code/claude-opus-5-5\n".into(),
             "\n".into(),
             rule("description"),
@@ -1266,10 +1279,16 @@ mod tests {
             "- the browser ignores it\n".into(),
             "\n".into(),
             rule("notes (3)"),
-            "2026-09-25 15:52  main\n".into(),
+            format!("{}  main\n", moment("2026-09-25T15:52:18Z")),
             "    Repro on Gboard.\n".into(),
-            "2026-09-25 19:30  fix/sheet  started  codex:abc\n".into(),
-            "2026-09-25 19:43  main  parked (waiting on user, review)  codex:abc\n".into(),
+            format!(
+                "{}  fix/sheet  started  codex:abc\n",
+                moment("2026-09-25T19:30:15Z")
+            ),
+            format!(
+                "{}  main  parked (waiting on user, review)  codex:abc\n",
+                moment("2026-09-25T19:43:04Z")
+            ),
             "    Check it on the phone.\n".into(),
         ]
         .concat();
@@ -1432,7 +1451,10 @@ mod tests {
         .collect();
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
         assert!(
-            text.contains("waiting on user, review since 2026-09-25\n    Check it on the phone.\n    session codex:abc in /w\n"),
+            text.contains(&format!(
+                "waiting on user, review since {}\n    Check it on the phone.\n    session codex:abc in /w\n",
+                day("2026-09-25T19:43:04Z")
+            )),
             "{text}"
         );
         assert!(
@@ -2037,11 +2059,17 @@ mod tests {
         ];
         let text = render(&o, &plain(), Some(120));
         assert!(
-            text.contains("2026-09-25 15:52  main\n    started the refactor\n"),
+            text.contains(&format!(
+                "{}  main\n    started the refactor\n",
+                moment("2026-09-25T15:52:18Z")
+            )),
             "{text}"
         );
         assert!(
-            text.contains("2026-09-25 15:53  main\n    parked the car\n"),
+            text.contains(&format!(
+                "{}  main\n    parked the car\n",
+                moment("2026-09-25T15:53:18Z")
+            )),
             "{text}"
         );
     }
@@ -2115,7 +2143,10 @@ mod tests {
         let notes = text.split_once("── notes (1)").unwrap().1;
         let lines: Vec<&str> = notes.lines().skip(1).collect();
         assert!(
-            lines[0].starts_with("2026-09-25 19:43  feat/a-rather-long"),
+            lines[0].starts_with(&format!(
+                "{}  feat/a-rather-long",
+                moment("2026-09-25T19:43:04Z")
+            )),
             "{notes}"
         );
         assert!(
