@@ -110,6 +110,15 @@ exclude metadata to fit a cap. Attachment/layout refusal keeps raw evidence and 
 incomplete accounting action; it does not authorize a guessed storage root or loss
 of the only copy.
 
+After a detached records checkout moves with its Git history and project layout
+intact, checkpoint and transfer can resolve a missing absolute generated
+manifest locator through the same task's current attachment directory. The
+pinned task must bind the exact recorded locator, generated name and SHA-256 to
+its original observation. The attachment ledger or multipart declaration and
+the pinned and current bytes must verify against that digest. The operation
+still checks every retained member and any required prior versions. Keep
+external manifest locators available at their recorded paths.
+
 ## Bases, sources and artifact locators
 
 All operation formats reject unknown fields and duplicate keys. The following
