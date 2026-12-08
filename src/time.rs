@@ -44,13 +44,27 @@ pub fn local_day(value: &str) -> Result<time::Date> {
 /// The local calendar date of `instant`, by the zone's offset at that instant, so two
 /// instants either side of a daylight-saving change each use their own offset.
 pub fn local_date(instant: OffsetDateTime) -> Result<time::Date> {
+    Ok(local(instant)?.date())
+}
+
+/// `instant` under the offset the local zone has at that instant.
+fn local(instant: OffsetDateTime) -> Result<OffsetDateTime> {
     let offset = time::UtcOffset::local_offset_at(instant).map_err(|_| {
         Error::Config(format!(
             "the local UTC offset at {} is unavailable",
             format(instant)
         ))
     })?;
-    Ok(instant.to_offset(offset).date())
+    Ok(instant.to_offset(offset))
+}
+
+/// The local wall-clock time of a validated UTC timestamp, `HH:MM`, in the zone
+/// [`display_day`] uses, so a day and time shown together name one local moment.
+pub fn display_clock(timestamp: &str) -> String {
+    let local = parse(timestamp)
+        .and_then(local)
+        .expect("pretty output shows validated values, and this platform reports local offsets");
+    format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
 /// [`local_day`] as `YYYY-MM-DD`, for a validated value shown in pretty output.
