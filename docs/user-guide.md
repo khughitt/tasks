@@ -160,6 +160,40 @@ replaces a read command's default pool. `none` selects an absent size, complexit
 process or origin. `--under` selects a parent's descendants. Literal source,
 plan and reference strings do not change project routing.
 
+Use `--min-priority N` on `list`, `search`, `ready` and ordinary `tree`
+to select P0 through N. A repeated `--priority` selects any of its values
+within that threshold.
+
+```sh
+tasks search parser --since 2h --min-priority 2
+tasks ready --date-field completed --until 7d
+tasks tree --min-priority 3 --since 2h
+```
+
+`--since` includes its lower bound. `--until` excludes its upper instant or
+includes the entire UTC day when given a bare date. Both accept a UTC date
+(`YYYY-MM-DD`), an RFC3339 timestamp with an explicit offset and up to nine
+fractional digits, a positive duration (`2h`, `5d`, `2w`) measured back from the
+command's invocation, `now`, or `unbounded` to disable that side.
+
+The default timestamp is `updated`. An active bound can use
+`--date-field created|updated|completed|closed`. The field leaves display and sort
+choices independent. `completed` uses stored `completed` on done tasks. `closed`
+uses stored `closed` and falls back to `completed` on done tasks. Records missing
+the applicable timestamp fall outside the window. Reopening clears both closure
+timestamps. For ordinary list, search and tree, these closure fields select the
+applicable closed statuses by default. An explicit `--status` must include at
+least one status that can carry the field. `ready` retains its actionable pool.
+`--deferred`, `--parked` and `--pending` accept `created` and `updated` on the
+task record.
+
+Filtered `tree` keeps each match under its direct parent when that parent
+also appears. Other matches appear as roots and retain their stored parent
+in JSON. A positional ID limits candidates to that task and its descendants.
+`--all` widens the eligible pool, and `--status` can select closed tasks with
+or without `--all`. Dependency and frontier views use their own selection and
+reject the record filters.
+
 `TASKS_MAX_COMPLEXITY` hides higher-rated and unassessed tasks from `ready`,
 `next` and `prime`; `--max-complexity` overrides a valid environment setting for
 one supported call. `TASKS_WITHOUT` is a comma-separated list of needs the

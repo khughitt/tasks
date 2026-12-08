@@ -21,6 +21,7 @@ mod entries;
 mod error;
 mod filter;
 mod follows;
+mod forest;
 mod format;
 mod frontmatter;
 mod git;
@@ -85,6 +86,7 @@ mod table;
 mod tags;
 mod time;
 mod tombstone;
+mod when;
 mod whoami;
 mod written;
 

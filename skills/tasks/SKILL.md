@@ -121,6 +121,13 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    and `--parallel` is a switch. `--need` is all-of, like `--tag`. `--complexity` is a selection over the effective rating,
    not the session cutoff: a session under a cutoff still picks only through `ready` and
    `next`.
+   On builds whose help lists them, combine `--min-priority N` (P0 through N)
+   with `--since` and `--until` on `list`, `search`, `ready` and ordinary `tree`.
+   For example, `tasks search parser --since 2h --min-priority 2` selects recent
+   matches at P0–P2. Active bounds use the task's `updated` stamp by default.
+   `--date-field` changes the field being tested. `unbounded` disables a bound.
+   Filtered tree keeps only matched rows and hoists a match whose direct parent
+   is absent. A rooted tree limits candidates to the root and its descendants.
    `--needs-review` keeps the scope queue (`needs_review: true`), each row carrying a
    `review_reason` that `/scope` with no ids draws from:
    `unreviewed` ideas, `woken` and `stranded` reviewed ideas (no recorded wait: open

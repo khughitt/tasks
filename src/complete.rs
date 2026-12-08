@@ -80,6 +80,10 @@ pub fn priorities() -> Vec<CompletionCandidate> {
     plain(["0", "1", "2", "3", "4"])
 }
 
+pub fn date_fields() -> Vec<CompletionCandidate> {
+    plain(crate::when::DateField::ALL.map(crate::when::DateField::as_str))
+}
+
 /// Every status. `edit --status`, `list --status`, `tags --status`.
 pub fn statuses() -> Vec<CompletionCandidate> {
     plain(Status::ALL.iter().map(|status| status.as_str()))

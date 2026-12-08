@@ -545,6 +545,9 @@ fn dispatch(
             all,
             deps,
             frontier,
+            statuses,
+            priority,
+            time,
             scope,
         } => {
             let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
@@ -558,7 +561,18 @@ fn dispatch(
                     format,
                 )
             } else {
-                tree::run(ctx, id, all, format)
+                tree::run(
+                    ctx,
+                    id,
+                    all,
+                    format,
+                    crate::cli::FilterArgs {
+                        priority,
+                        time,
+                        ..Default::default()
+                    },
+                    &statuses,
+                )
             }
         }
         Command::Tags(args) => {

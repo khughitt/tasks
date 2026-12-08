@@ -1,6 +1,6 @@
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
-use crate::claims::{Liveness, WaitingOn};
+use crate::claims::{ClaimSnapshot, Liveness, WaitingOn};
 use crate::cli::{FilterArgs, ListArgs};
 use crate::dependency::Verdict;
 use crate::error::Result;
@@ -13,11 +13,13 @@ use crate::output::{
     PeriodicSummary, PrimeOut, TaskSummary,
 };
 use crate::query::{
-    Picked, Readiness, SortKey, deferred_omission, is_candidate, list_order, paused_omissions,
-    readiness, sort_by_key, sort_periodic, sort_ready,
+    Picked, Readiness, SortKey, deferred_omission, is_candidate, list_order, list_sort_order,
+    paused_omissions, periodic_order, readiness, ready_rank, sort_ready,
 };
+use crate::registry::Registry;
 use crate::repo::Project;
 use crate::scope::Scope;
+use crate::when::TimeMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use time::OffsetDateTime;
 
@@ -96,13 +98,85 @@ pub(super) fn recorded_review_deps(
     Ok(deps)
 }
 
+pub(super) enum SelectionOrder {
+    List { key: SortKey, reverse: bool },
+    Periodic,
+    Deferred,
+    Ready,
+}
+
+pub(super) struct SelectionFields<'s, 'records> {
+    pub(super) hierarchy: &'s crate::hierarchy::HierarchyView<'records>,
+    pub(super) deps: &'s crate::review::Deps,
+    pub(super) claims: &'s ClaimSnapshot,
+    pub(super) registry: &'s Registry,
+    pub(super) now: OffsetDateTime,
+}
+
+pub(super) fn select_tasks<'a>(
+    scan: &SelectionFields<'_, '_>,
+    pool: impl IntoIterator<Item = &'a Task>,
+    filter: &TaskFilter,
+    text: Option<&TextQuery>,
+    order: SelectionOrder,
+    limit: Option<usize>,
+    mut on_match: impl FnMut(&Task) -> Result<()>,
+) -> Result<Vec<&'a Task>> {
+    let mut selected = Vec::new();
+    for task in pool {
+        if filter.matches(&Fields::of_task(
+            task,
+            scan.hierarchy,
+            scan.deps,
+            scan.claims,
+            scan.registry,
+            scan.now,
+        )) && text.is_none_or(|query| query.matches(task))
+        {
+            on_match(task)?;
+            selected.push(task);
+        }
+    }
+    selected.sort_by(|a, b| match order {
+        SelectionOrder::List { key, .. } => list_sort_order(a, b, key),
+        SelectionOrder::Periodic => periodic_order(a, b, scan.now),
+        SelectionOrder::Deferred => a.defer.cmp(&b.defer).then_with(|| a.id.cmp(&b.id)),
+        SelectionOrder::Ready => projected_tree_order(a, b, scan.registry),
+    });
+    if matches!(order, SelectionOrder::List { reverse: true, .. }) {
+        selected.reverse();
+    }
+    if let Some(limit) = limit {
+        selected.truncate(limit);
+    }
+    Ok(selected)
+}
+
+pub(super) fn projected_tree_order(a: &Task, b: &Task, registry: &Registry) -> std::cmp::Ordering {
+    ready_rank(a, b).then_with(|| {
+        registry
+            .canonical_id(&a.id)
+            .cmp(&registry.canonical_id(&b.id))
+    })
+}
+
 /// `list`, and `search` when `text` is given: the text predicate narrows the same
 /// selection, pools, order, and output.
 pub fn list(
+    ctx: ReadCtx,
+    args: ListArgs,
+    text: Option<TextQuery>,
+    paint_tags: bool,
+) -> Result<Output> {
+    list_at(ctx, args, text, paint_tags, OffsetDateTime::now_utc())
+}
+
+fn list_at(
     mut ctx: ReadCtx,
     args: ListArgs,
     text: Option<TextQuery>,
     paint_tags: bool,
+    now: OffsetDateTime,
 ) -> Result<Output> {
     let ListArgs {
         actions,
@@ -121,9 +195,17 @@ pub fn list(
         scope: _,
     } = args;
     let sort = SortKey::parse(&sort)?;
-    let mut filter = TaskFilter::parse(&filter, &statuses, &ctx.registry, &ctx.shorthand)?;
+    let mut filter = TaskFilter::parse(&filter, &statuses, &ctx.registry, &ctx.shorthand, now)?;
+    let mode = if parked || pending || deferred {
+        TimeMode::OpenOnly
+    } else if periodic {
+        TimeMode::Periodic
+    } else {
+        TimeMode::List
+    };
+    let pool_override = filter.validate_time_mode(mode)?;
     if pending {
-        return list_pending(ctx, filter, text.as_ref(), plan, reference, limit);
+        return list_pending(ctx, filter, text.as_ref(), plan, reference, limit, now);
     }
     if parked {
         let waiting_on = waiting_on.as_deref().map(WaitingOn::parse).transpose()?;
@@ -136,65 +218,63 @@ pub fn list(
             reference,
             limit,
             actions,
+            now,
         );
     }
-    let (all, claims, now) = scan_for_listing(&mut ctx, actions)?;
+    let (all, claims) = ctx.scan_with_claims_at(now)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     check_parent(&filter, &all, |_| false)?;
     filter.resolve_under(&hierarchy, &ctx.registry)?;
     let deps = review_deps(&mut ctx, &all)?;
-    let mut tasks = all.clone();
-    tasks.retain(|task| {
-        let periodic_ok = !periodic || task.every.is_some();
-        let deferred_ok = !deferred || task.defer.is_some();
-        // The default pool when --status is absent: open, or every status
-        // for --periodic, since most of a healthy series is closed (docs/task-model.md).
-        let pool_ok = !filter.statuses().is_empty() || periodic || task.status.is_open();
-        periodic_ok
-            && deferred_ok
-            && pool_ok
+    let pool = all.iter().filter(|task| {
+        (!periodic || task.every.is_some())
+            && (!deferred || task.defer.is_some())
+            && pool_override.includes(
+                task.status,
+                !filter.statuses().is_empty() || periodic || task.status.is_open(),
+            )
             && plan
                 .as_deref()
                 .is_none_or(|wanted| task.plan.as_deref() == Some(wanted))
             && reference
                 .as_deref()
                 .is_none_or(|r| task.refs.iter().any(|e| e.reference == r))
-            && filter.matches(&Fields::of_task(
-                task,
-                &hierarchy,
-                &deps,
-                &claims,
-                &ctx.registry,
-                now,
-            ))
-            && text.as_ref().is_none_or(|text| text.matches(task))
     });
-    for task in &tasks {
-        for dependency in &task.depends {
-            if resolve_dependency(&ctx, &all, dependency)?.is_none() {
-                ctx.warnings.push(format!(
-                    "{}: dependency {dependency} is unreachable",
-                    task.id
-                ));
-            }
-        }
-    }
-    if periodic {
-        sort_periodic(&mut tasks, now);
+    let order = if periodic {
+        SelectionOrder::Periodic
     } else if deferred {
-        // Soonest first, due ones leading; every row has a date by the filter above.
-        tasks.sort_by(|a, b| a.defer.cmp(&b.defer).then_with(|| a.id.cmp(&b.id)));
+        SelectionOrder::Deferred
     } else {
-        sort_by_key(&mut tasks, sort);
-        if reverse {
-            tasks.reverse();
-        }
-    }
-    // After filtering and the full order, so the rows kept are the first the mode shows.
-    if let Some(limit) = limit {
-        tasks.truncate(limit);
-    }
+        SelectionOrder::List { key: sort, reverse }
+    };
+    let mut warnings = Vec::new();
+    let tasks = select_tasks(
+        &SelectionFields {
+            hierarchy: &hierarchy,
+            deps: &deps,
+            claims: &claims,
+            registry: &ctx.registry,
+            now,
+        },
+        pool,
+        &filter,
+        text.as_ref(),
+        order,
+        limit,
+        |task| {
+            for dependency in &task.depends {
+                if resolve_dependency(&ctx, &all, dependency)?.is_none() {
+                    warnings.push(format!(
+                        "{}: dependency {dependency} is unreachable",
+                        task.id
+                    ));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    ctx.warnings.extend(warnings);
     let mut projection = actions.then(|| {
         Actions::new(
             Observation {
@@ -243,24 +323,6 @@ pub fn list(
     Ok(out)
 }
 
-/// The opt-in projection observes claim and resource TTL at the same clock reading.
-fn scan_for_listing(
-    ctx: &mut ReadCtx,
-    actions: bool,
-) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot, OffsetDateTime)> {
-    if actions {
-        let scan = ctx.scan_mixed()?;
-        let now = crate::time::parse(&crate::time::now())?;
-        let mut claims = crate::claims::ClaimSnapshot::load_at(ctx.scope.prefixes().iter(), now)?;
-        claims.repair_resolved_parks(&scan, &mut ctx.warnings);
-        claims.evaluate_park_validities(&ctx.registry, &crate::claims::hostname());
-        Ok((scan, claims, now))
-    } else {
-        let (scan, claims) = ctx.scan_with_claims()?;
-        Ok((scan, claims, crate::time::parse(&crate::time::now())?))
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn list_pending(
     mut ctx: ReadCtx,
@@ -269,6 +331,7 @@ fn list_pending(
     plan: Option<String>,
     reference: Option<String>,
     limit: Option<usize>,
+    now: OffsetDateTime,
 ) -> Result<Output> {
     let (all, unsupported) = ctx.scope.scan_mixed()?;
     let mut unavailable_set: BTreeSet<String> =
@@ -281,7 +344,6 @@ fn list_pending(
             ctx.warnings.push(warning);
         }
     }
-    let now = crate::time::parse(&crate::time::now())?;
     let observed_at = crate::time::format(now);
     let prefixes = ctx.scope.prefixes();
     let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
@@ -474,8 +536,9 @@ fn list_parked(
     reference: Option<String>,
     limit: Option<usize>,
     actions: bool,
+    now: OffsetDateTime,
 ) -> Result<Output> {
-    let (all, claims, now) = scan_for_listing(&mut ctx, actions)?;
+    let (all, claims) = ctx.scan_with_claims_at(now)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     let mut wait = crate::park_wait::WaitEvaluator::new();
@@ -918,18 +981,38 @@ pub(super) fn vocabularies(scope: &Scope) -> Vocabularies<'_> {
 }
 
 pub fn ready(
-    mut ctx: ReadCtx,
+    ctx: ReadCtx,
     filter: FilterArgs,
     limit: Option<usize>,
     max_complexity: Option<String>,
     without: Vec<String>,
     paint_tags: bool,
 ) -> Result<Output> {
+    ready_at(
+        ctx,
+        filter,
+        limit,
+        max_complexity,
+        without,
+        paint_tags,
+        OffsetDateTime::now_utc(),
+    )
+}
+
+fn ready_at(
+    mut ctx: ReadCtx,
+    filter: FilterArgs,
+    limit: Option<usize>,
+    max_complexity: Option<String>,
+    without: Vec<String>,
+    paint_tags: bool,
+    now: OffsetDateTime,
+) -> Result<Output> {
     let cutoff = crate::complexity::cutoff(max_complexity.as_deref())?;
     let without = Without::from_env(&without, &vocabularies(&ctx.scope))?;
-    let mut filter = TaskFilter::parse(&filter, &[], &ctx.registry, &ctx.shorthand)?;
-    let (all, claims) = ctx.scan_with_claims()?;
-    let now = crate::time::parse(&crate::time::now())?;
+    let mut filter = TaskFilter::parse(&filter, &[], &ctx.registry, &ctx.shorthand, now)?;
+    filter.validate_time_mode(TimeMode::Ready)?;
+    let (all, claims) = ctx.scan_with_claims_at(now)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     check_parent(&filter, &all, |_| false)?;
@@ -1006,6 +1089,7 @@ pub fn next(
 ) -> Result<Output> {
     let cutoff = crate::complexity::cutoff(max_complexity.as_deref())?;
     let without = Without::from_env(&without, &vocabularies(&ctx.scope))?;
+    let now = OffsetDateTime::now_utc();
     let mut filter = TaskFilter::parse(
         &FilterArgs {
             under,
@@ -1014,9 +1098,9 @@ pub fn next(
         &[],
         &ctx.registry,
         &ctx.shorthand,
+        now,
     )?;
-    let (all, claims) = ctx.scan_with_claims()?;
-    let now = crate::time::parse(&crate::time::now())?;
+    let (all, claims) = ctx.scan_with_claims_at(now)?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     filter.resolve_under(&hierarchy, &ctx.registry)?;
@@ -1595,6 +1679,106 @@ pub fn prime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_commands_keep_the_full_precision_invocation_clock() {
+        use crate::cli::Command;
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = format!("z{:07}", std::process::id() % 10_000_000);
+        assert!(
+            !crate::claims::ClaimStore::path_for(&prefix)
+                .unwrap()
+                .exists()
+        );
+        let project = Project::init(dir.path(), &prefix, None).unwrap();
+        for (suffix, stamp) in [
+            ("000001", "2026-12-08T10:00:00Z"),
+            ("000002", "2026-12-08T10:00:01Z"),
+            ("000003", "2026-12-08T12:00:00Z"),
+        ] {
+            let id = format!("{prefix}-{suffix}");
+            std::fs::write(
+                project.tasks_dir().join(format!("{id}.md")),
+                format!("---\nid: {id}\ntitle: Timed work\nstatus: todo\npriority: 2\nprocess: direct\ncomplexity: low\ncreated: {stamp}\nupdated: {stamp}\ndepends: []\ntags: []\n---\n"),
+            ).unwrap();
+        }
+        let context = || {
+            let mut registry = Registry::default();
+            registry.register(&prefix, &project.root).unwrap();
+            ReadCtx {
+                host: std::sync::Arc::new(crate::config::HostConfig::default()),
+                scope: Scope::Local(Box::new(project.clone())),
+                registry,
+                warnings: vec![],
+                shorthand: crate::shorthand::Shorthand::new(dir.path().to_path_buf()),
+            }
+        };
+        let now = OffsetDateTime::parse(
+            "2026-12-08T12:00:00.750Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        for (flag, bound, suffixes) in [
+            ("--until", "now", &["000001", "000002", "000003"][..]),
+            ("--since", "now", &[]),
+            ("--since", "2h", &["000002", "000003"]),
+        ] {
+            let expected: BTreeSet<_> = suffixes
+                .iter()
+                .map(|suffix| format!("{prefix}-{suffix}"))
+                .collect();
+            for name in ["list", "ready", "tree"] {
+                let command = crate::cli::Cli::try_parse_from(["tasks", name, flag, bound])
+                    .unwrap()
+                    .command;
+                let output = match command {
+                    Command::List { list } => list_at(context(), list, None, false, now),
+                    Command::Ready { filter, .. } => ready_at(
+                        context(),
+                        filter,
+                        None,
+                        Some("high".into()),
+                        vec![],
+                        false,
+                        now,
+                    ),
+                    Command::Tree {
+                        priority,
+                        time,
+                        statuses,
+                        ..
+                    } => {
+                        let filter = FilterArgs {
+                            time,
+                            priority,
+                            ..Default::default()
+                        };
+                        super::super::tree::tree_at(
+                            context(),
+                            None,
+                            false,
+                            crate::output::Format::Json,
+                            filter,
+                            &statuses,
+                            now,
+                        )
+                    }
+                    _ => unreachable!(),
+                }
+                .unwrap();
+                let ids: BTreeSet<_> = match output {
+                    Output::List(out) => out.tasks.into_iter().map(|row| row.id).collect(),
+                    Output::Tree(out) => {
+                        out.nodes.into_iter().map(|node| node.summary.id).collect()
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(ids, expected, "{name} {flag} {bound}");
+            }
+        }
+    }
 
     #[test]
     fn dependency_resolution_prefers_the_captured_snapshot() {

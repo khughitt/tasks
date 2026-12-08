@@ -381,7 +381,7 @@ pub struct ListArgs {
 /// Selection over record fields, shared by `list` and `ready`. Repeats of one flag widen
 /// (any of them); different flags narrow (all of them); `--tag` is all-of.
 #[derive(Args, Debug, Default, Clone)]
-pub struct FilterArgs {
+pub struct PriorityFilterArgs {
     /// Only tasks of this priority (repeatable). Repeats of one filter widen; different
     /// filters narrow.
     #[arg(
@@ -393,6 +393,49 @@ pub struct FilterArgs {
         add = ValueSet
     )]
     pub priorities: Vec<u8>,
+    /// Include priorities P0 through N (P0 is highest); intersects with --priority.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(0..=4),
+        add = ArgValueCandidates::new(crate::complete::priorities),
+        add = ValueSet
+    )]
+    pub min_priority: Option<u8>,
+}
+
+#[derive(Args, Debug, Default, Clone)]
+pub struct TimeFilterArgs {
+    /// Inclusive lower time bound. Accepts a UTC date YYYY-MM-DD, RFC3339 with explicit offset
+    /// and up to nine fractional digits, a positive rolling duration (<n>h, <n>d, <n>w), now,
+    /// or unbounded.
+    #[arg(long, value_name = "TIME", value_parser = crate::when::parse_when)]
+    pub since: Option<crate::when::WhenExpr>,
+    /// Upper time bound. Exclusive for instants, rolling durations and now. Includes the
+    /// entire named UTC day for YYYY-MM-DD. Use unbounded to disable it.
+    #[arg(long, value_name = "TIME", value_parser = crate::when::parse_when)]
+    pub until: Option<crate::when::WhenExpr>,
+    /// Timestamp tested by an active time bound (default: updated).
+    ///
+    /// `closed` uses stored `closed`, falling back to stored `completed` on `done` tasks.
+    /// `completed` uses stored `completed` on `done` tasks. Records missing the applicable timestamp
+    /// fall outside every window. Reopened tasks have both closure timestamps cleared.
+    #[arg(
+        long,
+        value_name = "FIELD",
+        add = ArgValueCandidates::new(crate::complete::date_fields),
+        add = ValueSet,
+        value_parser = ValueSet
+    )]
+    pub date_field: Option<String>,
+}
+
+#[derive(Args, Debug, Default, Clone)]
+pub struct FilterArgs {
+    #[command(flatten)]
+    pub priority: PriorityFilterArgs,
+    #[command(flatten)]
+    pub time: TimeFilterArgs,
     /// Only tasks of this size (repeatable); `none` selects unsized tasks.
     #[arg(
         long = "size",
@@ -983,7 +1026,7 @@ pub enum Command {
     },
     /// List tasks (open by default).
     #[command(
-        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs"
+        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs\n  tasks list --min-priority 2 --since 2h"
     )]
     List {
         #[command(flatten)]
@@ -991,7 +1034,7 @@ pub enum Command {
     },
     /// List tasks whose title or body contains a phrase; takes every list option.
     #[command(
-        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree"
+        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2"
     )]
     Search {
         /// The phrase to find; quote several words to search for them together.
@@ -1012,6 +1055,9 @@ pub enum Command {
         list: ListArgs,
     },
     /// Actionable tasks: todo or due recurrences with all dependencies closed.
+    #[command(
+        after_help = "Examples:\n  tasks ready --min-priority 1 --since 2h\n  tasks ready --date-field completed --until 7d"
+    )]
     Ready {
         #[command(flatten)]
         filter: FilterArgs,
@@ -1380,6 +1426,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         origin_session: Option<String>,
     },
     /// The task hierarchy as nested nodes (open work only unless --all).
+    #[command(
+        after_help = "Examples:\n  tasks tree --min-priority 2 --since 2h\n  tasks tree sci-4f2a9c --status done"
+    )]
     Tree {
         /// One forest per project in scope, so a registry-wide scope and an id conflict.
         #[arg(
@@ -1390,11 +1439,24 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[arg(long)]
         all: bool,
         /// Follow children and prerequisites across projects from the given task.
-        #[arg(long, requires = "id")]
+        #[arg(long, requires = "id", conflicts_with_all = ["statuses", "priorities", "min_priority", "since", "until", "date_field"])]
         deps: bool,
         /// List the next actions and waits for open work under the root.
         #[arg(long, requires_all = ["id", "deps"], conflicts_with = "all")]
         frontier: bool,
+        /// Select this status (repeatable); an explicit status can select closed tasks.
+        #[arg(
+            long = "status",
+            value_name = "STATUS",
+            add = ArgValueCandidates::new(crate::complete::statuses),
+            add = ValueSet,
+            value_parser = ValueSet
+        )]
+        statuses: Vec<String>,
+        #[command(flatten)]
+        priority: PriorityFilterArgs,
+        #[command(flatten)]
+        time: TimeFilterArgs,
         #[command(flatten)]
         scope: ScopeArgs,
     },

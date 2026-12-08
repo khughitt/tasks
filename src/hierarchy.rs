@@ -1490,6 +1490,8 @@ pub(crate) mod tests {
             None,
             false,
             crate::output::Format::Pretty,
+            crate::cli::FilterArgs::default(),
+            &[],
         )
         .unwrap();
         let painter = crate::style::Painter::new(
@@ -1680,6 +1682,7 @@ pub(crate) mod tests {
             &[],
             &registry,
             &ctx.shorthand,
+            time::OffsetDateTime::now_utc(),
         )
         .unwrap();
         under_filter.resolve_under(&view, &registry).unwrap();

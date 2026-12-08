@@ -6,7 +6,7 @@ use crate::style::{Painter, Role, Style};
 use super::contract::{
     ActionKind, CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState,
     DroppedOut, FrontierEdgeKind, FrontierEvidence, FrontierOut, GoalWork, HaltRow, MigrateOut,
-    Output, ParkedRow, TaskSummary, TreeNode,
+    Output, ParkedRow, TaskSummary, TreeLayout, TreeNode,
 };
 use super::project::count_columns;
 
@@ -1133,10 +1133,8 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     let mut rails = Vec::new();
                     tree_rows(
                         std::slice::from_ref(node),
-                        &mut rails, None,
-                        painter,
-                        marks,
-                        layout.width,
+                        &mut rails, None, false,
+                        &TreeRender { painter, marks, width: layout.width, layout: TreeLayout::Ordinary },
                         rows,
                     );
                 } else if ready_ids.contains(node.summary.id.as_str()) {
@@ -1375,8 +1373,13 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let columns = task_columns(marks, true);
             let mut rows = Vec::new();
             let mut ungrouped = Vec::new();
+            let render = TreeRender { painter, marks, width: layout.width, layout: o.layout };
             for node in &o.nodes {
-                let section = if is_grouped_root(node) {
+                let grouped = match o.layout {
+                    TreeLayout::Ordinary => is_grouped_root(node),
+                    TreeLayout::Filtered => node.summary.goal || node.summary.lane,
+                };
+                let section = if grouped {
                     &mut rows
                 } else {
                     &mut ungrouped
@@ -1385,9 +1388,8 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     std::slice::from_ref(node),
                     &mut Vec::new(),
                     None,
-                    painter,
-                    marks,
-                    layout.width,
+                    false,
+                    &render,
                     section,
                 );
             }
@@ -2009,6 +2011,13 @@ fn tree_guides(
     }
 }
 
+struct TreeRender<'a> {
+    painter: &'a Painter,
+    marks: Marks,
+    width: Option<usize>,
+    layout: TreeLayout,
+}
+
 /// `rails` holds, per ancestor depth, whether that ancestor has later siblings and the
 /// colour of the rail connecting them (its parent's): a lane's rails take the project
 /// colour, rails inside a top-level goal's subtree that goal's hue.
@@ -2016,16 +2025,25 @@ fn tree_rows(
     nodes: &[TreeNode],
     rails: &mut Vec<(bool, Option<Rgb>)>,
     parent_rail: Option<Rgb>,
-    painter: &Painter,
-    marks: Marks,
-    width: Option<usize>,
+    parent_is_lane: bool,
+    render: &TreeRender<'_>,
     rows: &mut Vec<crate::table::Row>,
 ) {
+    let TreeRender {
+        painter,
+        marks,
+        width,
+        layout,
+    } = *render;
     let depth = rails.len();
     let pad = if marks.review { "  " } else { "" };
     let lead = marks.leading_type_width();
-    let branches = nodes.iter().filter(|node| !node.children.is_empty());
-    let leaves = nodes.iter().filter(|node| node.children.is_empty());
+    let branches = nodes
+        .iter()
+        .filter(|node| layout == TreeLayout::Filtered || !node.children.is_empty());
+    let leaves = nodes
+        .iter()
+        .filter(|node| layout == TreeLayout::Ordinary && node.children.is_empty());
     for (index, node) in branches.chain(leaves).enumerate() {
         let has_more = index + 1 < nodes.len();
         let summary = &node.summary;
@@ -2034,7 +2052,14 @@ fn tree_rows(
             branch,
             continuation,
         } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
-        let role = heading_role(summary);
+        let role = match layout {
+            TreeLayout::Ordinary => heading_role(summary),
+            TreeLayout::Filtered if summary.lane => Some(Role::LaneHeading),
+            TreeLayout::Filtered if summary.goal && (depth == 0 || parent_is_lane) => {
+                Some(Role::GoalHeading)
+            }
+            TreeLayout::Filtered => None,
+        };
         let own_rail = match role {
             Some(Role::GoalHeading) => summary
                 .project_color
@@ -2070,7 +2095,7 @@ fn tree_rows(
         row.tree_rail = Some(format!("{pad}{continuation}"));
         rows.push(row);
         rails.push((has_more, parent_rail));
-        tree_rows(&node.children, rails, own_rail, painter, marks, width, rows);
+        tree_rows(&node.children, rails, own_rail, summary.lane, render, rows);
         rails.pop();
     }
 }
@@ -2424,9 +2449,13 @@ mod tests {
             nodes,
             &mut rails,
             None,
-            painter,
-            marks,
-            layout.width,
+            false,
+            &TreeRender {
+                painter,
+                marks,
+                width: layout.width,
+                layout: TreeLayout::Ordinary,
+            },
             &mut built,
         );
         crate::table::render(&task_columns(marks, true), &built, &layout, None, painter)
@@ -2751,9 +2780,13 @@ mod tests {
             &[root],
             &mut rails,
             None,
-            &plain(),
-            Marks::default(),
-            None,
+            false,
+            &TreeRender {
+                painter: &plain(),
+                marks: Marks::default(),
+                width: None,
+                layout: TreeLayout::Ordinary,
+            },
             &mut built,
         );
         let text = crate::table::render(
@@ -3228,6 +3261,7 @@ mod tests {
         assert_eq!(
             pretty(
                 &Output::Tree(crate::output::TreeOut {
+                    layout: TreeLayout::Ordinary,
                     nodes: vec![],
                     warnings: vec![],
                 }),
@@ -3237,6 +3271,7 @@ mod tests {
             ""
         );
         let tree_out = Output::Tree(crate::output::TreeOut {
+            layout: TreeLayout::Ordinary,
             nodes: vec![TreeNode {
                 summary: leaf.clone(),
                 children: vec![],
@@ -3605,6 +3640,7 @@ mod tests {
             }
         };
         let d3_tree = Output::Tree(crate::output::TreeOut {
+            layout: TreeLayout::Ordinary,
             nodes: vec![colored_node(
                 "xx-000010",
                 true,
@@ -3762,6 +3798,7 @@ mod tests {
     fn tree_text(nodes: Vec<TreeNode>, painter: &Painter, width: Option<usize>) -> String {
         pretty(
             &Output::Tree(crate::output::TreeOut {
+                layout: TreeLayout::Ordinary,
                 nodes,
                 warnings: vec![],
             }),

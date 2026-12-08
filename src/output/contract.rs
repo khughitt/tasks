@@ -1426,10 +1426,18 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum TreeLayout {
+    Ordinary,
+    Filtered,
+}
+
 #[derive(Serialize)]
 pub struct TreeOut {
     pub nodes: Vec<TreeNode>,
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub(crate) layout: TreeLayout,
 }
 
 #[derive(Clone, Copy, Serialize)]

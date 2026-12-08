@@ -236,12 +236,12 @@ pub fn list_order(a: &Task, b: &Task) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-pub fn sort_by_key(tasks: &mut [Task], key: SortKey) {
-    tasks.sort_by(|a, b| match key {
+pub(crate) fn list_sort_order(a: &Task, b: &Task, key: SortKey) -> Ordering {
+    match key {
         SortKey::Priority => list_order(a, b),
         SortKey::Updated => b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)),
         SortKey::Created => b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)),
-    });
+    }
 }
 
 /// Inverse relation rows (`show`'s dependents and followers): ready order, one row per
@@ -257,6 +257,10 @@ pub fn ready_unique<'a>(
 }
 
 pub fn ready_order(a: &Task, b: &Task) -> Ordering {
+    ready_rank(a, b).then_with(|| a.id.cmp(&b.id))
+}
+
+pub(crate) fn ready_rank(a: &Task, b: &Task) -> Ordering {
     a.priority
         .cmp(&b.priority)
         .then_with(|| match (a.size, b.size) {
@@ -266,7 +270,6 @@ pub fn ready_order(a: &Task, b: &Task) -> Ordering {
             (None, None) => Ordering::Equal,
         })
         .then_with(|| a.created.cmp(&b.created))
-        .then_with(|| a.id.cmp(&b.id))
 }
 
 pub fn sort_ready(tasks: &mut [Task]) {
@@ -276,7 +279,7 @@ pub fn sort_ready(tasks: &mut [Task]) {
 /// The order `list --periodic` prints in (docs/user-guide.md): unanchored due-now first,
 /// then anchored records by due date ascending, then everything with no pending
 /// recurrence. Id breaks ties inside each group.
-pub fn sort_periodic(tasks: &mut [Task], now: OffsetDateTime) {
+pub(crate) fn periodic_order(a: &Task, b: &Task, now: OffsetDateTime) -> Ordering {
     fn key(task: &Task, now: OffsetDateTime) -> (u8, Option<OffsetDateTime>) {
         match (
             crate::periodic::due(task),
@@ -287,7 +290,7 @@ pub fn sort_periodic(tasks: &mut [Task], now: OffsetDateTime) {
             (None, false) => (2, None),
         }
     }
-    tasks.sort_by(|a, b| key(a, now).cmp(&key(b, now)).then_with(|| a.id.cmp(&b.id)));
+    key(a, now).cmp(&key(b, now)).then_with(|| a.id.cmp(&b.id))
 }
 
 #[cfg(test)]
@@ -391,16 +394,16 @@ mod tests {
     fn date_sorts_put_the_most_recent_first_and_break_ties_on_id() {
         let mut older = t("xx-000002", Status::Todo, 3, None, &[]);
         older.updated = "2026-08-28T00:00:00Z".into();
-        let mut tasks = vec![
+        let mut tasks = [
             t("xx-000009", Status::Todo, 0, None, &[]),
             older,
             t("xx-000001", Status::Todo, 1, None, &[]),
         ];
-        sort_by_key(&mut tasks, SortKey::Updated);
+        tasks.sort_by(|a, b| list_sort_order(a, b, SortKey::Updated));
         let ids: Vec<&str> = tasks.iter().map(|task| task.id.hex.as_str()).collect();
         assert_eq!(ids, ["000001", "000009", "000002"]);
         // created is priority-seconds in `t`, so higher priority is newer
-        sort_by_key(&mut tasks, SortKey::Created);
+        tasks.sort_by(|a, b| list_sort_order(a, b, SortKey::Created));
         let ids: Vec<&str> = tasks.iter().map(|task| task.id.hex.as_str()).collect();
         assert_eq!(ids, ["000002", "000001", "000009"]);
         assert!(SortKey::parse("size").is_err());
@@ -561,7 +564,7 @@ mod tests {
             task.last_done = anchor.map(str::to_string);
             rows.push(task);
         }
-        sort_periodic(&mut rows, now);
+        rows.sort_by(|a, b| periodic_order(a, b, now));
         let ids: Vec<_> = rows.iter().map(|task| task.id.hex.as_str()).collect();
         assert_eq!(
             ids,

@@ -572,9 +572,16 @@ impl ReadCtx {
     /// Every task in scope plus the claim snapshot for the scope's prefixes: the prologue
     /// of each read command that reports claims.
     pub fn scan_with_claims(&mut self) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot)> {
+        self.scan_with_claims_at(time::OffsetDateTime::now_utc())
+    }
+
+    pub(crate) fn scan_with_claims_at(
+        &mut self,
+        now: time::OffsetDateTime,
+    ) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot)> {
         let all = self.scan_mixed()?;
         let prefixes = self.scope.prefixes();
-        let mut claims = crate::claims::ClaimSnapshot::load(prefixes.iter().map(String::as_str))?;
+        let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
         claims.repair_resolved_parks(&all, &mut self.warnings);
         claims.evaluate_park_validities(&self.registry, &crate::claims::hostname());
         Ok((all, claims))

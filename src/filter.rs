@@ -14,6 +14,7 @@ use crate::model::{Complexity, Origin, Process, Size, Status, Task, TaskId};
 use crate::output::ParkedRow;
 use crate::registry::Registry;
 use crate::shorthand::Shorthand;
+use crate::when::{PoolOverride, TimeMode, TimeWindow};
 
 /// The flag value that selects a record whose field is unset.
 pub const NONE: &str = "none";
@@ -38,6 +39,8 @@ pub(crate) fn validate_parent_under(parent: Option<&str>, under: Option<&str>) -
 pub struct TaskFilter {
     statuses: Vec<Status>,
     priorities: Vec<u8>,
+    min_priority: Option<u8>,
+    time: Option<TimeWindow>,
     sizes: Vec<Option<Size>>,
     complexities: Vec<Option<Complexity>>,
     processes: Vec<Option<Process>>,
@@ -60,6 +63,10 @@ pub struct Fields<'a> {
     pub id: TaskId,
     pub status: Status,
     pub priority: u8,
+    pub created: &'a str,
+    pub updated: &'a str,
+    pub completed: Option<&'a str>,
+    pub closed: Option<&'a str>,
     pub size: Option<Size>,
     /// The effective rating: the record's or a shared escalation's, whichever is higher.
     pub complexity: Option<Complexity>,
@@ -95,6 +102,7 @@ impl TaskFilter {
         statuses: &[String],
         registry: &Registry,
         shorthand: &Shorthand,
+        now: OffsetDateTime,
     ) -> Result<TaskFilter> {
         validate_parent_under(args.parent.as_deref(), args.under.as_deref())?;
         Ok(TaskFilter {
@@ -102,7 +110,14 @@ impl TaskFilter {
                 .iter()
                 .map(|status| Status::parse(status))
                 .collect::<Result<_>>()?,
-            priorities: args.priorities.clone(),
+            priorities: args.priority.priorities.clone(),
+            min_priority: args.priority.min_priority,
+            time: TimeWindow::resolve(
+                args.time.since,
+                args.time.until,
+                args.time.date_field.as_deref(),
+                now,
+            )?,
             sizes: args
                 .sizes
                 .iter()
@@ -153,6 +168,12 @@ impl TaskFilter {
         &self.statuses
     }
 
+    pub(crate) fn validate_time_mode(&self, mode: TimeMode) -> Result<PoolOverride> {
+        self.time.map_or(Ok(PoolOverride::Default), |time| {
+            time.validate_for_mode(mode, &self.statuses)
+        })
+    }
+
     /// `--under` names a task in scope; its descendants at any depth, never itself, are
     /// what the filter keeps. Runs once the scan exists, before any `matches`; a no-op
     /// without `--under`.
@@ -181,6 +202,8 @@ impl TaskFilter {
     pub fn is_empty(&self) -> bool {
         self.statuses.is_empty()
             && self.priorities.is_empty()
+            && self.min_priority.is_none()
+            && self.time.is_none()
             && self.sizes.is_empty()
             && self.complexities.is_empty()
             && self.processes.is_empty()
@@ -198,6 +221,18 @@ impl TaskFilter {
     pub fn matches(&self, fields: &Fields) -> bool {
         any_of(&self.statuses, &fields.status)
             && any_of(&self.priorities, &fields.priority)
+            && self
+                .min_priority
+                .is_none_or(|min_priority| fields.priority <= min_priority)
+            && self.time.is_none_or(|time| {
+                time.matches(
+                    fields.status,
+                    fields.created,
+                    fields.updated,
+                    fields.completed,
+                    fields.closed,
+                )
+            })
             && any_of(&self.sizes, &fields.size)
             && any_of(&self.complexities, &fields.complexity)
             && any_of(&self.processes, &fields.process)
@@ -244,6 +279,10 @@ impl<'a> Fields<'a> {
             id,
             status: task.status,
             priority: task.priority,
+            created: &task.created,
+            updated: &task.updated,
+            completed: task.completed.as_deref(),
+            closed: task.closed.as_deref(),
             size: task.size,
             complexity: crate::complexity::effective(task, claims),
             process: task.process,
@@ -267,6 +306,10 @@ impl<'a> Fields<'a> {
             id: registry.canonical_id(&TaskId::parse(&row.id).ok()?),
             status: row.status?,
             priority: row.priority?,
+            created: row.created.as_deref()?,
+            updated: row.updated.as_deref()?,
+            completed: row.completed.as_deref(),
+            closed: None,
             size: row.size,
             complexity: crate::complexity::higher(
                 row.complexity,
@@ -372,6 +415,10 @@ mod tests {
             id: TaskId::parse("xx-000001").unwrap(),
             status: Status::Todo,
             priority: 2,
+            created: "2026-12-08T00:00:00Z",
+            updated: "2026-12-08T00:00:00Z",
+            completed: None,
+            closed: None,
             size: Some(Size::S),
             complexity: Some(Complexity::Mid),
             process: None,
@@ -428,6 +475,7 @@ mod tests {
             &[],
             &Registry::default(),
             &Shorthand::new("/".into()),
+            OffsetDateTime::now_utc(),
         )
         .unwrap_err();
         assert_eq!(err.kind(), "validation");
