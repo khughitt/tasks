@@ -188,9 +188,11 @@ in memory for the duration of the run. Quota, transfers, verification and retent
 copy. Keep the original credentials current and confirm that an expired access token can
 refresh in the pinned copy during live qualification. An encrypted rclone configuration
 can use the service's non-interactive `RCLONE_CONFIG_PASS` environment.
-The read-back of each object verifies decrypted bytes. Keep the secrets,
-salt, remote names, and recovery configuration accessible from a separate
-host before enabling the timer.
+The read-back of each object verifies decrypted bytes. Bundle uploads and
+read-backs, including cold restore, have a 30-minute deadline per transfer.
+Quota checks, listings, manifest transfers, and retention operations have a
+five-minute deadline per command. Keep the secrets, salt, remote names, and
+recovery configuration accessible from a separate host before enabling the timer.
 
 The source supplies committed `refs/heads/main`. The optional `seed_repo`
 points to an absolute local Git path holding the reviewed non-main refs when

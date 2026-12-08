@@ -11,6 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+const BUNDLE_TRANSFER_TIMEOUT: &str = "1800s";
+
 pub(super) struct Remote<'a> {
     client: RcloneClient,
     namespace: &'a str,
@@ -76,6 +78,15 @@ impl<'a> Remote<'a> {
 
     fn object(&self, name: &str) -> String {
         format!("{}/{name}", self.namespace)
+    }
+
+    fn transfer_command(&self, name: &str) -> Command {
+        if name.ends_with(".bundle") {
+            self.client
+                .command_with_timeout(Some(BUNDLE_TRANSFER_TIMEOUT))
+        } else {
+            self.client.command()
+        }
     }
 
     fn output(&self, command: &mut Command, phase: &str) -> Result<Vec<u8>> {
@@ -160,8 +171,7 @@ impl<'a> Remote<'a> {
             .ok_or_else(|| invalid("remote object size overflow"))?;
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
         self.output(
-            self.client
-                .command()
+            self.transfer_command(name)
                 .args(["cat", &self.object(name), "--count", &limit.to_string()])
                 .stdout(file),
             &format!("read back {name}"),
@@ -186,8 +196,7 @@ impl<'a> Remote<'a> {
             .map_err(|_| invalid("Drive did not report a valid free-byte count"))?;
         check_encrypted_quota_admission(bytes, self.reserve, Some(free), "")?;
         self.output(
-            self.client
-                .command()
+            self.transfer_command(name)
                 .arg("copyto")
                 .arg(path)
                 .arg(self.object(name))

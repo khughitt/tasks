@@ -619,6 +619,69 @@ else:
 }
 
 #[test]
+fn records_bundle_transfers_have_a_longer_deadline() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let backup = BackupFixture::new();
+    let timeout = backup.repo.env.fake_bin().join("timeout");
+    fs::write(
+        &timeout,
+        r#"#!/bin/sh
+set -eu
+if [ "$3" = rclone ]; then
+    case "$4" in
+        copyto) object=$6 ;;
+        cat) object=$5 ;;
+        *) object= ;;
+    esac
+    printf '%s %s %s\n' "$2" "$4" "$object" >> "$FIXTURE_BACKUP_REMOTE/timeouts"
+fi
+exec /usr/bin/timeout "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(timeout, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let capture = backup.capture();
+    let destination = backup.repo.env.home.path().join("cold-deadline-check");
+    let restored = backup
+        .cmd("restore")
+        .args(["--capture", capture["capture"].as_str().unwrap()])
+        .arg("--destination")
+        .arg(destination)
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+
+    let commands = fs::read_to_string(backup.directory.join("timeouts")).unwrap();
+    let bundle_transfers = commands
+        .lines()
+        .filter(|line| line.ends_with(".bundle"))
+        .collect::<Vec<_>>();
+    assert!(
+        bundle_transfers
+            .iter()
+            .any(|line| line.contains(" copyto "))
+    );
+    assert!(
+        bundle_transfers
+            .iter()
+            .filter(|line| line.contains(" cat "))
+            .count()
+            >= 2
+    );
+    assert!(commands.lines().any(|line| line.starts_with("300s about ")));
+    for line in commands.lines() {
+        let deadline = if line.ends_with(".bundle") {
+            "1800s "
+        } else {
+            "300s "
+        };
+        assert!(line.starts_with(deadline), "unexpected timeout: {line}");
+    }
+}
+
+#[test]
 fn encrypted_backup_restores_main_and_a_private_pin_without_origin() {
     use std::io::Write;
 

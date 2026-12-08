@@ -367,7 +367,11 @@ impl RcloneClient {
     }
 
     pub(crate) fn command(&self) -> Command {
-        let mut cmd = if let Some(timeout) = self.timeout {
+        self.command_with_timeout(self.timeout)
+    }
+
+    pub(crate) fn command_with_timeout(&self, timeout: Option<&str>) -> Command {
+        let mut cmd = if let Some(timeout) = timeout {
             let mut cmd = Command::new("timeout");
             cmd.args(["--kill-after=5s", timeout]).arg(&self.bin);
             cmd
