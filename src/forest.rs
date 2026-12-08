@@ -6,11 +6,13 @@ use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};
 use crate::registry::Registry;
 
+#[derive(Clone)]
 pub(crate) struct ParentKey {
     pub(crate) id: TaskId,
     pub(crate) parent: Option<TaskId>,
 }
 
+#[derive(Default)]
 pub(crate) struct Forest {
     pub(crate) roots: Vec<usize>,
     pub(crate) children: Vec<Vec<usize>>,

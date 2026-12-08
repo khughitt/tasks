@@ -3,7 +3,7 @@ pub(super) mod summary;
 use super::Ctx;
 use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};
-use crate::output::{DepInfo, LinkWeight, Related, ShowFields, ShowOut};
+use crate::output::{DepInfo, LinkView, LinkWeight, Related, ShowFields, ShowOut};
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::resolve::{DocKind, DocRead, Fetch, Located, Resolver, UnavailableCause, has_heading};
@@ -340,6 +340,10 @@ pub fn describe(
     };
     let related = |task: &Task| Related {
         id: task.id.to_string(),
+        canonical_parent: task
+            .parent
+            .as_ref()
+            .map(|parent| registry.canonical_id(parent)),
         title: task.title.clone(),
         status: task.status,
         updated: task.updated.clone(),
@@ -475,7 +479,8 @@ pub fn describe(
     };
     // Display-only derived compatibility projection for format-2+ records (never written to disk).
     task.awaiting_user = crate::decisions::effective_awaiting_user(&task);
-    Ok(ShowFields {
+    let mut fields = ShowFields {
+        links: LinkView::default(),
         actions: None,
         decisions,
         task_revision,
@@ -517,7 +522,9 @@ pub fn describe(
         multipart,
         inventory,
         task,
-    })
+    };
+    fields.links = LinkView::of(&fields, registry)?;
+    Ok(fields)
 }
 
 fn resolve_row(
@@ -542,6 +549,10 @@ fn resolve_row(
             Ok(DepInfo {
                 id: id.to_string(),
                 canonical_id,
+                canonical_parent: task
+                    .parent
+                    .as_ref()
+                    .map(|parent| registry.canonical_id(parent)),
                 title: Some(task.title),
                 status: Some(task.status),
                 updated: Some(task.updated),
@@ -553,6 +564,7 @@ fn resolve_row(
         None => Ok(DepInfo {
             id: id.to_string(),
             canonical_id,
+            canonical_parent: None,
             title: None,
             status: None,
             updated: None,

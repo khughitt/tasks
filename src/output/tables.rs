@@ -297,6 +297,7 @@ fn dependency_tree_lines(
     let TreeGuides {
         branch,
         continuation,
+        ..
     } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
 
     let mut body = String::new();
@@ -1972,12 +1973,13 @@ fn heading_hue(row: &TaskSummary, role: Role) -> Option<Rgb> {
     }
 }
 
-struct TreeGuides {
-    branch: String,
-    continuation: String,
+pub(crate) struct TreeGuides {
+    pub(crate) branch: String,
+    pub(crate) continuation: String,
+    pub(crate) cells: usize,
 }
 
-fn tree_guides(
+pub(crate) fn tree_guides(
     rails: &[(bool, Option<Rgb>)],
     parent_rail: Option<Rgb>,
     has_more: bool,
@@ -2006,6 +2008,7 @@ fn tree_guides(
         }
     };
     TreeGuides {
+        cells: visible_depth * 3,
         branch: format!("{guides}{}", guide(if has_more { "├─ " } else { "└─ " })),
         continuation: format!("{guides}{}", guide(if has_more { "│  " } else { "   " })),
     }
@@ -2051,6 +2054,7 @@ fn tree_rows(
         let TreeGuides {
             branch,
             continuation,
+            ..
         } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
         let role = match layout {
             TreeLayout::Ordinary => heading_role(summary),

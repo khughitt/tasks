@@ -3,12 +3,11 @@
 //! prints its task through the same renderer.
 
 use crate::claims::Escalation;
-use crate::model::{Note, Status};
-use crate::output::{ActionExplanation, DepInfo, LinkWeight, ParkInfo, Related, ShowFields};
+use crate::model::Note;
+use crate::output::{ActionExplanation, LinkRow, ParkInfo, ShowFields, TreeGuides, tree_guides};
 use crate::palette::Rgb;
 use crate::present::{self, Span};
 use crate::style::{Painter, Style};
-use std::collections::HashMap;
 use unicode_width::UnicodeWidthChar;
 
 // ponytail: per-character widths can split joined emoji; use grapheme clusters if needed.
@@ -120,6 +119,7 @@ fn fill_hard_split(
 pub const MEASURE: usize = 100;
 
 pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
+    let link_width = width;
     let width = width.map(|width| width.min(MEASURE));
     let project = color(o, &o.task.id.to_string());
     let mut sections = vec![overview(o, painter, width)];
@@ -140,7 +140,7 @@ pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
         ));
     }
     sections.push(description(&o.task.body, painter, width));
-    if let Some(links) = links(o, painter, width) {
+    if let Some(links) = links(o, painter, link_width) {
         sections.push(links);
     }
     if !o.inventory.is_empty() {
@@ -631,212 +631,284 @@ fn hang(line: &str) -> usize {
     }
 }
 
-struct LinkTarget<'a> {
-    id: &'a str,
-    title: &'a str,
-    status: Option<Status>,
-    updated: Option<&'a str>,
-    /// The target's weight columns; `None` for an unresolved target, whose row leaves
-    /// them blank.
-    weight: Option<LinkWeight>,
+struct GuidedLink<'a> {
+    row: &'a LinkRow,
+    guides: TreeGuides,
+    color: Option<Rgb>,
 }
 
-impl<'a> From<&'a DepInfo> for LinkTarget<'a> {
-    fn from(row: &'a DepInfo) -> Self {
-        Self {
-            id: &row.canonical_id,
-            title: row.title.as_deref().unwrap_or("(unresolved)"),
-            status: row.status,
-            updated: row.updated.as_deref(),
-            weight: row.weight,
-        }
-    }
-}
-
-impl<'a> From<&'a Related> for LinkTarget<'a> {
-    fn from(row: &'a Related) -> Self {
-        Self {
-            id: &row.id,
-            title: &row.title,
-            status: Some(row.status),
-            updated: Some(&row.updated),
-            weight: Some(row.weight),
-        }
-    }
-}
-
-/// Visit roles in precedence order so the first occurrence sets each row's position.
-fn link_rows(o: &ShowFields) -> Vec<(LinkTarget<'_>, Vec<&'static str>)> {
-    let mut rows: Vec<(LinkTarget<'_>, Vec<&'static str>)> = Vec::new();
-    let mut positions: HashMap<&str, usize> = HashMap::new();
-    let mut add = |role, target| {
-        let target: LinkTarget<'_> = target;
-        if let Some(&position) = positions.get(target.id) {
-            let (current, roles) = &mut rows[position];
-            if current.status.is_none() && target.status.is_some() {
-                *current = target;
-            }
-            if role != "related"
-                && !roles.contains(&role)
-                && !(role == "depends on" && roles.contains(&"piece"))
-            {
-                roles.push(role);
-            }
-        } else {
-            positions.insert(target.id, rows.len());
-            rows.push((target, vec![role]));
-        }
-    };
-    if let Some(parent) = &o.parent {
-        add("parent", parent.into());
-    } else if let Some(id) = &o.unresolved_parent {
-        add(
-            "parent",
-            LinkTarget {
-                id,
-                title: "(unresolved)",
-                status: None,
-                updated: None,
-                weight: None,
-            },
+fn walk_links<'a>(
+    fields: &'a ShowFields,
+    ranks: &[usize],
+    width: Option<usize>,
+    painter: &Painter,
+    rails: &mut Vec<(bool, Option<Rgb>)>,
+    parent_color: Option<Rgb>,
+    rows: &mut Vec<GuidedLink<'a>>,
+) {
+    for (index, &rank) in ranks.iter().enumerate() {
+        let row = &fields.links.rows[rank];
+        let color = row
+            .status
+            .and_then(|_| fields.project_colors.get(row.project()).copied());
+        let more = index + 1 < ranks.len();
+        let guides = tree_guides(
+            rails,
+            parent_color,
+            more,
+            row.display_id().len(),
+            width,
+            painter,
         );
+        rows.push(GuidedLink { row, guides, color });
+        rails.push((more, parent_color));
+        walk_links(
+            fields,
+            &fields.links.forest.children[rank],
+            width,
+            painter,
+            rails,
+            color,
+            rows,
+        );
+        rails.pop();
     }
-    for row in o.depends_on.iter().filter(|row| row.piece) {
-        add("piece", row.into());
-    }
-    for row in o.depends_on.iter().filter(|row| !row.piece) {
-        add("depends on", row.into());
-    }
-    for row in &o.dependents {
-        add("dependent", row.into());
-    }
-    for row in &o.wake_targets {
-        add("wake on", row.into());
-    }
-    for row in &o.follows_tasks {
-        add("follows", row.into());
-    }
-    for row in &o.followed_by {
-        add("followed by", row.into());
-    }
-    for row in &o.children {
-        add("child", row.into());
-    }
-    if let Some(row) = &o.source_task {
-        add("source", row.into());
-    }
-    for row in &o.related_to {
-        add("related", row.into());
-    }
-    rows
 }
 
-/// Render aligned columns where they fit, or wrap the whole row on narrow terminals.
-fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<String> {
-    const MIN_TEXT_WIDTH: usize = 10;
-
-    let rows = link_rows(o);
-    let id_width = rows.iter().map(|(target, _)| target.id.len()).max()?;
-    let labels: Vec<_> = rows.iter().map(|(_, roles)| roles.join(", ")).collect();
-    let label_width = labels.iter().map(String::len).max()?;
-    let status_width = 7;
-    let date_width = 10;
-    // Weight columns mirror the list table's spellings, sized per output like the id
-    // column; a section whose targets are all unresolved collapses them to blank.
-    let weight_width = |pick: fn(LinkWeight) -> Span| {
-        rows.iter()
-            .filter_map(|(target, _)| target.weight.map(pick))
-            .map(|span| span.text.len())
-            .max()
-            .unwrap_or(0)
+fn link_details(link: &GuidedLink<'_>) -> [Span; 6] {
+    let row = link.row;
+    let weight = |pick: fn(crate::output::LinkWeight) -> Span| {
+        row.weight.map_or_else(|| Span::plain(""), pick)
     };
-    let widths = [
-        id_width,
-        status_width,
-        weight_width(|w| present::priority(w.priority)),
-        weight_width(|w| present::size(w.size)),
-        weight_width(|w| present::complexity(w.complexity)),
-        weight_width(|w| present::process(w.process, "-")),
-        date_width,
-    ];
-    let fixed_width = widths.iter().sum::<usize>() + 2 * (widths.len() + 1);
-    let label_budget = width.map_or(20, |width| {
-        width.saturating_sub(fixed_width + MIN_TEXT_WIDTH).min(20)
+    [
+        present::status_of(row.status),
+        weight(|w| present::priority(w.priority)),
+        weight(|w| present::size(w.size)),
+        weight(|w| present::complexity(w.complexity)),
+        weight(|w| present::process(w.process, "-")),
+        row.updated
+            .as_deref()
+            .map_or_else(|| Span::plain(""), |at| present::date(at, link.color)),
+    ]
+}
+
+fn prerequisite_label(count: usize) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("[{count} open prerequisite{plural}]")
+}
+
+fn links(o: &ShowFields, painter: &Painter, width: Option<usize>) -> Option<String> {
+    const MIN_TITLE: usize = 10;
+
+    let mut rows = Vec::with_capacity(o.links.rows.len());
+    walk_links(
+        o,
+        &o.links.forest.roots,
+        width,
+        painter,
+        &mut Vec::new(),
+        None,
+        &mut rows,
+    );
+    let id_width = rows
+        .iter()
+        .map(|link| link.guides.cells + link.row.display_id().len())
+        .max()?;
+    let label_width = rows
+        .iter()
+        .map(|link| link.row.roles.join(", ").len())
+        .max()?;
+    let mut detail_widths = [7, 0, 0, 0, 0, 10];
+    for link in &rows {
+        for (width, cell) in detail_widths.iter_mut().zip(link_details(link)) {
+            *width = (*width).max(cell.text.len());
+        }
+    }
+    let details_width = detail_widths.iter().sum::<usize>() + 2 * detail_widths.len();
+    let fixed_width = id_width + details_width + 4;
+    let role_budget = width.map_or(20, |width| {
+        width.saturating_sub(fixed_width + MIN_TITLE).min(20)
     });
-    let narrow = width.filter(|_| label_budget < label_width.min(MIN_TEXT_WIDTH));
-    let label_width = label_width.min(label_budget);
-    let lead_width = label_width + fixed_width;
-    let mut rendered = present::rule("links", painter, width.unwrap_or(MEASURE));
-    for ((target, _), labels) in rows.into_iter().zip(labels) {
-        let project = target.status.and_then(|_| color(o, target.id));
-        let status = present::status_of(target.status);
-        let date = target
-            .updated
-            .map_or_else(|| Span::plain(""), |at| present::date(at, project));
-        let weight =
-            |pick: fn(LinkWeight) -> Span| target.weight.map_or_else(|| Span::plain(""), pick);
-        let identity = [
-            present::id(target.id, project),
-            status,
-            weight(|w| present::priority(w.priority)),
-            weight(|w| present::size(w.size)),
-            weight(|w| present::complexity(w.complexity)),
-            weight(|w| present::process(w.process, "-")),
-            date,
-        ];
-        let mut title = present::title(target.title, project, None);
-        // Terminal tab stops depend on the column, so use breakable spaces when measuring.
-        if width.is_some() && title.text.contains('\t') {
-            title.text = title.text.replace('\t', " ");
-        }
+    let narrow = width.filter(|_| role_budget < label_width.min(MIN_TITLE));
+    let label_width = label_width.min(role_budget);
+    let mut rendered = present::rule("links", painter, width.unwrap_or(MEASURE).min(MEASURE));
+    for link in rows {
         if let Some(width) = narrow {
-            let mut pieces = vec![(labels.as_str(), Some(Style::Chrome))];
-            for cell in identity.iter().chain(std::iter::once(&title)) {
-                if !cell.text.is_empty() {
-                    pieces.push(("  ", None));
-                    pieces.push((cell.text.as_str(), cell.style));
-                }
-            }
-            let indent = 2.min(width.saturating_sub(1));
-            rendered.push_str(&block("", 0, &pieces, indent, painter, Some(width)));
-            continue;
-        }
-        let identity = identity
-            .into_iter()
-            .zip(widths)
-            .map(|(cell, width)| cell.left(width).paint(painter))
-            .collect::<Vec<_>>()
-            .join("  ");
-        let labels: Vec<_> = labels.chars().map(|c| (c, Some(Style::Chrome))).collect();
-        let label_lines = wrap_lines(&labels, label_width);
-        let title: Vec<_> = title.text.chars().map(|c| (c, title.style)).collect();
-        let title_lines = match width {
-            Some(width) => wrap_lines(&title, width.saturating_sub(lead_width).max(1)),
-            None => vec![title],
-        };
-        for line in 0..label_lines.len().max(title_lines.len()) {
-            if let Some(label) = label_lines.get(line) {
-                rendered.push_str(&paint_runs(label, painter));
-                if line == 0 || title_lines.get(line).is_some() {
-                    rendered.push_str(&" ".repeat(label_width - columns(label)));
-                }
-            } else {
-                rendered.push_str(&" ".repeat(label_width));
-            }
-            if line == 0 {
-                rendered.push_str("  ");
-                rendered.push_str(&identity);
-                rendered.push_str("  ");
-            } else if title_lines.get(line).is_some() {
-                rendered.push_str(&" ".repeat(fixed_width));
-            }
-            if let Some(title) = title_lines.get(line) {
-                rendered.push_str(&paint_runs(title, painter));
-            }
-            rendered.push('\n');
+            narrow_link(&mut rendered, &link, painter, width);
+        } else {
+            wide_link(
+                &mut rendered,
+                &link,
+                painter,
+                width,
+                id_width,
+                label_width,
+                detail_widths,
+            );
         }
     }
     Some(rendered)
+}
+
+fn styled_chars(text: &str, style: Option<Style>) -> Vec<(char, Option<Style>)> {
+    text.chars().map(|c| (c, style)).collect()
+}
+
+fn wide_link(
+    rendered: &mut String,
+    link: &GuidedLink<'_>,
+    painter: &Painter,
+    width: Option<usize>,
+    id_width: usize,
+    label_width: usize,
+    detail_widths: [usize; 6],
+) {
+    let row = link.row;
+    let mut title = present::title(&row.title, link.color, None);
+    if width.is_some() && title.text.contains('\t') {
+        title.text = title.text.replace('\t', " ");
+    }
+    let labels = styled_chars(&row.roles.join(", "), Some(Style::Chrome));
+    let labels = wrap_lines(&labels, label_width);
+    let details_width = detail_widths.iter().sum::<usize>() + 2 * detail_widths.len();
+    let title_start = id_width + label_width + details_width + 4;
+    let mut title_chars = styled_chars(&title.text, title.style);
+    if let Some(count) = row.open_prerequisites {
+        title_chars.extend(styled_chars(
+            &format!(" {}", prerequisite_label(count)),
+            Some(Style::Chrome),
+        ));
+    }
+    let titles = match width {
+        Some(width) => wrap_lines(&title_chars, width.saturating_sub(title_start).max(1)),
+        None => vec![title_chars],
+    };
+
+    let identity = present::id(row.display_id(), link.color);
+    let identity = identity.left(id_width - link.guides.cells).paint(painter);
+    let details = link_details(link)
+        .into_iter()
+        .zip(detail_widths)
+        .map(|(cell, columns)| cell.left(columns).paint(painter))
+        .collect::<Vec<_>>()
+        .join("  ");
+    for index in 0..labels.len().max(titles.len()) {
+        if index == 0 {
+            rendered.push_str(&link.guides.branch);
+            rendered.push_str(&identity);
+        } else {
+            rendered.push_str(&link.guides.continuation);
+            rendered.push_str(&" ".repeat(id_width - link.guides.cells));
+        }
+        rendered.push_str("  ");
+        let label = labels.get(index).map_or(&[][..], Vec::as_slice);
+        rendered.push_str(&paint_runs(label, painter));
+        if index == 0 || titles.get(index).is_some() {
+            rendered.push_str(&" ".repeat(label_width - columns(label)));
+            rendered.push_str("  ");
+        }
+        if index == 0 {
+            rendered.push_str(&details);
+            rendered.push_str("  ");
+        } else if titles.get(index).is_some() {
+            rendered.push_str(&" ".repeat(details_width));
+        }
+        if let Some(title) = titles.get(index) {
+            rendered.push_str(&paint_runs(title, painter));
+        }
+        rendered.push('\n');
+    }
+}
+
+fn narrow_link(rendered: &mut String, link: &GuidedLink<'_>, painter: &Painter, width: usize) {
+    let row = link.row;
+    let id = present::id(row.display_id(), link.color).paint(painter);
+    let indent = 2.min(width.saturating_sub(link.guides.cells + 1));
+    let continuation = format!("{}{}", link.guides.continuation, " ".repeat(indent));
+    let continued_width = width.saturating_sub(link.guides.cells + indent).max(1);
+    let first_width = width.saturating_sub(link.guides.cells + row.display_id().len() + 2);
+    let roles = narrow_roles(&row.roles, first_width, continued_width);
+    rendered.push_str(&link.guides.branch);
+    rendered.push_str(&id);
+    if let Some(first) = roles.first().filter(|first| !first.is_empty()) {
+        rendered.push_str("  ");
+        rendered.push_str(&painter.paint(Style::Chrome, first));
+    }
+    rendered.push('\n');
+    for role in roles.iter().skip(1) {
+        rendered.push_str(&continuation);
+        rendered.push_str(&painter.paint(Style::Chrome, role));
+        rendered.push('\n');
+    }
+
+    let [status, priority, size, complexity, process, date] = link_details(link);
+    let show_weight = |weight: fn(crate::output::LinkWeight) -> bool, cell| {
+        row.weight.is_some_and(weight).then_some(cell)
+    };
+    let details = [
+        Some(status),
+        show_weight(|_| true, priority),
+        show_weight(|w| w.size.is_some(), size),
+        show_weight(|w| w.complexity.is_some(), complexity),
+        show_weight(|w| w.process.is_some(), process),
+    ];
+    let title = present::title(&row.title.replace('\t', " "), link.color, None);
+    for group in [
+        details.into_iter().flatten().collect::<Vec<_>>(),
+        vec![date, title],
+    ] {
+        let mut chars = Vec::new();
+        for span in group.into_iter().filter(|span| !span.text.is_empty()) {
+            if !chars.is_empty() {
+                chars.push((' ', None));
+            }
+            chars.extend(styled_chars(&span.text, span.style));
+        }
+        for line in wrap_lines(&chars, continued_width) {
+            rendered.push_str(&continuation);
+            rendered.push_str(&paint_runs(&line, painter));
+            rendered.push('\n');
+        }
+    }
+    if let Some(count) = row.open_prerequisites {
+        rendered.push_str(&continuation);
+        rendered.push_str(&painter.paint(Style::Chrome, &prerequisite_label(count)));
+        rendered.push('\n');
+    }
+}
+
+/// Wrap at role boundaries where the complete phrase fits a continuation line.
+fn narrow_roles(roles: &[&str], first_width: usize, continued_width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut available = first_width;
+    for (index, role) in roles.iter().enumerate() {
+        let label = if index + 1 < roles.len() {
+            format!("{role},")
+        } else {
+            (*role).into()
+        };
+        if line.len() + usize::from(!line.is_empty()) + label.len() > available {
+            lines.push(std::mem::take(&mut line));
+            available = continued_width;
+        }
+        if label.len() > available {
+            let chars = styled_chars(&label, None);
+            let mut pieces = wrap_lines(&chars, available)
+                .into_iter()
+                .map(|part| part.into_iter().map(|(c, _)| c).collect::<String>());
+            let last = pieces.next_back().expect("a role contains text");
+            lines.extend(pieces);
+            line = last;
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&label);
+        }
+    }
+    lines.push(line);
+    lines
 }
 
 fn references(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
@@ -1150,8 +1222,14 @@ mod tests {
         }
     }
 
+    fn render_fixture(o: &mut ShowFields, painter: &Painter, width: Option<usize>) -> String {
+        o.links = crate::output::LinkView::of(o, &crate::registry::Registry::default()).unwrap();
+        super::render(o, painter, width)
+    }
+
     fn fields() -> ShowFields {
         ShowFields {
+            links: crate::output::LinkView::default(),
             actions: None,
             task: crate::history::fixture(BARE, "x").unwrap(),
             task_revision: "0".repeat(64),
@@ -1368,7 +1446,7 @@ mod tests {
             host: "h".into(),
             worktree: "/w".into(),
         });
-        let text = render(&o, &plain(), Some(160));
+        let text = render_fixture(&mut o, &plain(), Some(160));
         let parked = text.split_once("── parked").expect("a parked section").1;
         let parked = parked
             .split_once("── ")
@@ -1396,7 +1474,7 @@ mod tests {
         plain_park.pins = Vec::new();
         plain_park.validity = None;
         o.park = Some(plain_park);
-        let text = render(&o, &plain(), Some(160));
+        let text = render_fixture(&mut o, &plain(), Some(160));
         for absent in ["requires", "stale", "unknown"] {
             assert!(!text.contains(absent), "{absent}: {text}");
         }
@@ -1422,6 +1500,7 @@ mod tests {
             worktree: "/w".into(),
         });
         o.parent = Some(Related {
+            canonical_parent: None,
             id: "sci-000002".into(),
             title: "Goal".into(),
             status: Status::Todo,
@@ -1429,6 +1508,7 @@ mod tests {
             weight: unweighted(),
         });
         o.depends_on = vec![DepInfo {
+            canonical_parent: None,
             id: "fam-000003".into(),
             canonical_id: "fam-000003".into(),
             title: None,
@@ -1438,7 +1518,7 @@ mod tests {
             piece: false,
             weight: None,
         }];
-        let text = render(&o, &plain(), Some(120));
+        let text = render_fixture(&mut o, &plain(), Some(120));
         let order: Vec<usize> = [
             "── overview",
             "── parked",
@@ -1458,23 +1538,216 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("parent      sci-000002  todo     P2  -  -  -  2026-10-02  Goal\n"),
+            text.contains("sci-000002  parent      todo     P2  -  -  -  2026-10-02  Goal\n"),
             "{text}"
         );
         assert!(
             text.contains(
-                "depends on  fam-000003  ?                                 (unresolved)\n"
+                "fam-000003  depends on  ?                                 (unresolved)\n"
             ),
             "{text}"
         );
     }
 
     #[test]
+    fn links_forest_matches_wide_and_narrow_layouts() {
+        let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("demo-000010").unwrap();
+        let weight = |priority, size, complexity, process| LinkWeight {
+            priority,
+            size: Some(size),
+            complexity: Some(complexity),
+            process: Some(process),
+        };
+        o.parent = Some(Related {
+            canonical_parent: None,
+            id: "demo-000001".into(),
+            title: "Release".into(),
+            status: Status::Doing,
+            updated: "2026-12-08".into(),
+            weight: weight(1, Size::L, Complexity::High, Process::Planned),
+        });
+        let preparation = || DepInfo {
+            canonical_parent: Some(crate::model::TaskId::parse("demo-000001").unwrap()),
+            id: "demo-000020".into(),
+            canonical_id: "demo-000020".into(),
+            title: Some("Prepare input".into()),
+            status: Some(Status::Todo),
+            updated: Some("2026-12-08".into()),
+            resolved: true,
+            piece: false,
+            weight: Some(weight(1, Size::S, Complexity::Mid, Process::Direct)),
+        };
+        o.depends_on = vec![
+            preparation(),
+            DepInfo {
+                canonical_parent: None,
+                id: "demo-000099".into(),
+                canonical_id: "demo-000099".into(),
+                title: None,
+                status: None,
+                updated: None,
+                resolved: false,
+                piece: false,
+                weight: None,
+            },
+        ];
+        o.wake_targets = vec![preparation()];
+        o.children = vec![Related {
+            canonical_parent: Some(o.task.id.clone()),
+            id: "demo-000030".into(),
+            title: "Write notes".into(),
+            status: Status::Todo,
+            updated: "2026-12-08".into(),
+            weight: weight(2, Size::S, Complexity::Low, Process::Direct),
+        }];
+        o.related_to = vec![
+            preparation(),
+            DepInfo {
+                canonical_parent: Some(crate::model::TaskId::parse("demo-000001").unwrap()),
+                id: "demo-000021".into(),
+                canonical_id: "demo-000021".into(),
+                title: Some("Check docs".into()),
+                status: Some(Status::Done),
+                updated: Some("2026-12-07".into()),
+                resolved: true,
+                piece: false,
+                weight: Some(weight(2, Size::S, Complexity::Low, Process::Direct)),
+            },
+        ];
+
+        o.links = crate::output::LinkView::of(&o, &crate::registry::Registry::default()).unwrap();
+        o.links
+            .rows
+            .iter_mut()
+            .find(|row| row.display_id() == "demo-000020")
+            .unwrap()
+            .open_prerequisites = Some(4);
+        let narrow = links(&o, &plain(), Some(34)).unwrap();
+        let narrow = narrow.lines().skip(1).collect::<Vec<_>>();
+        assert_eq!(
+            narrow,
+            [
+                "demo-000001  parent",
+                "  doing P1 l high planned",
+                "  2026-12-08 Release",
+                "├─ demo-000020  depends on,",
+                "│    wake on",
+                "│    todo P1 s mid direct",
+                "│    2026-12-08 Prepare input",
+                "│    [4 open prerequisites]",
+                "└─ demo-000021  related",
+                "     done P2 s low direct",
+                "     2026-12-07 Check docs",
+                "demo-000099  depends on",
+                "  ?",
+                "  (unresolved)",
+                "demo-000030  child",
+                "  todo P2 s low direct",
+                "  2026-12-08 Write notes",
+            ]
+        );
+        assert!(
+            narrow
+                .iter()
+                .all(|line| crate::ellipsis::display_cells(line) <= 34)
+        );
+
+        let tiny = links(&o, &plain(), Some(12)).unwrap();
+        assert!(
+            tiny.lines()
+                .any(|line| line.trim() == "[4 open prerequisites]")
+        );
+        let wide = links(&o, &plain(), Some(140)).unwrap();
+        let rows: Vec<_> = wide
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "demo-000001 parent doing P1 l high planned 2026-12-08 Release",
+                "├─ demo-000020 depends on, wake on todo P1 s mid direct 2026-12-08 Prepare input [4 open prerequisites]",
+                "└─ demo-000021 related done P2 s low direct 2026-12-07 Check docs",
+                "demo-000099 depends on ? (unresolved)",
+                "demo-000030 child todo P2 s low direct 2026-12-08 Write notes",
+            ]
+        );
+    }
+
+    #[test]
+    fn links_forest_upgrades_an_unresolved_occurrence_without_changing_public_ids() {
+        use crate::model::TaskId;
+
+        let mut o = fields();
+        o.task.parent = Some(TaskId::parse("old-000002").unwrap());
+        o.unresolved_parent = Some("sci-000002".into());
+        o.depends_on.push(DepInfo {
+            id: "old-000003".into(),
+            canonical_parent: None,
+            canonical_id: "sci-000003".into(),
+            title: None,
+            status: None,
+            updated: None,
+            resolved: false,
+            piece: false,
+            weight: None,
+        });
+        o.related_to.push(DepInfo {
+            id: "sci-000003".into(),
+            canonical_parent: Some(TaskId::parse("sci-000002").unwrap()),
+            canonical_id: "sci-000003".into(),
+            title: Some("Resolved child".into()),
+            status: Some(Status::Todo),
+            updated: Some("2026-12-08".into()),
+            resolved: true,
+            piece: false,
+            weight: Some(weighted()),
+        });
+        o.source_task = Some(DepInfo {
+            id: "old-000001".into(),
+            canonical_parent: None,
+            canonical_id: o.task.id.to_string(),
+            title: None,
+            status: None,
+            updated: None,
+            resolved: false,
+            piece: false,
+            weight: None,
+        });
+
+        let text = render_fixture(&mut o, &plain(), Some(120));
+        let section = text.split_once("── links ").unwrap().1;
+        let lines: Vec<_> = section.lines().skip(1).collect();
+        assert_eq!(lines.len(), 2, "{section}");
+        assert!(
+            lines[0].starts_with("sci-000002") && lines[0].ends_with("(unresolved)"),
+            "{section}"
+        );
+        assert!(
+            lines[1].starts_with("└─ sci-000003") && lines[1].contains("depends on"),
+            "{section}"
+        );
+        assert!(
+            lines[1].ends_with("Resolved child") && !lines[1].contains("related"),
+            "{section}"
+        );
+
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json["task"]["parent"], "old-000002");
+        assert_eq!(json["depends_on"][0]["id"], "old-000003");
+        assert!(json.get("links").is_none());
+    }
+
+    #[test]
     fn links_render_in_role_order_and_overview_omits_wake_and_task_source() {
         let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
         o.task.wake_on = vec![crate::model::TaskId::parse("sci-000003").unwrap()];
         o.task.source = Some("sci-000005".into());
         o.parent = Some(Related {
+            canonical_parent: None,
             id: "sci-000001".into(),
             title: "Parent".into(),
             status: Status::Todo,
@@ -1482,6 +1755,7 @@ mod tests {
             weight: weighted(),
         });
         o.depends_on = vec![DepInfo {
+            canonical_parent: None,
             id: "sci-000002".into(),
             canonical_id: "sci-000002".into(),
             title: Some("Dep".into()),
@@ -1492,6 +1766,7 @@ mod tests {
             weight: Some(weighted()),
         }];
         o.follows_tasks = vec![DepInfo {
+            canonical_parent: None,
             id: "sci-000002".into(),
             canonical_id: "sci-000002".into(),
             title: Some("Dep".into()),
@@ -1502,6 +1777,7 @@ mod tests {
             weight: Some(weighted()),
         }];
         o.wake_targets = vec![DepInfo {
+            canonical_parent: None,
             id: "sci-000003".into(),
             canonical_id: "sci-000003".into(),
             title: Some("Wake".into()),
@@ -1512,6 +1788,7 @@ mod tests {
             weight: Some(weighted()),
         }];
         o.related_to = vec![DepInfo {
+            canonical_parent: None,
             id: "sci-000004".into(),
             canonical_id: "sci-000004".into(),
             title: Some("Rel".into()),
@@ -1522,6 +1799,7 @@ mod tests {
             weight: Some(weighted()),
         }];
         o.source_task = Some(DepInfo {
+            canonical_parent: None,
             id: "sci-000005".into(),
             canonical_id: "sci-000005".into(),
             title: Some("Source".into()),
@@ -1532,6 +1810,7 @@ mod tests {
             weight: Some(weighted()),
         });
         o.children = vec![Related {
+            canonical_parent: None,
             id: "sci-000006".into(),
             title: "Child".into(),
             status: Status::Todo,
@@ -1539,7 +1818,7 @@ mod tests {
             weight: weighted(),
         }];
 
-        let text = render(&o, &plain(), Some(120));
+        let text = render_fixture(&mut o, &plain(), Some(120));
         assert!(!text.contains("wake on:"), "{text}");
         assert!(!text.contains("source:"), "{text}");
 
@@ -1577,14 +1856,17 @@ mod tests {
         ];
         assert_eq!(
             lines,
-            expected.map(|(role, target)| format!("{role:<19}  {target}")),
+            expected.map(|(role, target)| {
+                let (id, details) = target.split_once("  ").unwrap();
+                format!("{id}  {role:<19}  {details}")
+            }),
             "{links}"
         );
 
         // When source is opaque (source_task is None), it stays in overview.
         o.source_task = None;
         o.task.source = Some("https://example.com/item".into());
-        let text_url = render(&o, &plain(), Some(120));
+        let text_url = render_fixture(&mut o, &plain(), Some(120));
         assert!(
             value(&text_url, "source").as_deref() == Some("https://example.com/item"),
             "{text_url}"
@@ -1594,7 +1876,9 @@ mod tests {
     #[test]
     fn pretty_links_rows_show_weight_columns_between_status_and_date() {
         let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
         o.parent = Some(Related {
+            canonical_parent: None,
             id: "sci-000001".into(),
             title: "Parent".into(),
             status: Status::Todo,
@@ -1603,6 +1887,7 @@ mod tests {
         });
         o.related_to = vec![
             DepInfo {
+                canonical_parent: None,
                 id: "fam-000002".into(),
                 canonical_id: "fam-000002".into(),
                 title: Some("Old target".into()),
@@ -1614,6 +1899,7 @@ mod tests {
                 weight: Some(unweighted()),
             },
             DepInfo {
+                canonical_parent: None,
                 id: "fam-000003".into(),
                 canonical_id: "fam-000003".into(),
                 title: None,
@@ -1625,7 +1911,7 @@ mod tests {
             },
         ];
 
-        let text = render(&o, &plain(), Some(120));
+        let text = render_fixture(&mut o, &plain(), Some(120));
         let links = text.split_once("── links ").unwrap().1;
         let lines: Vec<&str> = links
             .lines()
@@ -1637,9 +1923,9 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "parent   sci-000001  todo     P2  m  low  direct  2026-01-01  Parent",
-                "related  fam-000002  done     P2  -  -    -       2020-01-01  Old target",
-                "related  fam-000003  ?                                        (unresolved)",
+                "sci-000001  parent   todo     P2  m  low  direct  2026-01-01  Parent",
+                "fam-000002  related  done     P2  -  -    -       2020-01-01  Old target",
+                "fam-000003  related  ?                                        (unresolved)",
             ],
             "{links}"
         );
@@ -1648,7 +1934,9 @@ mod tests {
     #[test]
     fn pretty_links_wrap_tab_separated_title_words() {
         let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
         o.parent = Some(Related {
+            canonical_parent: None,
             id: "sci-000001".into(),
             title: "Check\tproject\tlinks\tat\t56\tcolumns\twith\tlong\ttask\ttitles".into(),
             status: Status::Todo,
@@ -1656,7 +1944,7 @@ mod tests {
             weight: weighted(),
         });
         for width in [56, 80] {
-            let text = render(&o, &plain(), Some(width));
+            let text = render_fixture(&mut o, &plain(), Some(width));
             let block = text.split_once("── links ").unwrap().1;
             let rows = block.lines().skip(1).take_while(|line| !line.is_empty());
             assert!(
@@ -1680,6 +1968,7 @@ mod tests {
         let id = "longname-000002";
         let title = "Alpha beta gamma delta epsilon zeta eta theta iota kappa";
         let row = || DepInfo {
+            canonical_parent: None,
             id: id.into(),
             canonical_id: id.into(),
             title: Some(title.into()),
@@ -1691,6 +1980,7 @@ mod tests {
         };
         o.depends_on = vec![
             DepInfo {
+                canonical_parent: None,
                 piece: true,
                 ..row()
             },
@@ -1701,7 +1991,7 @@ mod tests {
         o.source_task = Some(row());
         o.related_to = vec![row()];
 
-        let text = render(&o, &plain(), Some(100));
+        let text = render_fixture(&mut o, &plain(), Some(100));
         assert_eq!(text.matches(id).count(), 1, "{text}");
         let links = text.split_once("── links ").unwrap().1;
         let rows: Vec<_> = links
@@ -1712,9 +2002,15 @@ mod tests {
         let title_start = rows[0].find("Alpha").unwrap();
         assert!(title_start <= 80, "{links}");
         assert!(rows.iter().all(|row| row.len() <= 100), "{links}");
+        let labels_start = id.len() + 2;
         let roles = rows
             .iter()
-            .map(|row| row[..20].trim_end())
+            .map(|row| {
+                row[labels_start..]
+                    .get(..20)
+                    .unwrap_or(&row[labels_start..])
+                    .trim_end()
+            })
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(
@@ -1734,7 +2030,9 @@ mod tests {
     fn follows_reader_and_related_rows_wrap_and_paint_dates() {
         for follows in [false, true] {
             let mut o = fields();
+            o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
             o.parent = Some(Related {
+                canonical_parent: None,
                 id: "sci-000001".into(),
                 title: "Alpha beta gamma delta".into(),
                 status: Status::Todo,
@@ -1743,6 +2041,7 @@ mod tests {
             });
             o.related_to = vec![
                 DepInfo {
+                    canonical_parent: None,
                     id: "fam-000002".into(),
                     canonical_id: "fam-000002".into(),
                     title: Some("Old target".into()),
@@ -1753,6 +2052,7 @@ mod tests {
                     weight: Some(unweighted()),
                 },
                 DepInfo {
+                    canonical_parent: None,
                     id: "fam-000003".into(),
                     canonical_id: "fam-000003".into(),
                     title: None,
@@ -1770,7 +2070,7 @@ mod tests {
             let label = if follows { "follows" } else { "related" };
             // label_width = 7 ("related"), id_width = 10, status_width = 7, priority 2,
             // size 1, complexity 3, process 6, date_width = 10 -> lead_width = 62.
-            let text = render(&o, &plain(), Some(76));
+            let text = render_fixture(&mut o, &plain(), Some(76));
             let related_block = text.split_once("── links ").unwrap().1;
             let lines: Vec<&str> = related_block
                 .lines()
@@ -1780,22 +2080,22 @@ mod tests {
             assert_eq!(
                 lines,
                 vec![
-                    "parent   sci-000001  todo     P2  m  low  direct  2026-09-25  Alpha beta"
+                    "sci-000001  parent   todo     P2  m  low  direct  2026-09-25  Alpha beta"
                         .to_string(),
                     "                                                              gamma delta"
                         .to_string(),
                     format!(
-                        "{label}  fam-000002  done     P2  -  -    -       2020-01-01  Old target"
+                        "fam-000002  {label}  done     P2  -  -    -       2020-01-01  Old target"
                     ),
                     format!(
-                        "{label}  fam-000003  ?                                        (unresolved)"
+                        "fam-000003  {label}  ?                                        (unresolved)"
                     ),
                 ],
                 "{related_block}"
             );
 
             for width in [56, 64] {
-                let narrow = render(&o, &plain(), Some(width));
+                let narrow = render_fixture(&mut o, &plain(), Some(width));
                 let block = narrow.split_once("── links ").unwrap().1;
                 let rows = block.lines().skip(1).take_while(|line| !line.is_empty());
                 assert!(rows.clone().all(|row| row.len() <= width), "{block}");
@@ -1804,9 +2104,9 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join(" "),
                     format!(
-                        "parent sci-000001 todo P2 m low direct 2026-09-25 Alpha beta gamma delta \
-                         {label} fam-000002 done P2 - - - 2020-01-01 Old target \
-                         {label} fam-000003 ? (unresolved)"
+                        "sci-000001 parent todo P2 m low direct 2026-09-25 Alpha beta gamma delta \
+                         fam-000002 {label} done P2 2020-01-01 Old target \
+                         fam-000003 {label} ? (unresolved)"
                     ),
                     "{block}"
                 );
@@ -1833,7 +2133,7 @@ mod tests {
             let today = time::Date::from_calendar_date(2026, time::Month::September, 25).unwrap();
             let painter = Painter::new(ColorMode::Always, crate::output::Format::Pretty, false)
                 .with_recency(crate::style::Recency::new(today, &palette));
-            let painted = render(&o, &painter, Some(120));
+            let painted = render_fixture(&mut o, &painter, Some(120));
             assert!(
                 painted.contains("\x1b[38;2;0;215;255m2026-09-25\x1b[0m  Alpha beta gamma delta"),
                 "{painted:?}"
@@ -1842,10 +2142,17 @@ mod tests {
                 painted.contains("\x1b[38;2;125;125;115m2020-01-01\x1b[0m  Old target"),
                 "{painted:?}"
             );
+            let unresolved = painted
+                .lines()
+                .find(|line| line.contains("fam-000003"))
+                .unwrap();
             assert!(
-                painted.contains(
-                    "\x1b[2mfam-000003\x1b[0m  \x1b[2m?      \x1b[0m                                  (unresolved)"
-                ),
+                unresolved.starts_with("\x1b[2mfam-000003\x1b[0m"),
+                "{painted:?}"
+            );
+            assert!(
+                unresolved.contains("\x1b[2m?      \x1b[0m")
+                    && unresolved.ends_with("(unresolved)"),
                 "{painted:?}"
             );
         }
@@ -1854,7 +2161,9 @@ mod tests {
     #[test]
     fn follows_inverse_rows_order_color_dates_and_wrap() {
         let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
         o.source_task = Some(DepInfo {
+            canonical_parent: None,
             id: "sci-000001".into(),
             canonical_id: "sci-000001".into(),
             title: Some("Source".into()),
@@ -1865,6 +2174,7 @@ mod tests {
             weight: Some(weighted()),
         });
         o.followed_by = vec![Related {
+            canonical_parent: None,
             id: "fam-000002".into(),
             title: "Alpha beta gamma delta epsilon".into(),
             status: Status::Done,
@@ -1872,6 +2182,7 @@ mod tests {
             weight: weighted(),
         }];
         o.children = vec![Related {
+            canonical_parent: None,
             id: "sci-000003".into(),
             title: "Child".into(),
             status: Status::Todo,
@@ -1886,7 +2197,7 @@ mod tests {
                 b: 153,
             },
         );
-        let text = render(&o, &plain(), Some(76));
+        let text = render_fixture(&mut o, &plain(), Some(76));
         let block = text.split_once("── links ").unwrap().1;
         assert!(block.find("child").unwrap() < block.find("source").unwrap());
         assert!(block.find("followed by").unwrap() < block.find("child").unwrap());
@@ -1902,14 +2213,16 @@ mod tests {
         );
         assert!(block.contains("2020-01-01"));
         let painter = Painter::new(ColorMode::Always, crate::output::Format::Pretty, false);
-        let painted = render(&o, &painter, Some(120));
+        let painted = render_fixture(&mut o, &painter, Some(120));
         assert!(painted.contains("fam-000002\x1b[0m"), "{painted:?}");
     }
 
     #[test]
     fn dependent_rows_precede_followed_by_children_and_source() {
         let mut o = fields();
+        o.task.id = crate::model::TaskId::parse("sci-0000ff").unwrap();
         let row = |id: &str, title: &str| Related {
+            canonical_parent: None,
             id: id.into(),
             title: title.into(),
             status: Status::Todo,
@@ -1917,6 +2230,7 @@ mod tests {
             weight: weighted(),
         };
         o.source_task = Some(DepInfo {
+            canonical_parent: None,
             id: "sci-000001".into(),
             canonical_id: "sci-000001".into(),
             title: Some("Source".into()),
@@ -1929,7 +2243,7 @@ mod tests {
         o.dependents = vec![row("fam-000004", "Hub")];
         o.followed_by = vec![row("sci-000002", "Later")];
         o.children = vec![row("sci-000003", "Child")];
-        let text = render(&o, &plain(), Some(120));
+        let text = render_fixture(&mut o, &plain(), Some(120));
         let block = text.split_once("── links ").unwrap().1;
         let at = |label: &str| {
             block

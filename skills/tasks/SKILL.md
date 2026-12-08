@@ -217,7 +217,8 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    (parent, dependencies, wake targets, related tasks, task-id source, dependents, children)
    with live status. Dependents (tasks whose `depends` names this one) come from the task's
    own project; `tasks show <id> --all-projects` also finds them, and followers, in every
-   reachable registered project.
+   reachable registered project. Pretty show places a linked task beneath its direct
+   parent when both appear and keeps the relationship labels next to each ID.
    Read the task's `process` and follow **Process and workspace** below before
    implementation; state the chosen path and workspace. `tasks start <id>` before
    changing code records you as owner.

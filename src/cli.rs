@@ -958,6 +958,9 @@ pub enum Command {
         fields: FieldArgs,
     },
     /// Show one task with resolved links and dependencies.
+    #[command(
+        after_help = "Pretty output places linked tasks under their direct parent when that parent is also linked."
+    )]
     Show {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,

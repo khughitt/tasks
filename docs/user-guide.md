@@ -270,6 +270,12 @@ cross projects. Neither relation implies the other, and cycles are refused.
 `dependent` rows), open and closed. Plain `show` finds those in its own project;
 `show --all-projects` also searches every reachable registered project, such as a
 hub goal elsewhere that depends on a cross-project piece. `next` uses its own scope.
+In pretty `show` and `next`, each linked task appears once with its relationship
+labels to the right of its ID. A linked task sits under its direct parent when
+that parent is also linked. The shown task stays outside this list. On narrow
+terminals, relationship labels, weights and titles wrap under the ID with guides
+that connect siblings. Unresolved links remain visible.
+
 `goals` reports user or mixed-origin goals and their members across registered
 projects (`--project` and `--group` narrow which goals are listed; `--all-projects`
 is the default; done goals are left out unless `--closed` adds those closed in the
@@ -629,7 +635,8 @@ records. Unset the variable or use `0` to disable its activation.
 Color is opt-in for pretty output and absent from JSON. Set `--color`,
 `TASKS_COLOR`, `TASKS_THEME` and optional `TASKS_PALETTE` as described in
 [configuration](configuration.md#environment-and-precedence). Pretty `show`
-wraps at the terminal width up to 100 columns; piped output is unwrapped.
+wraps prose at the terminal width up to 100 columns. The links section uses
+the available terminal width. Piped output is unwrapped.
 In multi-task views, colored titles with more recent direct or neighboring activity
 move through a shared lightness range. On the builtin dark palette, lightness is
 `0.60 + 0.30a` for activity `a` from 0 to 1. Higher activity normally makes titles

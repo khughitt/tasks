@@ -4969,13 +4969,13 @@ fn show_resolves_local_and_foreign_dependencies() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
         text.contains(&format!(
-            "\x1b[2m{aid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
+            "\x1b[2m{aid}\x1b[0m  \x1b[2mdepends on\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{fid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
+            "\x1b[2m{fid}\x1b[0m  \x1b[2mdepends on\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
         )),
         "{text:?}"
     );
@@ -8634,13 +8634,13 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{one}\x1b[0m  todo     \x1b[38;2;215;95;215mP1\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  One"
+            "\x1b[2m{one}\x1b[0m  \x1b[2mchild\x1b[0m  todo     \x1b[38;2;215;95;215mP1\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  One"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  \x1b[2mchild\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "{text:?}"
     );
@@ -8649,14 +8649,14 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  \x1b[2mchild\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "footer statuses use the same role as tables: {text:?}"
     );
     let text = colored(&one);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{goal}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
+            "\x1b[2m{goal}\x1b[0m  \x1b[2mparent\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
         )),
         "{text:?}"
     );
@@ -33180,5 +33180,162 @@ fn query_filters_leave_recent_zero_day_and_forward_deferral_intact() {
     assert_eq!(
         env.json(&dir, &["show", &recurring])["periodic"]["every"],
         "7d"
+    );
+}
+
+fn links_forest_fixture(env: &mut TestEnv, ready: bool) -> std::path::PathBuf {
+    let dir = env.init("demo");
+    let stamps = ("2026-12-07", "2026-12-08");
+    let focal_links = if ready {
+        "depends: [demo-000020]\nrelated: [demo-000020, demo-000021, demo-000099]\n"
+    } else {
+        "depends: [demo-000020, demo-000099]\nrelated: [demo-000020, demo-000021]\n"
+    };
+    query_record(
+        &dir,
+        "demo-000010",
+        "Focal work",
+        "todo",
+        1,
+        stamps,
+        &format!("parent: demo-000001\nwake_on: [demo-000020]\n{focal_links}"),
+    );
+    for (id, title, status, fields) in [
+        ("demo-000001", "Release", "doing", ""),
+        (
+            "demo-000020",
+            "Prepare input",
+            "done",
+            "parent: demo-000001\n",
+        ),
+        ("demo-000021", "Check docs", "done", "parent: demo-000001\n"),
+    ] {
+        query_record(&dir, id, title, status, 2, stamps, fields);
+    }
+    if !ready {
+        query_record(
+            &dir,
+            "demo-000030",
+            "Write notes",
+            "todo",
+            2,
+            stamps,
+            "parent: demo-000010\n",
+        );
+    }
+    dir
+}
+
+fn links_forest_section(text: &str) -> &str {
+    let (_, after_rule) = text.split_once("── links ").expect("links heading");
+    let (_, body) = after_rule.split_once('\n').expect("links rows");
+    body.split("\n── ").next().unwrap()
+}
+
+fn links_forest_assert_rows(section: &str, expected_ids: &[&str]) {
+    let ids: Vec<_> = section
+        .split_whitespace()
+        .filter(|word| word.starts_with("demo-"))
+        .collect();
+    assert_eq!(ids, expected_ids, "{section}");
+    let row = |id: &str| {
+        section
+            .lines()
+            .find(|line| line.contains(id))
+            .unwrap_or_else(|| panic!("{id}: {section}"))
+            .trim_start()
+    };
+    assert!(row("demo-000001").starts_with("demo-000001"), "{section}");
+    let first = row("demo-000020");
+    assert!(first.starts_with("├─ demo-000020"), "{section}");
+    assert!(first.contains("depends on, wake on"), "{section}");
+    assert!(!first.contains("related"), "{section}");
+    assert!(
+        row("demo-000021").starts_with("└─ demo-000021"),
+        "{section}"
+    );
+    assert!(row("demo-000099").starts_with("demo-000099"), "{section}");
+    assert!(section.contains("(unresolved)"), "{section}");
+}
+
+#[test]
+fn links_forest_show_and_summary_keep_the_public_relationships() {
+    let mut env = TestEnv::new();
+    let dir = links_forest_fixture(&mut env, false);
+    let shown = env.json(&dir, &["show", "demo-000010"]);
+    let summary = env.json(&dir, &["show", "demo-000010", "--summary"]);
+    let row = |id, title, status| serde_json::json!({"id": id, "title": title, "status": status, "updated": "2026-12-08T00:00:00Z"});
+    let resolved = |id, title| {
+        let mut item = row(id, title, "done");
+        item["resolved"] = serde_json::json!(true);
+        item
+    };
+    let first = resolved("demo-000020", "Prepare input");
+    let second = resolved("demo-000021", "Check docs");
+    for output in [&shown, &summary] {
+        assert_eq!(output["parent"], row("demo-000001", "Release", "doing"));
+        assert_eq!(
+            output["depends_on"],
+            serde_json::json!([first, {"id": "demo-000099", "resolved": false}])
+        );
+        assert_eq!(output["related_to"], serde_json::json!([first, second]));
+        assert_eq!(output["wake_targets"], serde_json::json!([first]));
+        assert_eq!(
+            output["children"],
+            serde_json::json!([row("demo-000030", "Write notes", "todo")])
+        );
+        assert_eq!(
+            warnings_of(output),
+            ["dependency demo-000099 is unreachable"]
+        );
+        assert!(output.get("links").is_none(), "{output}");
+    }
+    assert_eq!(summary["summary"]["complete"], true);
+
+    let pretty = env.pretty(&dir, &["show", "demo-000010"]);
+    let section = links_forest_section(&pretty);
+    links_forest_assert_rows(
+        section,
+        &[
+            "demo-000001",
+            "demo-000020",
+            "demo-000021",
+            "demo-000099",
+            "demo-000030",
+        ],
+    );
+    assert!(
+        section.lines().any(|line| line.starts_with("demo-000030")),
+        "{section}"
+    );
+}
+
+#[test]
+fn links_forest_next_embeds_the_same_relationships_for_a_ready_task() {
+    let mut env = TestEnv::new();
+    // A child would make the focal record a goal. Put the unresolved link in related
+    // instead of depends so the focal record stays in next's actionable pool.
+    let dir = links_forest_fixture(&mut env, true);
+    let shown = env.json(&dir, &["show", "demo-000010"]);
+    let args = ["next", "--under", "demo-000001"];
+    let next = env.json(&dir, &args);
+    let fields = &next["next"];
+    assert_eq!(fields["task"]["id"], "demo-000010", "{next}");
+    for key in ["parent", "depends_on", "wake_targets", "related_to"] {
+        assert_eq!(fields[key], shown[key], "{key}: {next}");
+    }
+    for key in ["children", "links", "warnings"] {
+        assert!(fields.get(key).is_none(), "{key}: {next}");
+    }
+    assert_eq!(
+        warnings_of(&next),
+        ["related task demo-000099 is unreachable"]
+    );
+
+    let pretty = env.pretty(&dir, &args);
+    let section = links_forest_section(&pretty);
+    links_forest_assert_rows(
+        section,
+        &["demo-000001", "demo-000020", "demo-000021", "demo-000099"],
     );
 }

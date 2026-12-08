@@ -300,7 +300,7 @@ for a permitted route.
 | `NO_COLOR` | Nonempty value (including `0`) suppresses auto and environment-selected color. |
 | `TASKS_THEME` | `terminal` (default) or `default`; chooses terminal colors or shipped palette. |
 | `TASKS_PALETTE` | Explicit `fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]`, overriding palette discovery. |
-| `COLUMNS` | Pretty layout width when available; show wraps up to 100 columns on a terminal. |
+| `COLUMNS` | Pretty layout width when available. Show caps prose at 100 columns and uses the available width for links. |
 
 Explicit `--color always` and `--color never` take precedence. With no flag,
 nonempty `NO_COLOR` suppresses `TASKS_COLOR`, whose default is `never`.

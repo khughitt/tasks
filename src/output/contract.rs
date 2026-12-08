@@ -497,6 +497,8 @@ impl LinkWeight {
 #[derive(Serialize)]
 pub struct DepInfo {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) canonical_parent: Option<TaskId>,
     /// The single-hop lookup identity, including for an unresolved stored spelling.
     #[serde(skip)]
     pub canonical_id: String,
@@ -519,6 +521,8 @@ pub struct DepInfo {
 #[derive(Serialize)]
 pub struct Related {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) canonical_parent: Option<TaskId>,
     pub title: String,
     /// Typed, but serde still emits the same lowercase strings as before.
     pub status: Status,
@@ -815,6 +819,8 @@ pub struct CurateWindow {
 /// Everything `show` says about one task, without the warnings, so `next` can embed it.
 #[derive(Serialize)]
 pub struct ShowFields {
+    #[serde(skip)]
+    pub(crate) links: super::links::LinkView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub task: Task,
