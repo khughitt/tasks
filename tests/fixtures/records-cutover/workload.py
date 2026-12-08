@@ -16,6 +16,13 @@ KINDS = ("note", "note", "note", "add", "edit")
 WAIT = re.compile(r"tasks: acquired scope=.*?elapsed=([\d.]+)s")
 
 
+def role_size(slots):
+    """Return the sessions per client role, refusing an uneven or too-small layout."""
+    if slots < 4 or slots % 2:
+        raise ValueError(f"session slots must be an even number of at least 4: {slots}")
+    return slots // 2
+
+
 def timed_operation(world, job, backup_paths, sessions):
     kind, slot, index, task_id, offset = job
     mark = f"rehearsal {kind} {index}"
@@ -36,7 +43,7 @@ def timed_operation(world, job, backup_paths, sessions):
             waits.append([max(start, ack - float(match[1])), ack])
         task_id = task_id or json.loads(result["stdout"])["id"]
         reads = []
-        for reader in (sessions[0], sessions[2]):
+        for reader in (sessions[0], sessions[len(sessions) // 2]):
             answer = reader.tasks(checkout, "show", task_id)
             seen = mark if mark in json.dumps(answer) else None
             reads.append({"client": reader.role, "endpoint": reader.path.name,
@@ -47,7 +54,7 @@ def timed_operation(world, job, backup_paths, sessions):
         reply = session.run(checkout, "just", "test-one")
         require("fixture test passed" in reply["stdout"], "fixture test did not run")
     elif kind == "commit":
-        code = world.code / ("p00" if slot < 2 else "p01")
+        code = world.code / ("p00" if slot < len(sessions) // 2 else "p01")
         before = world.git(code, "rev-parse", "HEAD")
         hook = code / ".git/hooks/pre-commit"
         hook.write_text("#!/bin/sh\nexec tasks check\n")
@@ -82,7 +89,7 @@ def start_session(world, session):
 
 def fault_recovery(world, sessions, claims, log):
     checkout = world.code / "p00"
-    remote = sessions[2]
+    remote = sessions[len(sessions) // 2]
     aborted = "interrupted before admitting a mutation"
     remote.run(checkout, "tasks", "note", world.task_id, aborted, drop=True, partial=True)
     require(aborted not in json.dumps(remote.tasks(checkout, "show", world.task_id)),
@@ -108,21 +115,23 @@ def fault_recovery(world, sessions, claims, log):
             "offline_seconds": offline, "resumed_from_checkpoint": True}
 
 
-def event_schedule(world, pilot):
+def event_schedule(world, pilot, slots=4):
+    half = role_size(slots)
     tasks = world.code / "p00"
     jobs = []
     count = len(KINDS) if pilot else 225
     for index in range(count):
         kind = KINDS[index % len(KINDS)]
-        slot = (index % 2) * 2 + (index // 2) % 2
+        slot = (index % 2) * half + (index // 2) % half
         task = (world.tasks("authority", tasks, "add", f"Untouched workload target {index}")["id"]
                 if kind != "add" else None)
         jobs.append((kind, slot, index, task, index * 4))
     # A fixed operation racing an arrival uses the other session for that client.
+    # Slots are written for two sessions per role and keep their role and position.
     fixed = ([("test", 0, 3), ("draft", 2, 7), ("commit", 0, 11), ("backup", 2, 18)]
              if pilot else [("test", 0, 120), ("draft", 1, 240), ("commit", 0, 300),
                             ("backup", 0, 360), ("test", 2, 480), ("commit", 3, 660)])
-    jobs.extend((kind, slot, count + number, None, offset)
+    jobs.extend((kind, (slot // 2) * half + slot % 2, count + number, None, offset)
                 for number, (kind, slot, offset) in enumerate(fixed))
     require(len({(job[1], job[-1]) for job in jobs}) == len(jobs),
             "two operations are scheduled on the same session at an arrival")
@@ -137,11 +146,12 @@ def union_seconds(intervals):
     return total
 
 
-def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines):
+def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines, slots=4):
+    half = role_size(slots)
     receipts = []
     pending = []
     with ExitStack() as exit_stack, evidence.open("x") as log:
-        sessions = [exit_stack.enter_context(Session(world, dots, number)) for number in range(4)]
+        sessions = [exit_stack.enter_context(Session(world, dots, number, half)) for number in range(slots)]
         slots = [exit_stack.enter_context(ThreadPoolExecutor(max_workers=1)) for _ in sessions]
         claims = [start_session(world, session) for session in sessions]
         faults = fault_recovery(world, sessions, claims, log)
@@ -175,7 +185,7 @@ def schedule(world, dots, jobs, backup_paths, evidence, *, duration, deadlines):
     mutation_receipts = [item for item in receipts if item["kind"] in KINDS]
     completed = sum(item["ack"] <= started + duration for item in mutation_receipts)
     intervals = [
-        [span for item in receipts if item["slot"] // 2 == client for span in item["obstruction"]]
+        [span for item in receipts if item["slot"] // half == client for span in item["obstruction"]]
         for client in (0, 1)
     ]
     obstruction = sum(union_seconds(client) for client in intervals)

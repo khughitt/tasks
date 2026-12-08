@@ -10,7 +10,7 @@ from backup import require_frozen_receipts, setup_backup, verify_backup
 from entrypoints import install_candidates, verify_entrypoints
 from index_custody import verify as verify_index_custody
 from scenarios import verify_rollback
-from workload import event_schedule, schedule
+from workload import event_schedule, role_size, schedule
 from world import World, digest, require, validate_inventory
 
 
@@ -21,6 +21,7 @@ def save(path, data):
 
 
 def run(args):
+    role_size(args.slots)
     args.output.mkdir()
     started = time.monotonic()
     prefix_count = 3 if args.pilot else 43
@@ -40,6 +41,7 @@ def run(args):
         if not args.pilot:
             card = json.loads(args.card.read_text())
             require(card["tools"] == tools, "candidate tools or fixture changed after the pilot")
+            require(card["slots"] == args.slots, "session slots differ from the run card")
             save(args.output / "approved-card.json", card)
         prefixes = [f"p{number:02}" for number in range(prefix_count - 1)]
         prefixes.insert(2, "lore")
@@ -81,12 +83,12 @@ def run(args):
             else:
                 raise ValueError(f"a missing {missing} receipt allowed writers to reopen")
         save(args.output / "frozen-backup.json", frozen_proof)
-        jobs = event_schedule(world, args.pilot)
+        jobs = event_schedule(world, args.pilot, args.slots)
         save(args.output / "schedule.json", jobs)
         prepared = time.monotonic()
         workload = schedule(world, args.dots, jobs, paths, args.output / "workload.jsonl",
                             duration=22 if args.pilot else 900,
-                            deadlines=None if args.pilot else card["deadlines"])
+                            deadlines=None if args.pilot else card["deadlines"], slots=args.slots)
         workload_finished = time.monotonic()
         draft = world.authority / "draft.txt"
         require(draft.read_text().startswith("rehearsal draft "), "direct draft was lost")
@@ -104,7 +106,7 @@ def run(args):
     if args.pilot:
         save(args.output / "run-card.json", {
             "tools": tools, "deadlines": workload["deadlines"], "window_seconds": 900,
-            "projects": 43, "mutations": {"note": 135, "add": 45, "edit": 45}, "slots": 4,
+            "projects": 43, "mutations": {"note": 135, "add": 45, "edit": 45}, "slots": args.slots,
         })
     print(json.dumps(report))
 
@@ -118,6 +120,7 @@ if __name__ == "__main__":
     parser.add_argument("--hostkit", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--tt", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--slots", type=int, default=4)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pilot", action="store_true")
     mode.add_argument("--card", type=Path)
