@@ -13,7 +13,7 @@ use std::path::Path;
 const CHILD: &str = "TASKS_ROLLOVER_CHILD";
 const CHILD_TEST: &str = "rollover::child_renders_show_at_the_reference_instant";
 /// A date-only deferral: a calendar day already, shown as given.
-const DEFER: &str = "2026-12-02";
+const DEFER: &str = "2099-12-02";
 const MARK: &str = "=== ";
 
 fn builtin_palette_text(palette: &Palette) -> String {

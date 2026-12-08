@@ -2334,8 +2334,8 @@ mod tests {
             complexity: None,
             process: None,
             owner: None,
-            created: "2026-09-06T00:00:00Z".into(),
-            updated: "2026-09-06T00:00:00Z".into(),
+            created: "2026-09-06".into(),
+            updated: "2026-09-06".into(),
             started: None,
             completed: None,
             tags: vec![],
@@ -2862,7 +2862,7 @@ mod tests {
     fn a_quiet_park_marker_wraps_with_the_row_and_is_painted_once() {
         let mut quiet = long_row();
         quiet.park = Some(ParkInfo {
-            at: "2026-09-06T00:00:00Z".into(),
+            at: "2026-09-06".into(),
             next_step: "rerun the preflight".into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason: Some(crate::claims::Reason::Quiet),
@@ -2934,7 +2934,7 @@ mod tests {
         let mut parked = ParkedRow::resolved(long_row(), crate::model::Phase::Implementing);
         let quiet = reason == Some(crate::claims::Reason::Quiet);
         parked.park = Some(ParkInfo {
-            at: "2026-09-06T00:00:00Z".into(),
+            at: "2026-09-06".into(),
             next_step: next_step.into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason,
@@ -4025,7 +4025,7 @@ mod tests {
         let report = FrontierOut {
             root,
             host: "observing-host".into(),
-            observed_at: "2026-12-01T00:00:00Z".into(),
+            observed_at: "2026-12-01".into(),
             actions: vec![],
             waits,
             edges: vec![],
@@ -4471,7 +4471,7 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
                 session: "s:1".into(),
                 host: "h".into(),
                 worktree: "/w".into(),
-                at: "2026-12-07T00:00:00Z".into(),
+                at: "2026-12-07".into(),
                 next_step: "Resume integration".into(),
                 waiting_on: crate::claims::WaitingOn::Agent,
                 reason: Some(crate::claims::Reason::Dependency),

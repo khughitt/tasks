@@ -596,7 +596,7 @@ mod tests {
         let mut out = report_fixture();
         out.include_closed = true;
         for row in &mut out.goals {
-            row.closed = Some("2026-11-07T00:00:00Z".into());
+            row.closed = Some("2026-11-07".into());
             row.status = Status::Done;
             row.attention = None;
         }
@@ -640,7 +640,7 @@ mod tests {
             unresolved: 1,
         });
         out.goals[1].status = Status::Done;
-        out.goals[1].closed = Some("2026-11-07T00:00:00Z".into());
+        out.goals[1].closed = Some("2026-11-07".into());
         out.goals[1].title = "Closed goal".into();
         out.goals[1].pieces = Pieces {
             done: 1234,

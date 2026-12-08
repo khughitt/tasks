@@ -1944,14 +1944,14 @@ mod tests {
             Some("30d")
         );
         assert_eq!(
-            every(row("2w", Some("2026-10-10T00:00:00Z"), false, None, None)).as_deref(),
+            every(row("2w", Some("2026-10-10"), false, None, None)).as_deref(),
             Some("2w, due 2026-10-10")
         );
         assert_eq!(
             every(row("30d", None, true, None, None)).as_deref(),
             Some("30d, due now")
         );
-        let reopened = row("30d", None, false, Some("2026-09-01T00:00:00Z"), None);
+        let reopened = row("30d", None, false, Some("2026-09-01"), None);
         assert_eq!(
             value(&reopened, "last done").as_deref(),
             Some("2026-09-01"),
@@ -1959,10 +1959,10 @@ mod tests {
         );
         let closed = row(
             "30d",
-            Some("2026-10-01T00:00:00Z"),
+            Some("2026-10-01"),
             false,
-            Some("2026-09-01T00:00:00Z"),
-            Some("2026-09-01T00:00:00Z"),
+            Some("2026-09-01"),
+            Some("2026-09-01"),
         );
         assert!(!closed.contains("last done"), "{closed}");
     }
@@ -2225,7 +2225,7 @@ mod tests {
     fn show_parked_renders_awaited_decision() {
         let mut o = example();
         o.park = Some(ParkInfo {
-            at: "2026-12-07T00:00:00Z".into(),
+            at: "2026-12-07".into(),
             next_step: "Check answer".into(),
             waiting_on: crate::claims::WaitingOn::Agent,
             reason: Some(crate::claims::Reason::Dependency),
