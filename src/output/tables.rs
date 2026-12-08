@@ -1141,6 +1141,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let mut displayed_works: Vec<&GoalWork> = Vec::new();
             displayed_works.extend(o.closeout.iter().filter_map(|r| r.goal_work.as_ref()));
             displayed_works.extend(o.lanes.iter().filter_map(|r| r.lane.goal_work.as_ref()));
+            let mut root_goal_headings = 0;
             for node in &o.roadmap {
                 let rows = if is_grouped_root(node) {
                     &mut roadmap
@@ -1153,6 +1154,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     tree_rows(
                         std::slice::from_ref(node),
                         &mut rails, None, false,
+                        &mut root_goal_headings,
                         &TreeRender { painter, marks, width: layout.width, layout: TreeLayout::Ordinary },
                         rows,
                     );
@@ -1393,6 +1395,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let mut rows = Vec::new();
             let mut ungrouped = Vec::new();
             let render = TreeRender { painter, marks, width: layout.width, layout: o.layout };
+            let mut root_goal_headings = 0;
             for node in &o.nodes {
                 let grouped = match o.layout {
                     TreeLayout::Ordinary => is_grouped_root(node),
@@ -1408,6 +1411,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     &mut Vec::new(),
                     None,
                     false,
+                    &mut root_goal_headings,
                     &render,
                     section,
                 );
@@ -1666,7 +1670,7 @@ fn lane_table(
                 prefix: if pad { "  " } else { "" }.into(),
                 title: row.lane.title.clone(),
                 role: Role::LaneHeading,
-                color: heading_hue(&row.lane, Role::LaneHeading),
+                color: heading_hue(&row.lane, Role::LaneHeading, 0),
                 rail: String::new(),
             });
             if detail {
@@ -1980,14 +1984,15 @@ fn heading_role(row: &TaskSummary) -> Option<Role> {
     (row.goal && (under_lane || root)).then_some(Role::GoalHeading)
 }
 
-/// A heading's hue: the project colour for a lane, the goal's own hue for a goal; none
-/// for an uncoloured or near-grey project, which leaves the heading bold alone.
-fn heading_hue(row: &TaskSummary, role: Role) -> Option<Rgb> {
+/// A heading's hue: the project colour for a lane, the goal hue for its `ordinal` among
+/// its headed sibling goals for a goal; none for an uncoloured or near-grey project, which
+/// leaves the heading bold alone.
+fn heading_hue(row: &TaskSummary, role: Role, ordinal: usize) -> Option<Rgb> {
     match role {
         Role::LaneHeading => crate::style::heading_color(row.project_color),
         Role::GoalHeading => row
             .project_color
-            .and_then(|project| crate::style::goal_hue(project, &row.id)),
+            .and_then(|project| crate::style::goal_hue(project, ordinal)),
     }
 }
 
@@ -2041,12 +2046,15 @@ struct TreeRender<'a> {
 
 /// `rails` holds, per ancestor depth, whether that ancestor has later siblings and the
 /// colour of the rail connecting them (its parent's): a lane's rails take the project
-/// colour, rails inside a top-level goal's subtree that goal's hue.
+/// colour, rails inside a top-level goal's subtree that goal's hue. Headed goals among
+/// `nodes` take the recipe's goal turns in display order, counted in `goal_headings`, which
+/// a caller rendering sibling roots one at a time shares across them.
 fn tree_rows(
     nodes: &[TreeNode],
     rails: &mut Vec<(bool, Option<Rgb>)>,
     parent_rail: Option<Rgb>,
     parent_is_lane: bool,
+    goal_headings: &mut usize,
     render: &TreeRender<'_>,
     rows: &mut Vec<crate::table::Row>,
 ) {
@@ -2082,10 +2090,14 @@ fn tree_rows(
             }
             TreeLayout::Filtered => None,
         };
+        let ordinal = *goal_headings;
+        if role == Some(Role::GoalHeading) {
+            *goal_headings += 1;
+        }
         let own_rail = match role {
             Some(Role::GoalHeading) => summary
                 .project_color
-                .and_then(|project| crate::style::goal_hue(project, &summary.id))
+                .and_then(|project| crate::style::goal_hue(project, ordinal))
                 .or(summary.project_color),
             _ if depth == 0 => summary.project_color,
             _ => parent_rail,
@@ -2108,7 +2120,7 @@ fn tree_rows(
                     prefix: format!("{pad}{branch}"),
                     title: summary.title.clone(),
                     role,
-                    color: heading_hue(summary, role),
+                    color: heading_hue(summary, role, ordinal),
                     rail: format!("{pad}{continuation}"),
                 });
                 row
@@ -2117,7 +2129,15 @@ fn tree_rows(
         row.tree_rail = Some(format!("{pad}{continuation}"));
         rows.push(row);
         rails.push((has_more, parent_rail));
-        tree_rows(&node.children, rails, own_rail, summary.lane, render, rows);
+        tree_rows(
+            &node.children,
+            rails,
+            own_rail,
+            summary.lane,
+            &mut 0,
+            render,
+            rows,
+        );
         rails.pop();
     }
 }
@@ -2527,6 +2547,7 @@ mod tests {
             &mut rails,
             None,
             false,
+            &mut 0,
             &TreeRender {
                 painter,
                 marks,
@@ -2859,6 +2880,7 @@ mod tests {
             &mut rails,
             None,
             false,
+            &mut 0,
             &TreeRender {
                 painter: &plain(),
                 marks: Marks::default(),
@@ -4072,7 +4094,7 @@ mod tests {
         let painter = Painter::new(ColorMode::Always, Format::Pretty, false).with_tree_scale(scale);
         let text = tree_text(headed_forest(Some(proj)), &painter, None);
         let (_, leaf) = line_with(&text, "xx-00000e");
-        let hue = crate::style::goal_hue(proj, "xx-00000b").unwrap();
+        let hue = crate::style::goal_hue(proj, 0).unwrap();
         let lane_rail = scale.color(Some(proj), 1);
         let goal_rail = scale.color(Some(hue), 2);
         let expected = format!(
@@ -4096,6 +4118,68 @@ mod tests {
             )),
             "{lane:?}"
         );
+    }
+
+    /// Top-level goals alternate hues among the headed goals sharing one parent (a lane, or
+    /// the roots), in display order; the lane keeps the project colour.
+    #[test]
+    fn sibling_goal_headings_alternate_hues() {
+        let proj = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let text = tree_text(headed_forest(Some(proj)), &painter, None);
+        let bold = |color: crate::palette::Rgb, title: &str| {
+            format!("\x1b[1;38;2;{};{};{}m{title}", color.r, color.g, color.b)
+        };
+        let first = crate::style::goal_hue(proj, 0).unwrap();
+        let second = crate::style::goal_hue(proj, 1).unwrap();
+        assert_ne!(first, second);
+        for (title, hue) in [
+            ("Tag semantics", first),
+            ("Agent-friendly", second),
+            ("Root goal", first),
+        ] {
+            let (_, heading) = line_with(&text, title);
+            assert!(heading.contains(&bold(hue, title)), "{title}: {heading:?}");
+        }
+    }
+
+    /// Root goals are siblings too: each root is rendered on its own, but the turn counts
+    /// across all of them in display order.
+    #[test]
+    fn root_goal_headings_alternate_hues() {
+        let proj = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let mut forest = headed_forest(Some(proj));
+        let leaf = hnode(
+            "xx-000014",
+            "Leaf E",
+            Kind::Leaf,
+            Some("xx-000013"),
+            None,
+            Some(proj),
+            vec![],
+        );
+        forest.push(hnode(
+            "xx-000013",
+            "Second root",
+            Kind::Goal,
+            None,
+            None,
+            Some(proj),
+            vec![leaf],
+        ));
+        let text = tree_text(forest, &painter, None);
+        for (title, ordinal) in [("Root goal", 0), ("Second root", 1)] {
+            let hue = crate::style::goal_hue(proj, ordinal).unwrap();
+            let (_, heading) = line_with(&text, title);
+            assert!(
+                heading.contains(&format!(
+                    "\x1b[1;38;2;{};{};{}m{title}",
+                    hue.r, hue.g, hue.b
+                )),
+                "{title}: {heading:?}"
+            );
+        }
     }
 
     #[test]

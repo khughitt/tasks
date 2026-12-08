@@ -101,26 +101,19 @@ impl Role {
     }
 }
 
-/// The hue steps a top-level goal's colour turns through, in degrees, well separated.
-const GOAL_HUE_STEPS: [f64; 8] = [0.0, 40.0, -40.0, 80.0, -80.0, 120.0, -120.0, 160.0];
-
-/// Below this OKLCH chroma a project colour is too close to grey to turn.
-const MIN_HUE_CHROMA: f64 = 0.04;
-
 /// A project colour that can carry a hue, or `None` when it is too close to grey.
 pub fn heading_color(project: Option<Rgb>) -> Option<Rgb> {
-    project.filter(|color| color.chroma() >= MIN_HUE_CHROMA)
+    let min_chroma = crate::recipe::embedded().heading.min_chroma;
+    project.filter(|color| color.chroma() >= min_chroma)
 }
 
-/// A top-level goal's own hue: the project colour turned by a step fixed by the goal's
-/// id (the first 8 hex of its SHA-256, mod 8), so it keeps its colour across runs and
-/// views. `None` for a near-grey project.
-pub fn goal_hue(project: Rgb, goal_id: &str) -> Option<Rgb> {
-    use sha2::Digest;
+/// A top-level goal's hue: the project colour turned by the recipe's goal turn for the
+/// goal's `ordinal` among the headed goals sharing its parent (a lane, or the roots), in
+/// display order, cycling, so neighbours differ. `None` for a near-grey project.
+pub fn goal_hue(project: Rgb, ordinal: usize) -> Option<Rgb> {
+    let turns = &crate::recipe::embedded().heading.goal_turns;
     heading_color(Some(project))?;
-    let digest = sha2::Sha256::digest(goal_id.as_bytes());
-    let first = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
-    Some(project.rotate_hue(GOAL_HUE_STEPS[first as usize % GOAL_HUE_STEPS.len()]))
+    Some(project.rotate_hue(turns[ordinal % turns.len()]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,8 +224,6 @@ pub enum When {
     On(time::Date),
 }
 
-/// How far an id's shade sits from its project colour toward white, in OKLab.
-const ID_TOWARD_WHITE: f64 = 0.3;
 const WHITE: Rgb = Rgb {
     r: 255,
     g: 255,
@@ -241,7 +232,7 @@ const WHITE: Rgb = Rgb {
 
 /// The truecolor shade used for task IDs of a project with an identity color.
 pub(crate) fn id_color(color: Rgb) -> Rgb {
-    color.mix(WHITE, ID_TOWARD_WHITE)
+    color.mix(WHITE, crate::recipe::embedded().id.toward_white)
 }
 
 /// How far along the scale a date `age_days` calendar days from today sits: 0 is today,
@@ -374,27 +365,27 @@ impl TitleScale {
     }
 }
 
-const MIN_TREE_CONTRAST: f64 = 3.0;
-const TREE_DEPTH_CAP: usize = 6;
-const TREE_START_MUTE: f64 = 0.45;
 const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 };
 
-/// Depth-progressive OKLab connector scale with quantized 3:1 contrast floor against `bg`.
+/// Depth-progressive OKLab connector scale with a quantized contrast floor against `bg`,
+/// on the recipe's tree parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct TreeScale {
     bg: Rgb,
     target: Rgb,
     bw_ink: Rgb,
+    recipe: &'static crate::recipe::TreeRecipe,
 }
 
 impl TreeScale {
     pub fn new(palette: &Palette) -> Self {
+        let recipe = &crate::recipe::embedded().tree;
         let bw_ink = if WHITE.contrast_ratio(palette.bg) >= BLACK.contrast_ratio(palette.bg) {
             WHITE
         } else {
             BLACK
         };
-        let target = if palette.fg.contrast_ratio(palette.bg) >= MIN_TREE_CONTRAST {
+        let target = if palette.fg.contrast_ratio(palette.bg) >= recipe.min_contrast {
             palette.fg
         } else {
             bw_ink
@@ -403,20 +394,22 @@ impl TreeScale {
             bg: palette.bg,
             target,
             bw_ink,
+            recipe,
         }
     }
 
     fn repair(&self, sampled: Rgb) -> Rgb {
-        if sampled.contrast_ratio(self.bg) >= MIN_TREE_CONTRAST {
+        let floor = self.recipe.min_contrast;
+        if sampled.contrast_ratio(self.bg) >= floor {
             return sampled;
         }
         let (mut failed, mut passed) = (0.0_f64, 1.0_f64);
         let mut result = self.bw_ink;
-        debug_assert!(result.contrast_ratio(self.bg) >= MIN_TREE_CONTRAST);
+        debug_assert!(result.contrast_ratio(self.bg) >= floor);
         for _ in 0..20 {
             let mid = 0.5 * (failed + passed);
             let candidate = sampled.mix(self.bw_ink, mid);
-            if candidate.contrast_ratio(self.bg) >= MIN_TREE_CONTRAST {
+            if candidate.contrast_ratio(self.bg) >= floor {
                 passed = mid;
                 result = candidate;
             } else {
@@ -427,12 +420,13 @@ impl TreeScale {
     }
 
     pub fn color(&self, project: Option<Rgb>, depth: usize) -> Rgb {
-        let clamped = depth.clamp(1, TREE_DEPTH_CAP);
-        let step = (clamped - 1) as f64 / (TREE_DEPTH_CAP - 1) as f64;
+        let cap = self.recipe.depth_cap;
+        let step = (depth.clamp(1, cap) - 1) as f64 / (cap - 1) as f64;
         let start = match project {
-            Some(color) => id_color(color).mix(self.bg, TREE_START_MUTE),
-            None => self.target.mix(self.bg, TREE_START_MUTE),
-        };
+            Some(color) => id_color(color),
+            None => self.target,
+        }
+        .mix(self.bg, self.recipe.start_mute);
         self.repair(start.mix(self.target, step))
     }
 }
@@ -1382,20 +1376,22 @@ mod tests {
     }
 
     #[test]
-    fn goal_hue_is_stable_per_id() {
+    fn goal_hues_alternate_between_two_triad_turns() {
         let project = Rgb::parse_hex("#4e9af1").unwrap();
-        let first = goal_hue(project, "tasks-cea445").unwrap();
-        assert_eq!(goal_hue(project, "tasks-cea445"), Some(first));
-        let hues: std::collections::BTreeSet<(u8, u8, u8)> = (0..40)
-            .map(|n| goal_hue(project, &format!("tasks-{n:06x}")).unwrap())
-            .map(|c| (c.r, c.g, c.b))
-            .collect();
-        assert!(hues.len() >= 4, "{hues:?}");
+        let hues: Vec<Rgb> = (0..4).map(|n| goal_hue(project, n).unwrap()).collect();
+        assert_eq!(hues[0], project.rotate_hue(120.0));
+        assert_eq!(hues[1], project.rotate_hue(-120.0));
+        assert_eq!(hues[2], hues[0], "the third goal reuses the first hue");
+        assert_eq!(hues[3], hues[1]);
+        for (index, hue) in hues.iter().enumerate() {
+            assert_ne!(*hue, project, "goal {index} must differ from its lane");
+        }
+        assert_ne!(hues[0], hues[1], "neighbours differ");
     }
 
     #[test]
     fn goal_hue_none_for_grey_project() {
         let grey = Rgb::parse_hex("#808080").unwrap();
-        assert_eq!(goal_hue(grey, "tasks-cea445"), None);
+        assert_eq!(goal_hue(grey, 0), None);
     }
 }
