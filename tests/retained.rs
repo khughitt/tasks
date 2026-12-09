@@ -2311,6 +2311,40 @@ fn retained_note_refusals_name_the_field_and_rule() {
         detail.contains("verification verified on kind evidence requires sha256"),
         "got: {detail}"
     );
+
+    // A path that only has the required start still names the full form.
+    let mut bare = f.record();
+    bare["path"] = json!("/");
+    let detail = refuse(bare);
+    assert!(
+        detail.contains(
+            "path for kind evidence must be one line of the form /<path> or $WORK_ROOT/<path>"
+        ),
+        "got: {detail}"
+    );
+
+    // An unknown kind does not draw kind-specific rules that name it.
+    let mut unnamed = f.record();
+    unnamed["kind"] = json!("");
+    unnamed.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(unnamed);
+    assert!(!detail.contains("on kind"), "got: {detail}");
+
+    // A non-null digest under unknown verification is not called absent.
+    let mut digest_unknown = scratch_unknown.clone();
+    digest_unknown["sha256"] = json!("a".repeat(64));
+    digest_unknown["verification_action"] = json!("Rehash the directory");
+    let detail = refuse(digest_unknown);
+    assert!(detail.contains("requires sha256 null"), "got: {detail}");
+    assert!(!detail.contains("absent"), "got: {detail}");
+
+    // A worktree record names which digest field it carries.
+    let worktree = json!({"version":1,"host":"h","kind":"worktree","path":".worktrees/x","state":"kept","verification":"verified","purpose":"Review","next_owner":format!("task:{}",f.id),"cleanup_trigger":"After review","manifest":"/m.json"});
+    let detail = refuse(worktree);
+    assert!(
+        detail.contains("kind worktree forbids sha256 and manifest (found manifest)"),
+        "got: {detail}"
+    );
 }
 
 #[test]

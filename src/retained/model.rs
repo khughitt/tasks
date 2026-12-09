@@ -191,8 +191,10 @@ impl RetentionRecord {
     /// every broken rule at once in the record's own key names, so a writer can fix the
     /// whole record from one message.
     pub fn validate(&self) -> Result<()> {
-        if self.version.is_some_and(|v| v != 1) {
-            return Err(invalid("unsupported_version"));
+        if let Some(v) = self.version.filter(|v| *v != 1) {
+            return Err(invalid(format!(
+                "unsupported_version: version must be 1 (got {v})"
+            )));
         }
         let problems = self.problems();
         if problems.is_empty() {
@@ -217,7 +219,8 @@ impl RetentionRecord {
                         || (self.path.starts_with('/') && self.path.len() > 1));
                 if !ok {
                     p.push(
-                        "path for kind worktree must be one line starting with .worktrees/ or /"
+                        "path for kind worktree must be one line of the form .worktrees/<name> or \
+                         /<path>"
                             .into(),
                     );
                 }
@@ -225,7 +228,8 @@ impl RetentionRecord {
             "scratch" | "evidence" => {
                 if !location(&self.path) {
                     p.push(format!(
-                        "path for kind {kind} must be one line starting with / or $WORK_ROOT/"
+                        "path for kind {kind} must be one line of the form /<path> or \
+                         $WORK_ROOT/<path>"
                     ));
                 }
             }
@@ -233,7 +237,6 @@ impl RetentionRecord {
                 "kind must be worktree, scratch or evidence (got {kind:?})"
             )),
         }
-        let data = kind != "worktree";
         match self.state.as_str() {
             "released" => self.released_problems(&mut p),
             "kept" => {
@@ -264,10 +267,18 @@ impl RetentionRecord {
                         p.push("handoff is allowed only with next_owner user".into());
                     }
                 }
-                if kind == "worktree" && (!self.sha256.absent() || !self.manifest.absent()) {
-                    p.push("kind worktree forbids sha256 and manifest".into());
+                if kind == "worktree" {
+                    let present = self.present(&[
+                        ("sha256", !self.sha256.absent()),
+                        ("manifest", !self.manifest.absent()),
+                    ]);
+                    if !present.is_empty() {
+                        p.push(format!(
+                            "kind worktree forbids sha256 and manifest (found {present})"
+                        ));
+                    }
                 }
-                self.verification_problems(data, &mut p);
+                self.verification_problems(&mut p);
             }
             other => p.push(format!("state must be kept or released (got {other:?})")),
         }
@@ -292,25 +303,32 @@ impl RetentionRecord {
                 self.cleanup_trigger
             ));
         }
-        let present: Vec<&str> = [
+        let present = self.present(&[
             ("sha256", !self.sha256.absent()),
             ("manifest", !self.manifest.absent()),
             ("handoff", self.handoff.is_some()),
             ("verification_action", self.verification_action.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(key, found)| found.then_some(key))
-        .collect();
+        ]);
         if !present.is_empty() {
             p.push(format!(
                 "state released forbids sha256, manifest, handoff and verification_action \
-                 (found {})",
-                present.join(", ")
+                 (found {present})"
             ));
         }
     }
-    fn verification_problems(&self, data: bool, p: &mut Vec<String>) {
+    /// The keys among `fields` that the record carries, comma-separated.
+    fn present(&self, fields: &[(&str, bool)]) -> String {
+        fields
+            .iter()
+            .filter_map(|(key, found)| found.then_some(*key))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    /// Rules on the verification fields. Rules that depend on the kind are skipped when
+    /// the kind itself is invalid, since that refusal is already reported.
+    fn verification_problems(&self, p: &mut Vec<String>) {
         let kind = self.kind.as_str();
+        let data = matches!(kind, "scratch" | "evidence");
         match self.verification.as_str() {
             "verified" => {
                 if self.verification_action.is_some() {
@@ -343,9 +361,13 @@ impl RetentionRecord {
                     );
                 }
                 if data && self.sha256 != FieldString::Null {
+                    let given = if self.sha256.absent() {
+                        "absent is not null"
+                    } else {
+                        "got a value"
+                    };
                     p.push(format!(
-                        "verification unknown on kind {kind} requires sha256 null (absent is \
-                         not null)"
+                        "verification unknown on kind {kind} requires sha256 null ({given})"
                     ));
                 }
                 if !self.manifest.absent()
@@ -366,8 +388,10 @@ impl RetentionRecord {
 }
 pub fn decode_record(raw: &str) -> Result<RetentionRecord> {
     let v = strict(raw.as_bytes())?;
-    if v.get("version").is_some_and(|v| v.as_u64() != Some(1)) {
-        return Err(invalid("unsupported_version"));
+    if let Some(version) = v.get("version").filter(|v| v.as_u64() != Some(1)) {
+        return Err(invalid(format!(
+            "unsupported_version: version must be 1 (got {version})"
+        )));
     }
     for key in ["handoff", "verification_action"] {
         if v.get(key).is_some_and(|v| !v.is_string()) {
