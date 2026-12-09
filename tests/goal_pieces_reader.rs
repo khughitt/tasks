@@ -822,11 +822,15 @@ fn pieces_reader_show_labels_piece_rows() {
         let text = env.pretty(&aa, &["show", &hub, "--color", "never"]);
         let piece = text
             .lines()
-            .position(|line| line.starts_with("piece") && line.contains(piece_id))
+            .position(|line| line.split_whitespace().take(2).eq([piece_id, "piece"]))
             .unwrap_or_else(|| panic!("missing piece {piece_id}: {text}"));
         let dep = text
             .lines()
-            .position(|line| line.starts_with("depends on") && line.contains(dep_id))
+            .position(|line| {
+                line.split_whitespace()
+                    .take(3)
+                    .eq([dep_id, "depends", "on"])
+            })
             .unwrap_or_else(|| panic!("missing dependency {dep_id}: {text}"));
         assert!(piece < dep, "{text}");
     };
