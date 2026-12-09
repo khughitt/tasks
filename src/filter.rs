@@ -1,7 +1,8 @@
 //! One selection over record fields for the read commands that filter
 //! (docs/user-guide.md). Repeats of one field widen (any of
-//! them); different fields narrow (all of them); `--tag` and `--need` are all-of. Each command
-//! keeps its own default status pool; an explicit `--status` replaces it here.
+//! them), except `--tag` and `--need` require every value and `--exclude-tag`
+//! rejects any match. Different fields narrow; each command keeps its own
+//! default status pool unless an explicit `--status` replaces it here.
 
 use std::collections::HashSet;
 
@@ -46,6 +47,7 @@ pub struct TaskFilter {
     processes: Vec<Option<Process>>,
     origins: Vec<Option<Origin>>,
     tags: Vec<String>,
+    excluded_tags: Vec<String>,
     needs: Vec<String>,
     owner: Option<String>,
     source: Option<String>,
@@ -139,6 +141,7 @@ impl TaskFilter {
                 .map(|value| optional(value, Origin::parse))
                 .collect::<Result<_>>()?,
             tags: args.tags.clone(),
+            excluded_tags: args.excluded_tags.clone(),
             needs: args.needs.clone(),
             owner: args.owner.clone(),
             source: args.source.clone(),
@@ -209,6 +212,7 @@ impl TaskFilter {
             && self.processes.is_empty()
             && self.origins.is_empty()
             && self.tags.is_empty()
+            && self.excluded_tags.is_empty()
             && self.needs.is_empty()
             && self.owner.is_none()
             && self.source.is_none()
@@ -238,6 +242,10 @@ impl TaskFilter {
             && any_of(&self.processes, &fields.process)
             && any_of(&self.origins, &fields.origin)
             && self.tags.iter().all(|tag| fields.tags.contains(tag))
+            && !self
+                .excluded_tags
+                .iter()
+                .any(|tag| fields.tags.contains(tag))
             && self.needs.iter().all(|need| fields.needs.contains(need))
             && self
                 .owner

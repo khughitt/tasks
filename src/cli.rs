@@ -577,6 +577,9 @@ pub struct FilterArgs {
     /// Filter by tag (repeatable); a task must carry every one.
     #[arg(long = "tag", value_name = "TAG")]
     pub tags: Vec<String>,
+    /// Exclude tasks carrying any named tag (repeatable).
+    #[arg(long = "exclude-tag", value_name = "TAG")]
+    pub(crate) excluded_tags: Vec<String>,
     /// Filter by need (repeatable); a task must need every one.
     #[arg(long = "need", value_name = "NEED")]
     pub needs: Vec<String>,
@@ -1543,7 +1546,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[arg(long)]
         all: bool,
         /// Follow children and prerequisites across projects from the given task.
-        #[arg(long, requires = "id", conflicts_with_all = ["statuses", "priorities", "min_priority", "since", "until", "date_field"])]
+        #[arg(long, requires = "id", conflicts_with_all = ["statuses", "priorities", "min_priority", "since", "until", "date_field", "excluded_tags"])]
         deps: bool,
         /// List the next actions and waits for open work under the root.
         #[arg(long, requires_all = ["id", "deps"], conflicts_with = "all")]
@@ -1561,6 +1564,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         priority: PriorityFilterArgs,
         #[command(flatten)]
         time: TimeFilterArgs,
+        /// Exclude tasks carrying any named tag (repeatable).
+        #[arg(long = "exclude-tag", value_name = "TAG")]
+        excluded_tags: Vec<String>,
         #[command(flatten)]
         scope: ScopeArgs,
     },

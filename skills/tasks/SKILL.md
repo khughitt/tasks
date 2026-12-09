@@ -124,6 +124,9 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    and `--parallel` is a switch. `--need` is all-of, like `--tag`. `--complexity` is a selection over the effective rating,
    not the session cutoff: a session under a cutoff still picks only through `ready` and
    `next`.
+   On builds whose help lists it, use `--exclude-tag TAG` on `list`, `search`,
+   `ready` and ordinary `tree`. Repeat it to hide tasks carrying any named tag.
+   For example, `tasks list --exclude-tag feedback` hides feedback tasks.
    On builds whose help lists them, combine `--min-priority N` (P0 through N)
    with `--since` and `--until` on `list`, `search`, `ready` and ordinary `tree`.
    For example, `tasks search parser --since 2h --min-priority 2` selects recent

@@ -548,6 +548,7 @@ fn dispatch(
             statuses,
             priority,
             time,
+            excluded_tags,
             scope,
         } => {
             let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
@@ -569,6 +570,7 @@ fn dispatch(
                     crate::cli::FilterArgs {
                         priority,
                         time,
+                        excluded_tags,
                         ..Default::default()
                     },
                     &statuses,

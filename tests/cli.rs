@@ -32293,6 +32293,57 @@ fn tree_ids(v: &serde_json::Value) -> Vec<&str> {
 }
 
 #[test]
+fn query_filters_exclude_any_named_tag() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let day = "2026-12-08";
+    let parent = "sci-000001";
+    let child = "sci-000002";
+    let untagged = "sci-000004";
+    for (id, title, priority, fields) in [
+        (parent, "Widget parent", 0, "tags: [cli, feedback]\n"),
+        (
+            child,
+            "Widget child",
+            1,
+            "tags: [cli]\nparent: sci-000001\n",
+        ),
+        (
+            "sci-000003",
+            "Widget archived child",
+            0,
+            "tags: [cli, archived]\nparent: sci-000001\n",
+        ),
+        (untagged, "Other work", 2, ""),
+    ] {
+        query_record(&dir, id, title, "todo", priority, (day, day), fields);
+    }
+
+    let excluded = ["--exclude-tag", "feedback", "--exclude-tag", "archived"];
+    let select = |args: &[&str]| env.json(&dir, &[args, &excluded].concat());
+    assert_eq!(list_ids(&select(&["list"])), [child, untagged]);
+    assert_eq!(list_ids(&select(&["list", "--tag", "cli"])), [child]);
+    assert!(list_ids(&select(&["list", "--tag", "feedback"])).is_empty());
+    assert_eq!(list_ids(&select(&["search", "widget", "-n", "1"])), [child]);
+    assert_eq!(list_ids(&select(&["ready"])), [child, untagged]);
+
+    let forest = select(&["tree"]);
+    assert_eq!(tree_ids(&forest["nodes"]), [child, untagged]);
+    let rooted = select(&["tree", parent]);
+    assert_eq!(tree_ids(&rooted["nodes"]), [child]);
+    assert_eq!(rooted["nodes"][0]["parent"], parent);
+
+    for mode in [&["--deps"][..], &["--deps", "--frontier"][..]] {
+        let args = [&["tree", parent][..], mode, &excluded].concat();
+        let error = env.usage(&dir, &args);
+        assert!(
+            error.contains("--exclude-tag") && error.contains("--deps"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn query_filters_intersect_before_limit_and_keep_warnings_from_all_matches() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");

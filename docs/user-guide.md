@@ -153,11 +153,21 @@ kind. The log uses lifecycle timestamps and retained notes. Generated
 bookkeeping and a changed `updated` timestamp alone contribute no activity.
 Historical reopens without a recorded event have no date to display.
 
-Repeated values of one filter widen selection; different filters narrow it.
-Repeated `--tag` and `--need` require all named values. An explicit status filter
-replaces a read command's default pool. `none` selects an absent size, complexity,
-process or origin. `--under` selects a parent's descendants. Literal source,
-plan and reference strings do not change project routing.
+Repeated values of one filter generally widen selection. Different filters
+narrow it. Repeated `--tag` and `--need` require all named values. An explicit
+status filter replaces a read command's default pool. `none` selects an absent
+size, complexity, process or origin. `--under` selects a parent's descendants.
+Literal source, plan and reference strings do not change project routing.
+
+Use `--exclude-tag TAG` on `list`, `search`, `ready` and ordinary `tree` to hide
+tasks with that tag. Repeat the option to hide tasks carrying any named tag.
+Combine it with `--tag` on list, search or ready to require tags and exclude
+others in the same query.
+
+```sh
+tasks list --tag cli --exclude-tag feedback --exclude-tag archived
+tasks tree --exclude-tag feedback
+```
 
 Use `--min-priority N` on `list`, `search`, `ready` and ordinary `tree`
 to select P0 through N. A repeated `--priority` selects any of its values
