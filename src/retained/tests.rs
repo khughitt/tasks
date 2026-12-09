@@ -64,6 +64,24 @@ fn retained_malformed_scope() {
     assert_eq!(s.diagnostics[0].code, "unsupported_version");
 }
 #[test]
+fn retained_echoed_values_do_not_set_the_diagnostic_code() {
+    let mut t = task();
+    let mut r = record();
+    r["kind"] = json!("unsupported_version");
+    crate::commands::append_note(&mut t, "t", &format!("retained: {r}")).unwrap();
+    let s = state::replay(&project(), &t, &basis(), None).unwrap();
+    assert!(!s.complete);
+    assert_eq!(s.diagnostics[0].code, "malformed_record");
+}
+#[test]
+fn retained_version_refusal_names_the_rule() {
+    let mut r = record();
+    r["version"] = json!(2);
+    let err = decode_record(&r.to_string()).unwrap_err().to_string();
+    assert!(err.starts_with("unsupported_version"), "got: {err}");
+    assert!(err.contains("version must be 1 (got 2)"), "got: {err}");
+}
+#[test]
 fn retained_phase_shapes() {
     assert!(
         decode_operation(r#"{"version":1,"phase":"intent","outputs":{"unexpected":1}}"#).is_err()

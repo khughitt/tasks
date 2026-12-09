@@ -430,7 +430,7 @@ pub fn replay(
             if let Err(e) = outcome {
                 let detail = e.to_string();
                 s.diagnostics.push(Diagnostic {
-                    code: if detail.contains("unsupported_version") {
+                    code: if detail.starts_with("unsupported_version") {
                         "unsupported_version"
                     } else {
                         "malformed_record"
@@ -452,7 +452,7 @@ pub fn replay(
         if let Err((raw, detail, action)) = parsed {
             let (h, identity) = extract_partial_scope(raw, &task.id);
             s.diagnostics.push(Diagnostic {
-                code: if detail.contains("unsupported_version") {
+                code: if detail.starts_with("unsupported_version") {
                     "unsupported_version"
                 } else {
                     "malformed_record"
