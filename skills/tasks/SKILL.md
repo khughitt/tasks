@@ -191,13 +191,13 @@ with `unsupported_record_version` warnings rather than failing unrelated reads.
    satisfied/total prerequisites outside the goal's members (descendants and declared pieces), and `?N` counts unresolved targets (never
    satisfied). Fully satisfied dependency sets remain visible as N/N. These pretty
    fractions do not change JSON's open/total/unresolved fields; only array order
-   follows the selected sort. A leading legend describes the selected order and
-   present counters, including categories moved to labelled details on narrow
-   terminals, and a footer notes that park and claim evidence behind `stalled` and
-   `you` is this host's. Titles clip with `…` at available width, capped at 80 display cells;
+   follows the selected sort. Pretty output is the table alone (no tldr rows, sort
+   line or key); `tasks goals --help` explains the sort orders, the columns and
+   counters, the attention flags, and that park and claim evidence behind `stalled`
+   and `you` is this host's. Titles clip with `…` at available width, capped at 80 display cells;
    JSON and `show` retain full titles. Headers remain optional. `--closed` adds goals
    closed in the last 14 days in a final section, ordered by closure date within the
-   selected mode; the intro names that date distinction. When filing a goal the
+   selected mode, with the closure date in the `active` column. When filing a goal the
    user described, set `--origin user` (or `mixed`) so it appears there.
    `tasks blockers` ranks root blockers, the open prerequisites waiting on no other
    ranked row, by the committed work (todo, doing, blocked) that depends on them,

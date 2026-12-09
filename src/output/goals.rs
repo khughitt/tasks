@@ -1,7 +1,7 @@
 //! The goals report's counters, title clipping and responsive row details.
 use super::GoalsOut;
 use crate::ellipsis::{Measure, clip};
-use crate::goals::{GoalRow, GoalSort};
+use crate::goals::GoalRow;
 use crate::present;
 use crate::style::{Painter, Style};
 use crate::table::{self, Column, Detail, Layout, Row, paragraph};
@@ -153,10 +153,6 @@ fn cells(row: &GoalRow, painter: &Painter, now: time::OffsetDateTime) -> Vec<Str
     }
 }
 
-/// The narrowest terminal that still prints a goal's tldr line under its row; piped
-/// output (no width) always prints it.
-const TLDR_MIN_WIDTH: usize = 100;
-
 pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> String {
     let layout = &Layout {
         width: Some(layout.width.unwrap_or(100)),
@@ -241,29 +237,7 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
             fields.retain(|f| *f != Field::Title);
         }
     }
-    let orientation = match (out.order.sort, out.order.reverse) {
-        (GoalSort::Project, false) => "project A–Z, then activity newest first",
-        (GoalSort::Project, true) => "project Z–A, then activity oldest first",
-        (GoalSort::Activity, false) => "activity newest first",
-        (GoalSort::Activity, true) => "activity oldest first",
-        (GoalSort::Priority, false) => "priority P0 first, then activity newest first",
-        (GoalSort::Priority, true) => "priority P4 first, then activity oldest first",
-    };
-    let mut text = paragraph(&format!("sort: {orientation}"), painter, layout);
-    if out.include_closed {
-        text.push_str(&paragraph("closed rows use closure date", painter, layout));
-    }
-    let mut legend = vec!["work: done/total descendants and declared pieces"];
-    if has_ideas {
-        legend.push("+ideas: uncommitted");
-    }
-    if has_deps {
-        legend.push("deps: satisfied/total outside goal");
-    }
-    if has_unresolved {
-        legend.push("?unresolved: unknown targets");
-    }
-
+    let mut text = String::new();
     let mut open = Vec::new();
     let mut closed = Vec::new();
     for (goal, mut values) in out.goals.iter().zip(data) {
@@ -332,12 +306,6 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
                 Detail::Wrap(values[Field::Attention as usize].clone()),
             ));
         }
-        if let Some(tldr) = &goal.tldr
-            && layout.width.is_none_or(|width| width >= TLDR_MIN_WIDTH)
-        {
-            row.details
-                .push(("tldr", Detail::Wrap(painter.paint(Style::Chrome, tldr))));
-        }
         if goal.closed.is_some() {
             closed.push(row);
         } else {
@@ -370,24 +338,13 @@ pub(super) fn render(out: &GoalsOut, painter: &Painter, layout: &Layout) -> Stri
             painter,
         ));
     }
-    text.push('\n');
-    text.push_str(&paragraph("Key", painter, layout));
-    text.push_str(&paragraph(&legend.join("; "), painter, layout));
-    text.push_str(&paragraph(
-        &format!(
-            "parks and claims: host-local evidence from {} (drives stalled and you)",
-            out.park_evidence.host
-        ),
-        painter,
-        layout,
-    ));
     text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::goals::{Attention, Dependencies, Flag, GoalOrder, GoalRow, GoalSort, Pieces};
+    use crate::goals::{Attention, Dependencies, Flag, GoalRow, Pieces};
     use crate::model::{Origin, Status};
     use crate::output::{Format, ParkEvidence};
     use crate::style::ColorMode;
@@ -496,7 +453,6 @@ mod tests {
             paused_lane: Vec::new(),
         });
         GoalsOut {
-            include_closed: false,
             observed_at: "2026-11-08T12:00:00Z".into(),
             park_evidence: ParkEvidence {
                 host: "fixture".into(),
@@ -504,7 +460,6 @@ mod tests {
             },
             goals: rows,
             warnings: vec![],
-            order: GoalOrder::default(),
         }
     }
     fn at(width: usize, headers: bool) -> Layout {
@@ -543,7 +498,6 @@ mod tests {
                     "{text}"
                 );
                 assert!(text.contains("material-2502a2"));
-                assert!(text.find("sort:").unwrap() < text.find("material-6062fd").unwrap());
             }
         }
     }
@@ -594,7 +548,6 @@ mod tests {
     #[test]
     fn goals_closed_only_headers_and_shared_widths() {
         let mut out = report_fixture();
-        out.include_closed = true;
         for row in &mut out.goals {
             row.closed = Some("2026-11-07".into());
             row.status = Status::Done;
@@ -609,20 +562,7 @@ mod tests {
             1,
             "{text}"
         );
-        assert!(text.contains("closure"), "{text}");
         assert!(text.contains("2026-11-07"));
-        // Categories found only in closed rows still belong in the legend.
-        out.goals[0].closed = None;
-        out.goals[0].pieces.ideas = 0;
-        out.goals[0].dependencies = None;
-        let text = render(&out, &painter(false), &at(80, false));
-        assert!(
-            text.split("material-6062fd")
-                .next()
-                .unwrap()
-                .contains("+ideas"),
-            "{text}"
-        );
         // Mixed open and closed rows where closed work/dependency counters are wider:
         // shared widths align columns across both sections under headers and forced color.
         out.goals.truncate(2);
@@ -708,33 +648,19 @@ mod tests {
         }
     }
     #[test]
-    fn goals_pretty_prints_tldr_line_when_width_allows() {
+    fn goals_pretty_never_prints_tldr() {
         let mut out = report_fixture();
         out.goals[1].tldr = Some("Render within the host's budget".into());
-        let line_after = |text: &str| {
-            let lines: Vec<&str> = text.lines().collect();
-            let at = lines
-                .iter()
-                .position(|l| l.starts_with("material-5d6b2c"))
-                .unwrap();
-            lines.get(at + 1).map(|l| l.to_string()).unwrap_or_default()
-        };
-        let wide = render(&out, &painter(false), &at(120, false));
-        assert!(
-            line_after(&wide).split_whitespace().collect::<Vec<_>>()[..3]
-                == ["tldr:", "Render", "within"],
-            "{wide}"
-        );
-        let narrow = render(&out, &painter(false), &at(60, false));
-        assert!(!narrow.contains("Render within"), "{narrow}");
-        let piped = render(&out, &painter(false), &Layout::default());
-        assert!(
-            line_after(&piped).split_whitespace().collect::<Vec<_>>()[..3]
-                == ["tldr:", "Render", "within"],
-            "{piped}"
-        );
-        let before = render(&report_fixture(), &painter(false), &at(120, false));
-        assert!(!before.contains("tldr:"), "{before}");
+        for layout in [
+            at(60, false),
+            at(120, true),
+            at(160, false),
+            Layout::default(),
+        ] {
+            let text = render(&out, &painter(false), &layout);
+            assert!(!text.contains("Render within"), "{text}");
+            assert!(!text.contains("tldr"), "{text}");
+        }
     }
 
     #[test]
@@ -748,15 +674,16 @@ mod tests {
             assert_eq!(strip(&colored), plain);
             assert!(plain.contains('…'));
         }
+        // No known width renders at 100 columns: counters stay inline, attention moves
+        // under the row, and the title is clipped.
         let plain = render(&out, &painter(false), &Layout::default());
+        check_width(&plain, 100);
         let line = plain
             .lines()
             .find(|l| l.starts_with("material-6062fd"))
             .unwrap();
-        assert!(
-            line.contains("+24") && line.contains("11/17") && line.contains("material-2502a2"),
-            "{plain}"
-        );
+        assert!(line.contains("+24") && line.contains("11/17"), "{plain}");
+        assert!(plain.contains("material-2502a2"), "{plain}");
         assert!(line.contains('…'));
         out.goals[0].title = "Short".into();
         assert!(
@@ -768,43 +695,40 @@ mod tests {
         );
     }
     #[test]
-    fn goals_orientation_names_every_selected_order() {
-        for (sort, reverse, expected) in [
-            (
-                GoalSort::Project,
-                false,
-                "project A–Z, then activity newest first",
-            ),
-            (
-                GoalSort::Project,
-                true,
-                "project Z–A, then activity oldest first",
-            ),
-            (GoalSort::Activity, false, "activity newest first"),
-            (GoalSort::Activity, true, "activity oldest first"),
-            (
-                GoalSort::Priority,
-                false,
-                "priority P0 first, then activity newest first",
-            ),
-            (
-                GoalSort::Priority,
-                true,
-                "priority P4 first, then activity oldest first",
-            ),
-        ] {
-            let mut out = report_fixture();
-            out.order = GoalOrder { sort, reverse };
-            assert!(
-                render(&out, &painter(false), &Layout::default())
-                    .starts_with(&format!("sort: {expected}"))
-            );
+    fn goals_pretty_prints_only_the_table() {
+        let mut with_closed = report_fixture();
+        with_closed.goals[1].closed = Some("2026-11-07".into());
+        with_closed.goals[1].status = Status::Done;
+        with_closed.goals[1].attention = None;
+        for out in [report_fixture(), with_closed] {
+            for layout in [
+                at(60, false),
+                at(80, true),
+                at(160, false),
+                Layout::default(),
+            ] {
+                let text = render(&out, &painter(false), &layout);
+                let first = text.lines().next().unwrap();
+                assert!(
+                    first.starts_with("material-6062fd") || first.starts_with("id "),
+                    "{text}"
+                );
+                for gone in [
+                    "sort:",
+                    "Key",
+                    "work: done/total",
+                    "parks and claims",
+                    "closure",
+                ] {
+                    assert!(!text.contains(gone), "{gone}: {text}");
+                }
+            }
         }
     }
     #[test]
     fn goals_attention_flags_make_you_visually_primary() {
         let out = report_fixture();
-        let inline = render(&out, &painter(true), &Layout::default());
+        let inline = render(&out, &painter(true), &at(200, false));
         assert!(
             inline.contains("\x1b[33m1 stalled (material-6062fd, 3d)\x1b[0m"),
             "{inline:?}"
@@ -826,25 +750,6 @@ mod tests {
             narrow.contains("\x1b[1;31myou\x1b[0m \x1b[1;31m(material-2502a2)\x1b[0m"),
             "{narrow:?}"
         );
-    }
-    #[test]
-    fn goals_footer_names_host_local_park_and_claim_evidence() {
-        let out = report_fixture();
-        for width in [60, 80, 160] {
-            let plain = render(&out, &painter(false), &at(width, false));
-            check_width(&plain, width);
-            let normalized = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(
-                normalized.contains(
-                    "parks and claims: host-local evidence from fixture (drives stalled and you)"
-                ),
-                "width={width}: {plain}"
-            );
-            assert!(
-                plain.find("tasks-82e836").unwrap() < plain.find("parks and claims:").unwrap(),
-                "footer must follow goal rows: {plain}"
-            );
-        }
     }
     #[test]
     fn goals_render_examples() {

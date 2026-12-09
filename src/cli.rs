@@ -50,6 +50,79 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The key the pretty goals table leaves out: sort orders, columns and attention flags,
+/// in clap's header and literal styles, each flag painted as the table paints it.
+fn goals_after_help() -> String {
+    use clap::builder::styling::{AnsiColor, Style, Styles};
+    let styles = Styles::default();
+    let header = |text: &str| {
+        format!(
+            "{}{text}{}",
+            styles.get_header().render(),
+            styles.get_header().render_reset()
+        )
+    };
+    let literal = |text: &str, width: usize| {
+        let style = styles.get_literal();
+        format!(
+            "{}{text}{}{}",
+            style.render(),
+            style.render_reset(),
+            " ".repeat(width.saturating_sub(text.chars().count()))
+        )
+    };
+    let flag = |text: &str, style: Style, width: usize| {
+        format!(
+            "{}{text}{}{}",
+            style.render(),
+            style.render_reset(),
+            " ".repeat(width - text.len())
+        )
+    };
+    let stall_days = crate::goals::STALL_AFTER.whole_days();
+    let closed_days = crate::goals::CLOSED_WINDOW.whole_days();
+    let yellow = Style::new().fg_color(Some(AnsiColor::Yellow.into()));
+    let red = Style::new().fg_color(Some(AnsiColor::Red.into()));
+    let urgent = red.bold();
+    format!(
+        "{sort} (--reverse flips every key; closed goals stay last)
+  {project}project A–Z, then newest activity first (default)
+  {activity}newest activity first
+  {priority}priority P0 first, then newest activity first
+  Open ties: larger work total, then id; closed ties: id. --closed adds the goals
+  closed in the last {closed_days} days, ordered and dated by closure.
+
+{columns}
+  {work}done/total committed descendants and declared pieces
+  {ideas}+N uncommitted ideas among them
+  {deps}satisfied/total prerequisites outside the goal
+  {unres}?N prerequisites no record answers
+  {active}newest update on the goal or any member (closed rows: closure date)
+  Counter columns appear only when some row has a value; narrow terminals move
+  columns into labelled lines under each row.
+
+{attention}
+  {stalled}doing work with no update for {stall_days} days, nothing held, no named wait
+  {blocked}blocked members, or a paused lane around them
+  {you}parked waiting on you, or awaiting your decision
+  Parks and claims are this host's evidence; other hosts' are not seen.",
+        sort = header("Sort orders"),
+        project = literal("project", 10),
+        activity = literal("activity", 10),
+        priority = literal("priority", 10),
+        columns = header("Columns"),
+        work = literal("work", 8),
+        ideas = literal("ideas", 8),
+        deps = literal("deps", 8),
+        unres = literal("unres", 8),
+        active = literal("active", 8),
+        attention = header("Attention"),
+        stalled = flag("N stalled (id, Nd)", yellow, 21),
+        blocked = flag("N blocked (id)", red, 21),
+        you = flag("N you (id)", urgent, 21),
+    )
+}
+
 fn parse_task_revision(value: &str) -> Result<String, String> {
     if value.len() == 64
         && value
@@ -1497,6 +1570,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
     Quiet(Box<QuietArgs>),
     /// The goals you asked for across projects: progress, recent activity, and what needs
     /// attention.
+    #[command(after_help = goals_after_help())]
     Goals {
         /// Order: project (prefix, then newest activity), activity, or priority.
         /// Closed goals use closure date; ties use total (open only), then id.

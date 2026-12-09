@@ -166,7 +166,7 @@ optional booleans false, and other optional values absent.
 | `open_decisions` | Format-2-only list of open decision entry UUIDv4s (`[]` when none are open); maintained in sync with `## Entries` resolutions. |
 | `id`, `title` | Immutable canonical id; nonempty single-line title, with no length limit. A concise title of a few words is the convention; it is also the heading a lane or goal shows. |
 | `long_title` | Format-3 only: the full sentence a concise title was shortened from, kept for the record and for matching (sourced add, feedback recurrence, search). One line, no limit; pretty views never print it. |
-| `tldr` | Format-3 only: one line, at most 160 display cells, saying what the task is about; `show` prints it under the title and `goals` under the row. |
+| `tldr` | Format-3 only: one line, at most 160 display cells, saying what the task is about; `show` prints it under the title; pretty `goals` leaves it out. |
 | `status` | `idea`, `todo`, `doing`, `blocked`, `shelved`, `done`, `dropped`, `moved`. |
 | `priority` | Integer 0–4, lower is more urgent; creation default 2. |
 | `size`, `complexity`, `process` | Optional `xs/s/m/l/xl`, `low/mid/high`, `direct/planned`; absent means unassessed. |
