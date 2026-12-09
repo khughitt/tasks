@@ -2230,6 +2230,90 @@ fn retained_state_shared_reads() {
 }
 
 #[test]
+fn retained_note_refusals_name_the_field_and_rule() {
+    let f = RetainedEnv::new("in-tree");
+    let refuse = |record: serde_json::Value| -> String {
+        let out = f
+            .cmd()
+            .args(["note", &f.id, &format!("retained: {record}")])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["kind"], "retained_input", "{err}");
+        err["error"]["detail"].as_str().unwrap().to_string()
+    };
+    let scratch_unknown = json!({"version":1,"host":"h","kind":"scratch","path":"$WORK_ROOT/sci/dir","state":"kept","verification":"unknown","purpose":"Review","next_owner":format!("task:{}",f.id),"cleanup_trigger":"After review","sha256":null});
+
+    // The reported case: unknown verification without verification_action.
+    let detail = refuse(scratch_unknown.clone());
+    assert!(
+        detail.contains("verification unknown requires verification_action"),
+        "got: {detail}"
+    );
+
+    // Every broken rule is named at once: missing action and an absent (not null) sha256.
+    let mut both = scratch_unknown.clone();
+    both.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(both);
+    assert!(detail.contains("verification_action"), "got: {detail}");
+    assert!(
+        detail.contains("verification unknown on kind scratch requires sha256 null"),
+        "got: {detail}"
+    );
+
+    // An unknown kind names the field and its allowed values.
+    let mut kind = f.record();
+    kind["kind"] = json!("file");
+    let detail = refuse(kind);
+    assert!(
+        detail.contains(r#"kind must be worktree, scratch or evidence (got "file")"#),
+        "got: {detail}"
+    );
+
+    // A state outside kept/released names the field and its allowed values.
+    let mut state = f.record();
+    state["state"] = json!("removed");
+    let detail = refuse(state);
+    assert!(
+        detail.contains(r#"state must be kept or released (got "removed")"#),
+        "got: {detail}"
+    );
+
+    // Released records name each field that breaks the released rule.
+    let mut released = f.record();
+    released["state"] = json!("released");
+    released["cleanup_trigger"] = json!("none");
+    let detail = refuse(released);
+    assert!(
+        detail.contains("state released requires next_owner none"),
+        "got: {detail}"
+    );
+    assert!(
+        detail.contains("state released forbids sha256"),
+        "got: {detail}"
+    );
+
+    // Kept records name the cleanup_trigger rule.
+    let mut kept = f.record();
+    kept["cleanup_trigger"] = json!("none");
+    let detail = refuse(kept);
+    assert!(
+        detail.contains("state kept requires cleanup_trigger"),
+        "got: {detail}"
+    );
+
+    // Verified data records name the digest field and its format.
+    let mut digest = f.record();
+    digest.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(digest);
+    assert!(
+        detail.contains("verification verified on kind evidence requires sha256"),
+        "got: {detail}"
+    );
+}
+
+#[test]
 fn note_and_edit_reject_malformed_unversioned_and_prose_retained_notes() {
     let f = RetainedEnv::new("in-tree");
     let task_file = f.records.join(format!("tasks/{}.md", f.id));

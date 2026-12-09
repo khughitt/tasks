@@ -76,7 +76,7 @@ Verified worktrees omit content digest/manifest and carry Git/ignored-file
 observations. Verified data files have exact SHA256; directories need complete
 manifest and its digest (required structurally for scratch, checked semantically
 for evidence directories). Under `verification: "verified"`, an absent or null
-`scratch` manifest fails as `missing manifest`, while any non-absent manifest
+`scratch` manifest fails with a detail starting `missing manifest`, while any non-absent manifest
 locator not starting with `/` or `$WORK_ROOT/` (such as `files:<name>` or a
 relative path) fails as `manifest locator must start with / or $WORK_ROOT/`.
 Unknown data uses null current sha256 and a concrete action; unknown directories
@@ -86,6 +86,11 @@ locator not starting with `/` or `$WORK_ROOT/` fails as
 worktrees still omit digest/manifest. Released records use verified, owner/trigger
 none and omit digest/manifest/handoff/action; prior evidence remains in history.
 Open-owner and real handoff/disposition rules require policy checks beyond JSON.
+A refused record reports every broken rule at once in one `retained_input` detail,
+joined by `; `. Each names the field in the record's own key names, the rule, and
+for a closed set the allowed values and the value given, for example
+`verification unknown requires verification_action: non-empty text saying how
+verification will be resolved` or `state must be kept or released (got "removed")`.
 
 Manifest 1 is `{version:1,entries:[...]}`; members have path and type file
 (sha256), directory, or symlink (literal target). Preflight strictly requires

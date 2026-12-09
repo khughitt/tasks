@@ -187,88 +187,181 @@ impl RetentionRecord {
             path: self.path.clone(),
         }
     }
+    /// Checks the record against the Retention-1 field contract and, on refusal, names
+    /// every broken rule at once in the record's own key names, so a writer can fix the
+    /// whole record from one message.
     pub fn validate(&self) -> Result<()> {
         if self.version.is_some_and(|v| v != 1) {
             return Err(invalid("unsupported_version"));
         }
-        if !text(&self.host)
-            || !text(&self.purpose)
-            || !["worktree", "scratch", "evidence"].contains(&self.kind.as_str())
-        {
-            return Err(invalid("record fields"));
-        }
-        let path = if self.kind == "worktree" {
-            line(&self.path)
-                && ((self.path.starts_with(".worktrees/") && self.path.len() > 11)
-                    || (self.path.starts_with('/') && self.path.len() > 1))
+        let problems = self.problems();
+        if problems.is_empty() {
+            Ok(())
         } else {
-            location(&self.path)
-        };
-        if !path {
-            return Err(invalid("record path"));
+            Err(invalid(problems.join("; ")))
         }
-        if self.state == "released" {
-            if self.verification != "verified"
-                || self.next_owner != "none"
-                || self.cleanup_trigger != "none"
-                || !self.sha256.absent()
-                || !self.manifest.absent()
-                || self.handoff.is_some()
-                || self.verification_action.is_some()
-            {
-                return Err(invalid("released fields"));
+    }
+    fn problems(&self) -> Vec<String> {
+        let mut p: Vec<String> = Vec::new();
+        if !text(&self.host) {
+            p.push("host must be non-empty text".into());
+        }
+        if !text(&self.purpose) {
+            p.push("purpose must be non-empty text".into());
+        }
+        let kind = self.kind.as_str();
+        match kind {
+            "worktree" => {
+                let ok = line(&self.path)
+                    && ((self.path.starts_with(".worktrees/") && self.path.len() > 11)
+                        || (self.path.starts_with('/') && self.path.len() > 1));
+                if !ok {
+                    p.push(
+                        "path for kind worktree must be one line starting with .worktrees/ or /"
+                            .into(),
+                    );
+                }
             }
-            return Ok(());
-        }
-        if self.state != "kept" || !line(&self.cleanup_trigger) || self.cleanup_trigger == "none" {
-            return Err(invalid("kept fields"));
-        }
-        if self.next_owner == "user" {
-            if !self.handoff.as_deref().is_some_and(text) {
-                return Err(invalid("missing user handoff"));
+            "scratch" | "evidence" => {
+                if !location(&self.path) {
+                    p.push(format!(
+                        "path for kind {kind} must be one line starting with / or $WORK_ROOT/"
+                    ));
+                }
             }
-        } else if !owner(&self.next_owner) || self.handoff.is_some() {
-            return Err(invalid("owner"));
+            _ => p.push(format!(
+                "kind must be worktree, scratch or evidence (got {kind:?})"
+            )),
         }
-        if self.kind == "worktree" && (!self.sha256.absent() || !self.manifest.absent()) {
-            return Err(invalid("worktree digest"));
+        let data = kind != "worktree";
+        match self.state.as_str() {
+            "released" => self.released_problems(&mut p),
+            "kept" => {
+                if !line(&self.cleanup_trigger) || self.cleanup_trigger == "none" {
+                    p.push(
+                        "state kept requires cleanup_trigger: one line naming the event that \
+                         ends custody, not none"
+                            .into(),
+                    );
+                }
+                if self.next_owner == "user" {
+                    if !self.handoff.as_deref().is_some_and(text) {
+                        p.push(
+                            "next_owner user requires handoff: non-empty text saying what the \
+                             user receives"
+                                .into(),
+                        );
+                    }
+                } else {
+                    if !owner(&self.next_owner) {
+                        p.push(format!(
+                            "state kept requires next_owner task:<id>, session:<identity> or \
+                             user (got {:?})",
+                            self.next_owner
+                        ));
+                    }
+                    if self.handoff.is_some() {
+                        p.push("handoff is allowed only with next_owner user".into());
+                    }
+                }
+                if kind == "worktree" && (!self.sha256.absent() || !self.manifest.absent()) {
+                    p.push("kind worktree forbids sha256 and manifest".into());
+                }
+                self.verification_problems(data, &mut p);
+            }
+            other => p.push(format!("state must be kept or released (got {other:?})")),
         }
+        p
+    }
+    fn released_problems(&self, p: &mut Vec<String>) {
+        if self.verification != "verified" {
+            p.push(format!(
+                "state released requires verification verified (got {:?})",
+                self.verification
+            ));
+        }
+        if self.next_owner != "none" {
+            p.push(format!(
+                "state released requires next_owner none (got {:?})",
+                self.next_owner
+            ));
+        }
+        if self.cleanup_trigger != "none" {
+            p.push(format!(
+                "state released requires cleanup_trigger none (got {:?})",
+                self.cleanup_trigger
+            ));
+        }
+        let present: Vec<&str> = [
+            ("sha256", !self.sha256.absent()),
+            ("manifest", !self.manifest.absent()),
+            ("handoff", self.handoff.is_some()),
+            ("verification_action", self.verification_action.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, found)| found.then_some(key))
+        .collect();
+        if !present.is_empty() {
+            p.push(format!(
+                "state released forbids sha256, manifest, handoff and verification_action \
+                 (found {})",
+                present.join(", ")
+            ));
+        }
+    }
+    fn verification_problems(&self, data: bool, p: &mut Vec<String>) {
+        let kind = self.kind.as_str();
         match self.verification.as_str() {
             "verified" => {
                 if self.verification_action.is_some() {
-                    return Err(invalid("resolved action"));
+                    p.push("verification verified forbids verification_action".into());
                 }
-                if self.kind != "worktree" && !self.sha256.value().is_some_and(digest) {
-                    return Err(invalid("missing digest"));
+                if data && !self.sha256.value().is_some_and(digest) {
+                    p.push(format!(
+                        "verification verified on kind {kind} requires sha256: 64 lowercase \
+                         hex digits"
+                    ));
                 }
-                if self.kind == "scratch"
+                if kind == "scratch"
                     && (self.manifest.absent() || self.manifest == FieldString::Null)
                 {
-                    return Err(invalid("missing manifest"));
-                }
-                if !self.manifest.absent() && !self.manifest.value().is_some_and(location) {
-                    return Err(invalid("manifest locator must start with / or $WORK_ROOT/"));
+                    p.push(
+                        "missing manifest: verification verified on kind scratch requires \
+                         manifest, a locator starting with / or $WORK_ROOT/"
+                            .into(),
+                    );
+                } else if !self.manifest.absent() && !self.manifest.value().is_some_and(location) {
+                    p.push("manifest locator must start with / or $WORK_ROOT/".into());
                 }
             }
             "unknown" => {
                 if !self.verification_action.as_deref().is_some_and(text) {
-                    return Err(invalid("unknown action"));
+                    p.push(
+                        "verification unknown requires verification_action: non-empty text \
+                         saying how verification will be resolved"
+                            .into(),
+                    );
                 }
-                if self.kind != "worktree" && self.sha256 != FieldString::Null {
-                    return Err(invalid("unknown current digest"));
+                if data && self.sha256 != FieldString::Null {
+                    p.push(format!(
+                        "verification unknown on kind {kind} requires sha256 null (absent is \
+                         not null)"
+                    ));
                 }
                 if !self.manifest.absent()
                     && self.manifest != FieldString::Null
                     && !self.manifest.value().is_some_and(location)
                 {
-                    return Err(invalid(
-                        "unknown manifest locator must be null or start with / or $WORK_ROOT/",
-                    ));
+                    p.push(
+                        "unknown manifest locator must be null or start with / or $WORK_ROOT/"
+                            .into(),
+                    );
                 }
             }
-            _ => return Err(invalid("verification")),
+            other => p.push(format!(
+                "verification must be verified or unknown (got {other:?})"
+            )),
         }
-        Ok(())
     }
 }
 pub fn decode_record(raw: &str) -> Result<RetentionRecord> {
