@@ -12,7 +12,7 @@ scoping to their usual workflows.
    tagged pass, project one open list. Keep parent and lane summaries project-wide.
 
    ```sh
-   tasks -C "$root" list --json | jq -c --arg tag "${tag:-}" '
+   tasks -C "$root" list --json | jq -ec --arg tag "${tag:-}" '
      def summary:
        {id, title, tldr, tags, status, updated, parent, in_lane, child_count,
         lane, park, awaiting_user} | with_entries(select(.value != null));
@@ -27,7 +27,7 @@ scoping to their usual workflows.
    ```
 
    Cross-check the pool with `tasks -C "$root" claims --json`. Use
-   `jq --arg prefix "$prefix" '[.claims[] | select(.prefix == $prefix)]'`
+   `jq -e --arg prefix "$prefix" '[.claims[] | select(.prefix == $prefix)]'`
    with the confirmed project prefix. Exclude live or unverifiable claims.
    Check `tasks -C "$root" list --pending --json` for human waits, including legacy
    proposals. Check command results, warnings and pending queue coverage before
@@ -40,7 +40,7 @@ scoping to their usual workflows.
    the task being read, use this projection for candidate reads and revalidation.
 
    ```sh
-   tasks -C "$root" show "$id" --json | jq -c '
+   tasks -C "$root" show "$id" --json | jq -ec '
      {warnings, claim, park, parent, in_lane, children, decisions, source_task,
       depends_on, dependents, files, blobs, multipart,
       task: (.task | .notes |= ((. // []) | .[-5:]))}
