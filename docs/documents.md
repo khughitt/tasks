@@ -98,7 +98,7 @@ checks presence at the resolved path. Pin the repository, commit, path and hash
 separately for a review that relies on a particular version.
 
 For a report that stays on its host, follow the
-[tasks skill's placement guidance](../skills/tasks/SKILL.md#artifact-placement-and-retention)
+[tasks skill's placement guidance](../skills/tasks/retention.md#artifact-placement-and-retention)
 and the [retained lifecycle](retention.md). Cite the owning task and the member
 path in its workspace manifest. Inspect the custody history from another host
 with `tasks retained state <owner-id> --host <owning-host>`. To rely on the raw
