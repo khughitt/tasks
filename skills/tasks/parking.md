@@ -1,0 +1,100 @@
+# tasks: dependency, capability and quiet parks
+
+Part of the [tasks skill](SKILL.md). Read this file when you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note.
+
+## Dependency parks
+
+A `--reason dependency` park must bind to live state before anything is written:
+the task must have at least one open `depends` edge, or—with `--waiting-on agent`—watch
+an open named decision on a different open task via `--on-decision <task>:<uuid>`.
+`park` refuses before mutating the record or claim store when no open dependency or
+decision watch exists, when any direct `depends` edge is unresolvable, when
+`--on-decision` targets the same task or a missing/closed/resolved decision, or when
+open dependency edges form a cycle back to the parked task. The stamped stop note
+records open direct prerequisites (`; open deps: ...`) and any watched decision
+(`; on decision <task>:<uuid>`). `prime`, `prime --summary`, and `list --parked`
+reconcile dependency parks against live edges and watched decisions read-only,
+exposing `wait` (`cycle`, `unknown`, `open`, `met`, `unbound`) without modifying
+task records or claim stores; an open or unknown `awaited_decision` holds agent
+pickers (`ready`, `next`, `lanes`) and appears as `park_wait` in `actions` `reasons`
+(moving to `signals` once met or unbound). Re-parking without `--on-decision` clears
+a prior watch. Non-dependency waits belong under `--reason environment` or `edit --defer`.
+
+## Capability escalation
+
+Escalate on an observable trigger, not a feeling: the implementation needs a decision
+the spec or plan leaves unresolved; investigation reveals interacting behaviour outside
+the assessed scope; a bounded attempt makes no progress or has no way to establish
+correctness. Record the evidence in a note, then
+`tasks park <id> "<where it stopped and why>" --reason capability --complexity <level>`:
+the level must be at least the task's effective rating (its record, or an existing
+escalation, whichever is higher) and above your cutoff, and it is
+written to the record and to the shared store so no checkout's picker offers it under
+that cutoff again. When no level above the cutoff exists, `--waiting-on user` instead,
+so a person can decompose or reassign it. An environment or credential failure is
+`--reason environment` and never raises the rating.
+
+## Quiet parks, pins and run notes
+
+When a preflight or benchmark refuses on host load (CPU, GPU, load average, a
+competing application), park with
+`tasks park <id> "<the check to rerun, then what follows>" --reason quiet --waiting-on user --minutes <n>`.
+`--waiting-on user` is what keeps `ready` and `next` from handing the window-queued
+work to an agent by day; it does not say a person must attend. That is the
+presence condition: the default `unattended` means a runner can carry the work out
+once the window opens, and `--require user-present` means a person must run or attend
+it. `--minutes` is the expected wall-clock length once started and is required;
+the queue is read before bed. Without `--require`, the run needs an idle host and no
+person (the desktop may stay up but nothing else runs). Name conditions with
+repeatable `--require` instead; any `--require` leaves every axis it does not name
+neutral, so `idle` is no longer implied:
+- `--require idle --require tty`: the desktop session itself is the load and must be
+  stopped first (`tty-preferred` suggests it; `wayland` needs an active desktop).
+- `--require idle --require sessions-idle=all`: unattended, with every other harness
+  session left open but quiescent (`sessions-idle=codex,pi` names harnesses).
+- `--require idle --require user-present --require sessions-exited=all`: a person
+  runs it with no harness session open. `sessions-exited=all` means zero sessions, so
+  no agent can carry it out and `quiet --overnight` leaves it out; a scoped
+  `sessions-exited=<harnesses>` stays eligible. A harness cannot be both exited and
+  idle, and `sessions-idle=all` with `sessions-exited=all` is refused.
+- `--require records-exclusive`: a records window that is not compute-bound (no
+  `idle`); `stop-service=<name>,...` and `host=all|<name>` add services to stop and
+  the hosts the run covers (default `host=current`).
+`--require` is refused without `--reason quiet`.
+Add `--pin [<project>:]<ref>@<commit>[:<path>,...]` (repeatable, valid with any
+reason) when the queued work was prepared against a ref, so a stale park is caught
+before the window is spent. A pin without paths goes stale when the ref moves at all;
+with paths it goes stale only when those paths changed, including touch-and-revert
+and merges. Prefer path-scoped pins (lore-eabf70); use an exact fixed-base pin only
+when the work really needs that base. Park refuses a pin that is already stale or cannot be
+checked, and two pins on one ref (list their paths on one `--pin`). A pin is checked
+on the host that parked it, at read time, and shows in `validity`: a `[?]` unknown
+park still starts, with a warning, while an invalidated one (`ref_moved`,
+`paths_changed`, `history_diverged`, `ref_missing`, `commit_missing`) is skipped by
+`next`, `ready` and lanes, and `start` and `edit --status doing` refuse it with
+`park_invalidated`. Refresh or re-park it, or start past it deliberately with
+`tasks start <id> --force --reason "<why>"`, which records the override as a note.
+The next step lists the run's phases and their minutes
+(for example build, run, analysis), plus any refusal or hang an earlier attempt of the
+same recipe hit. The person then knows what can go wrong before they give up the
+machine. `quiet` is not `environment` (a missing tool or a restart) and not
+`decision` (a session the person must attend).
+Every attempt at a quiet run ends with one note, refused attempts included:
+`tasks note <id> "run: <actual> min (est <n>, <needs>); <phase> <m>, …; <outcome>[: <cause>]"`.
+`<outcome>` is one of `passed`, `failed` (a check failed), `refused` (a preflight or
+settle gate stopped it; time the attempt up to the refusal), `hung` (killed after it
+stopped making progress), or `aborted` (stopped for any other reason). The agent that
+resumes the task writes it. For a run the person started from a TTY, or one launched
+detached, take the times from the run's own output. Example:
+`run: 69 min (est 40, idle); preflight 1, build 4, smoke 64; hung: trace export`.
+`<needs>` is `headless` when the park required `tty`, otherwise `idle`; any other
+condition belongs in the next step, not in this note. Tools that compare estimates with
+actuals parse this form, so keep it exact.
+
+## Parked work in views
+
+`prime` lists parked work first with where it was left; a park this host kept after
+the record closed elsewhere is a warning naming the command that clears it (`tasks done
+<id>`, or `tasks drop <id> "<why>"`), not a row. `ready` omits work waiting on
+the user; `list --parked` is the picker's feed. `list --parked --waiting-on user
+--all-projects` is the person's queue: everything parked on them, with each next step.
