@@ -79,7 +79,7 @@ persistent storage under the same file names
 `$WORK_ROOT/<prefix>/<sweep-id>/<YYYY-MM-DD>-curation-sweep-<sweep-id>-report.md`, with
 `<prefix>` = `.project.prefix`), recorded as retained items of the sweep task under the
 tasks skill's
-[artifact placement and retention](../tasks/SKILL.md#artifact-placement-and-retention)
+[artifact placement and retention](../tasks/retention.md#artifact-placement-and-retention)
 rules. On a host without `WORK_ROOT`, ask the user where before the snapshot.
 
 Output references: in the `docs/notes/` case only, add both to the sweep task once the

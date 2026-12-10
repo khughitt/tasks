@@ -98,6 +98,8 @@ so the tracker on `PATH` is not repointed at a worktree:
   rows here.
 - `bin/sweep-signals` — the read-only drift-signal script behind `/curate --all`, run by other projects by explicit path; `tests/sweep_signals.rs` covers it.
 - `skills/tasks/SKILL.md` — the agent skill shipped to other projects; keep it in step with CLI changes.
+  Its entry (session protocol, rubrics, relation table) stays at 25 KB or less; its "Read on trigger" table routes to
+  sibling `.md` files read on their trigger: selection, claims, parking, decisions, workspace, commits, retention, operations, attachments, locations, renames, references, feedback.
   `skills/curate/SKILL.md` routes sampled maintenance, light grouping (`organize.md`)
   and whole-project sweeps (`sweep.md`, for `--all` and `--resume`). Keep these in step with the CLI.
   `skills/scope/SKILL.md` — the deliberate idea scoping pass; same rule.
