@@ -116,7 +116,7 @@ for the byte limit and omissions. The [ownership protocol](docs/ownership.md)
 defines claims, identity and safe release.
 
 The shipped [tasks](skills/tasks/SKILL.md), [curate](skills/curate/SKILL.md) and
-[scope](skills/scope/SKILL.md) skills cover session work, bounded maintenance and
+[scope](skills/scope/SKILL.md) skills cover session work, bounded maintenance, light grouping (`/curate --organize`),
 whole-project sweeps (`/curate --all`), and idea review. Report tool observations with
 `tasks feedback --project <prefix> "<title>" --category friction|gap|idea|positive`.
 
