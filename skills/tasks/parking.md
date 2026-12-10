@@ -1,6 +1,6 @@
 # tasks: dependency, capability and quiet parks
 
-Part of the [tasks skill](SKILL.md). Read this file when you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note.
+Part of the [tasks skill](SKILL.md). Read this file when `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note.
 
 ## Dependency parks
 

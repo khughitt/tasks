@@ -1,6 +1,6 @@
 # tasks: human decisions and gates
 
-Part of the [tasks skill](SKILL.md). Read this file when you open, answer, withdraw or list a named human decision, read `show`'s `actions` array, or record a wait on an event or approval.
+Part of the [tasks skill](SKILL.md). Read this file when you open, answer, withdraw or list a named human decision (including inline with `park --decision-kind`), read `show`'s `actions` array, or record a wait on an event or approval instead of a `--defer` date.
 
 ## Read-only action explanations
 

@@ -1,6 +1,6 @@
 # tasks: selecting and reading work
 
-Part of the [tasks skill](SKILL.md). Read this file when `tasks ready`, `next` and `show` are not enough: you filter or search lists, work within a lane or a cross-project goal, read pretty `prime`/`tree` columns or table headers, or read the `quiet`, `goals`, `blockers` or `lanes` reports.
+Part of the [tasks skill](SKILL.md). Read this file when you are about to file a task (the duplicate check), or `tasks ready`, `next` and `show` are not enough: you filter or search lists, work within a lane or a cross-project goal, read pretty `prime`/`tree` columns or table headers, or read the `quiet`, `goals`, `blockers` or `lanes` reports.
 
 ## Pretty views
 

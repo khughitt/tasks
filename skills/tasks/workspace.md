@@ -37,8 +37,3 @@ Run the worktree's code for a live test by explicit path or an environment overr
 never by repointing a shared launcher or symlink on the host; a pointer that must be
 repointed is noted when it happens (what, from, to, how to restore) and restored before
 `park` or `done`, and a worktree is not removed while a host pointer resolves into it.
-Read-only investigation and task-record maintenance alone need no new worktree. Explicit
-user instructions to work in place win. This field does not override higher-priority
-instructions; other projects must adopt the policy in their agent instructions before
-relying on direct to waive mandatory brainstorming. The CLI never launches skills or
-creates worktrees, and does not gate selection or `start` on process.

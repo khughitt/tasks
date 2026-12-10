@@ -1,6 +1,6 @@
 # tasks: task references and documents
 
-Part of the [tasks skill](SKILL.md). Read this file when you add or edit `--ref`, `--spec` or `--plan` links, read a document with `tasks doc` or `tasks docs`, or attach a brainstorming spec or writing-plans plan.
+Part of the [tasks skill](SKILL.md). Read this file when you add or edit `--ref`, `--spec` or `--plan` links, read a document with `tasks doc` or `tasks docs`, or run brainstorming or writing-plans.
 
 ## Task references
 

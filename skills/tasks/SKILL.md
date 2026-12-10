@@ -21,17 +21,15 @@ mean those documents were verified.
 
 ## Read on trigger
 
-This file is the entry: the session protocol a routine task uses, the rubrics for
-filing, and the relation table. Each sibling below holds operation-specific rules;
-read it completely, by explicit path from this directory, when its trigger occurs,
-and before acting on that operation.
+Each sibling below holds operation-specific rules: read it completely, by path
+from this directory, when its trigger occurs and before acting on it.
 
 | File | Read it when |
 | --- | --- |
-| [selection.md](selection.md) | you need more than `tasks ready`, `next` or `show`: list filters (`--tag`, `--since`, `--under`, `--needs-review`, `-n`), `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
+| [selection.md](selection.md) | you are about to file a task (the duplicate check), or need more than `tasks ready`, `next` or `show`: list filters (`--tag`, `--since`, `--under`, `--needs-review`, `-n`), `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
 | [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
-| [parking.md](parking.md) | you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note |
-| [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`), read `show`'s `actions`, or record a wait on an event or approval (**Record gates as prerequisites**) |
+| [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note |
+| [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`, `park --decision-kind`), read `show`'s `actions`, or record a wait on an event or approval instead of a `--defer` date (**Record gates as prerequisites**) |
 | [workspace.md](workspace.md) | you create, hydrate or resume a task worktree, or run its code live |
 | [commits.md](commits.md) | a write warns `commit_deferred:`, `commit_failed:`, `commit_unavailable:` or `cleanup needs attention:`, a hook refuses a record commit, a lock wait prints, or you run `tasks commit` |
 | [retention.md](retention.md) | you place reports or bulky evidence (**Artifact placement and retention**), account for retained items at park or done, or run any `tasks retained` command (**Retained-state queries**) |
@@ -39,7 +37,7 @@ and before acting on that operation.
 | [attachments.md](attachments.md) | you run `tasks attach`, `detach`, `export`, `attachments` or `blob`, or attach with `--multipart` |
 | [locations.md](locations.md) | a command reaches another project or path (`--project`, `--group`, `-C`, a foreign id), or you run `where`, `resolve`, `identity`, `notices`, `register`, `init` or `group`, or set a project color |
 | [renames.md](renames.md) | you run `rename`, `--adopt`, `migrate`, `retire` or `unretire`, move a checkout, or reclaim a prefix |
-| [references.md](references.md) | you add or edit `--ref`, `--spec` or `--plan` links, read a document with `tasks doc` or `tasks docs`, or attach a brainstorming spec or writing-plans plan |
+| [references.md](references.md) | you add or edit `--ref`, `--spec` or `--plan` links, read a document with `tasks doc` or `tasks docs`, or run brainstorming or writing-plans (they attach `--spec`/`--plan` and file one child per plan heading) |
 | [feedback.md](feedback.md) | you file a `tasks feedback` report, or triage reports in a project that accepts them |
 
 ## Session protocol
@@ -258,8 +256,14 @@ implementation.
 Bounded choices covered by the task do not require that change. Both paths retain
 applicable debugging, testing, verification, and code-review skills.
 
-Creating, hydrating and resuming the task worktree, and live tests of its code,
-follow [workspace.md](workspace.md).
+Both code paths use an isolated task worktree: read [workspace.md](workspace.md)
+before creating, hydrating or resuming it, or running its code for a live test.
+
+Read-only investigation and task-record maintenance alone need no new worktree. Explicit
+user instructions to work in place win. This field does not override higher-priority
+instructions; other projects must adopt the policy in their agent instructions before
+relying on direct to waive mandatory brainstorming. The CLI never launches skills or
+creates worktrees, and does not gate selection or `start` on process.
 
 `add --process` and `edit --process` accept `direct` or `planned`;
 `edit --no-process` clears the choice. `check` warns `process_missing` only on
@@ -312,6 +316,9 @@ attachments in [attachments.md](attachments.md).
   Choose process separately using **Process and workspace**: a small risky change
   can need planning; a large mechanical change can be direct. Record it at scoping
   alongside size and complexity, including on each child; it is never inherited.
+
+Before filing, run the duplicate check (`tasks search "<phrase>" --all-projects`;
+see [selection.md](selection.md#lists-filters-and-search)).
 
 Every other operation (ideas, shelves, moves, decomposition, lanes, dependencies,
 pieces, links, archival) is in [operations.md](operations.md).
