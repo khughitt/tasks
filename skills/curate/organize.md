@@ -8,16 +8,49 @@ scoping to their usual workflows.
    [§2](SKILL.md#2-one-root-per-task). With an explicit prefix, use the registered
    root from the single successful `tasks resolve <prefix> --json` result and
    confirm the prefix with `tasks -C <root> where`. Run every command below with
-   `tasks -C <root>`. List open records once (`list --json`): keep summaries of
-   existing parents and lanes project-wide, even for a tagged pass. Select unparented
-   leaves in idea, todo or blocked status with the requested tag, if any. Exclude
-   lanes, parked records, live or unverifiable claims, and human waits (including
-   legacy proposals from `list --pending`). Read the JSON warnings and pending
-   queue coverage before using these lists. An empty pool finishes the pass.
-2. **Find candidates cheaply.** Start with titles, tldrs and tags. Read full
-   `show` records only for plausible matches, including the candidate parent's
-   Done. Look for the same instruction section, code path or deliverable and a
-   shared outcome. Keep separate asks visible. Report a cross-cutting cause as an
+   `tasks -C <root>`. With `root` set to that checkout and `tag` set only for a
+   tagged pass, project one open list. Keep parent and lane summaries project-wide.
+
+   ```sh
+   tasks -C "$root" list --json | jq -c --arg tag "${tag:-}" '
+     def summary:
+       {id, title, tldr, tags, status, updated, parent, in_lane, child_count,
+        lane, park, awaiting_user} | with_entries(select(.value != null));
+     {warnings,
+      parents_and_lanes: [.tasks[] | select(.lane or .child_count > 0) | summary],
+      pool: [.tasks[]
+             | select(.status == "idea" or .status == "todo" or .status == "blocked")
+             | select(.parent == null and .child_count == 0 and (.lane | not))
+             | select(.park == null and (.awaiting_user | not))
+             | select($tag == "" or ((.tags // []) | index($tag) != null))
+             | summary]}'
+   ```
+
+   Cross-check the pool with `tasks -C "$root" claims --json`. Use
+   `jq --arg prefix "$prefix" '[.claims[] | select(.prefix == $prefix)]'`
+   with the confirmed project prefix. Exclude live or unverifiable claims.
+   Check `tasks -C "$root" list --pending --json` for human waits, including legacy
+   proposals. Check command results, warnings and pending queue coverage before
+   using the results.
+   An empty pool finishes the pass. Above roughly 30–40 eligible leaves, check
+   tag counts and consider narrowing with `--tag`.
+2. **Find candidates cheaply.** Start with titles, tldrs and tags. For plausible
+   matches, read the body, including the candidate parent's Done. Check
+   `.task.pieces` before treating a childless record as a leaf. With `id` set to
+   the task being read, use this projection for candidate reads and revalidation.
+
+   ```sh
+   tasks -C "$root" show "$id" --json | jq -c '
+     {warnings, claim, park, parent, in_lane, children, decisions, source_task,
+      depends_on, dependents, files, blobs, multipart,
+      task: (.task | .notes |= ((. // []) | .[-5:]))}
+     | with_entries(select(.value != null))'
+   ```
+
+   Read the full record when checking for a prior cross-note or when older notes
+   or attachment history matter.
+   Look for the same instruction section, code path or deliverable and a shared
+   outcome. Keep separate asks visible. Report a cross-cutting cause as an
    observation. A theme alone leaves the tasks ungrouped.
 3. **Check before writing.** Save each target's update stamp at first read.
    Immediately before an operation re-read all participants, including any proposed
@@ -26,8 +59,11 @@ scoping to their usual workflows.
    alone and report why. If a duplicate guard calls for a proposal on a held record,
    put it in the summary only. Keep existing parents and user-arranged groups intact.
    When grouping would reinterpret a user's ask or rearrange their organization,
-   present the choice. Keep writes in the chosen project. Report foreign goal
-   pieces for the owner to consider under the declared-piece rule.
+   present the choice. Keep writes in the chosen project. For the declared-piece
+   check, follow only foreign links in `source_task` or `depends_on` with
+   `resolved: true` and status idea, todo, blocked, doing or shelved. Read each
+   distinct target once per check for its goal membership and `.task.pieces`.
+   Report candidate pieces for the foreign goal's owner to consider.
 4. **Choose the smallest structural edit.**
    - **Standing parent.** Attach a leaf with `edit <child> --parent <parent>`
      when the parent's remit explicitly accepts this work. A finite goal with a
@@ -56,5 +92,7 @@ scoping to their usual workflows.
    written. List the project and tag, pool size, attachments by parent, goals
    created or proposed with members, duplicate survivors and undo, and cross-noted
    pairs. Give the count left alone and reasons for held or ambiguous candidates.
-   Surface decisions separately from completed edits. Leave new lanes, splits and
-   moves for a separate decision.
+   Surface decisions separately from completed edits. If you spot an obviously
+   stale task in passing, list its ID and why it looks stale as a handoff to a
+   regular `/curate` pass. Leave stale closures to that pass. Leave new lanes,
+   splits and moves for a separate decision.
