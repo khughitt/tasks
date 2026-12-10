@@ -49,9 +49,9 @@ and deferral date for the undo: the drop clears them.
   permitted edit, for this case only.
 - Revalidate everything the closure writes. Take each one's `task.updated` when you
   first read it. Immediately before its first write the pass re-reads the closing task,
-  the survivor and each open dependent, and applies [§3 step 4](maintenance.md#3-per-task) to each (status — `shelved`
-  is also allowed on the survivor and open dependents — live claim, unchanged since read;
-  a claim that cannot be verified reads as live). If any fails, nothing is written and
+  the survivor and each open dependent, and checks each is still idea, todo or blocked, has the
+  same update stamp, and has no live or unverifiable claim. Sampled and sweep passes
+  also allow shelved survivors and open dependents. If any fails, nothing is written and
   the closure is skipped with the reason; a sweep retries it at its close.
 
 Then write, in this order: the fold-in, the origin edit and its note, the re-pointed
@@ -104,8 +104,11 @@ dependents, the absorb note, and the drop last:
 
 Where the proposal is recorded: for a task that is `doing`, claimed or parked, in the
 sweep's ledger or the pass's summary only, and nothing is written to the task. For
-every other guard, open a named decision on the task ([§3 step 6](maintenance.md#3-per-task)) with `guard: <which>`
-in its text.
+other writable cases open a named decision. Use kind `suggestion` for a proposal to
+close delivered work, and `drop` for a premise-gone or duplicate proposal. Reuse the
+same `--id <uuid>` on retry.
+
+    tasks -C <root> decision open <id> --kind <drop|suggestion> --origin curate --text "<verdict>; <pass>; guard: <which>; <proposal>"
 
 **Undo.** A closed task reopens only to `todo`, and any status change clears its review
 and deferral fields. The summary, or a sweep's report, prints for each closed task the

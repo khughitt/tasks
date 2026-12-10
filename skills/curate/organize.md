@@ -33,11 +33,13 @@ scoping to their usual workflows.
      when the parent's remit explicitly accepts this work. A finite goal with a
      fixed Done cannot take extra members, even when it edits the same file.
    - **New goal.** Propose a title, one shared Done and the exact child IDs.
-     After the user accepts that grouping, recheck eligibility and look for an
-     equivalent goal before creating one. Use `add` with the agreed Done and
+     After acceptance, revalidate the whole approved set together. If any member
+     fails, leave the entire group untouched and present any revised membership
+     for approval. Check for an equivalent goal before creating one. Use `add` with the agreed Done and
      member list in the body. Tell its implementer to read and reconcile every
-     child's Done. Attach the accepted leaves with `edit --parent`. On interruption
-     inspect the goal and each actual membership before finishing outstanding edits.
+     child's Done. Attach the accepted leaves with `edit --parent`. After a partial write,
+     report actual membership. Resume only outstanding edits that still match the
+     approved set and pass revalidation. Return any changed grouping to the user.
    - **Duplicate.** Check each ask against the surviving commitment. For an exact
      duplicate follow [the closure procedure](closure.md), including custody,
      dependencies, provenance, undo and drop-last order. The selected leaves are

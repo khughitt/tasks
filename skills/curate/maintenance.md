@@ -102,15 +102,11 @@ summary; do not open the task).
 
    - A closed `stale` or `duplicate` task's evidence is its drop message; a survivor gets
      one absorb note (see [Closing stale and duplicate tasks](closure.md)).
-   - `decision`, `decompose`, and a `stale` or `duplicate` task a guard keeps open (other
-     than `doing`, claimed or parked tasks, which stay in the ledger/summary only with no
-     write to the task) open a named decision instead of a legacy `proposal:` note:
+   - For a guarded closure, use the proposal form and placement in the
+     [closure procedure](closure.md). For `decision` or `decompose`, open a suggestion
+     and reuse the same `--id <uuid>` on retry:
 
-         tasks -C <root> decision open <id> --kind <drop|suggestion> --origin curate --text "<verdict>; <pass>; <what changed, or guard: <which>>; <proposal>"
-
-     Use `--kind drop` for a guarded drop proposal (`stale` premise gone, guarded duplicate)
-     and `--kind suggestion` for `decision`, `decompose`, or a "close as delivered"
-     suggestion. Reuse the same `--id <uuid>` on retry.
+         tasks -C <root> decision open <id> --kind suggestion --origin curate --text "<verdict>; <pass>; <what changed>; <proposal>"
 
    No ordinary note or drop message contains a dedicated `proposal:` segment.
 
