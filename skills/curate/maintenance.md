@@ -11,11 +11,12 @@ the human at the end.
 
     tasks sample --limit <n> [--project <prefix> | --group <name> | --all-projects]
 
-The pool is already the right one: `idea`, `todo`, or `blocked`; no live claim; no
-proposal still awaiting the human; not updated in the last 7 days. Read the warnings: a
-shortfall names the pool size, each live-claim omission names the holder, and each
-`<id> pending: <proposal>` line is a decision the human still owes (relay it in the
-summary; do not open the task).
+The pool contains `idea`, `todo`, and `blocked` tasks that have no active deferral,
+held claim, or pending decision or proposal. It excludes tasks updated in the last
+seven days unless they carry the shared `needs-curation` tag. Eligible flagged tasks
+fill the sample first, up to its limit. The ordinary draw fills any remaining slots.
+Read the warnings for pool size, claim holders, and `<id> pending: <proposal>` lines.
+Relay pending lines in the summary and leave those tasks alone.
 
 ## 3. Per task
 
@@ -94,7 +95,7 @@ summary; do not open the task).
 6. **Note.** Only what a later reader of the task needs. `<pass>` is the sweep task's id
    in a sweep and the words `sampled pass` otherwise. Run each form as
    `tasks -C <root> ...` ([§2](SKILL.md#2-one-root-per-task)).
-   - `keep` writes nothing.
+   - An unflagged `keep` writes nothing. For a flagged `keep`, clear the tag in step 7.
    - `refined` makes its edit and writes no note. The exception is a filled `--process`,
      whose reason the tasks skill requires on the record:
 
@@ -109,6 +110,14 @@ summary; do not open the task).
          tasks -C <root> decision open <id> --kind suggestion --origin curate --text "<verdict>; <pass>; <what changed>; <proposal>"
 
    No ordinary note or drop message contains a dedicated `proposal:` segment.
+7. **Clear a sampled flag.** After recording the verdict and completing its required
+   writes, run `tasks -C <root> edit <id> --rm-tag needs-curation` on the sampled
+   record. For `keep`, this is the only write. Run it immediately after step 4
+   revalidation. For other verdicts, check the record still reflects the pass's own
+   writes before removing the tag. Leave the reason note in place. If the review
+   was skipped, a guarded closure was proposed only in the summary, or a required
+   write failed, leave the tag and report why. Confirm the tag was removed in the
+   resulting record before reporting it cleared.
 
 ## Pending proposals
 
@@ -121,8 +130,8 @@ are answered with `tasks decision answer <id> <uuid> --accept|--decline ...` (wi
 `--seen-scope <token>` for drop acceptance) or withdrawn with `tasks decision withdraw`.
 On legacy format-1 records, any later note clears a latest-note proposal (`--no-reviewed`
 on an idea so scope looks again). A `refined` edit moves the task out of the pool for
-the age window, as any write does. A kept task is unwritten and can be drawn again
-before the age window passes; reviewing it again is the maintenance.
+the age window, as any write does once the flag is cleared. An unflagged `keep`
+leaves the record unchanged and the task remains eligible.
 
 A curate note does not readmit an idea for scope: only `tasks note <id> --no-reviewed`
 does, so write that form only when the note is new evidence that warrants another
@@ -143,7 +152,8 @@ Commit the touched records under [§4](SKILL.md#4-commit-per-touched-project).
 ## Summary to the human
 
 One line per sampled task: id, verdict (or `skipped: <reason>`), one phrase of what
-changed. It is the only trace of `keep` and of a `refined` edit that wrote no note. Then
+changed, including any flag cleared. It is the only trace of an unflagged `keep`
+and of a `refined` edit that wrote no note. Then
 one `pending: <proposal>` line per pending warning `sample` printed; then each touched
 project's commit or why none was made (listing any uncommitted paths left by
 the project's profile or instructions). Then what the pass closed and the decisions that

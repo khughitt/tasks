@@ -2235,6 +2235,7 @@ fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
             "friction",
             "gap",
             "idea",
+            "needs-curation",
             "positive",
             "question",
             "quick-add"
@@ -16795,6 +16796,86 @@ fn sampled_ids(v: &serde_json::Value) -> Vec<String> {
         .iter()
         .map(|row| row["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+#[test]
+fn sample_prioritizes_flagged_tasks_until_a_keep_clears_the_flag() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let ordinary = old_task(&env, &dir, "Ordinary candidate", &[]);
+    let flagged = id_of(env.json(&dir, &["add", "Check premise"]));
+    let reason = "curation requested: check whether the premise still holds";
+    env.json(&dir, &["note", &flagged, reason]);
+    env.json(&dir, &["edit", &flagged, "--tag", "needs-curation"]);
+
+    let sample = |limit| sampled_ids(&env.json(&dir, &["sample", "-n", limit, "--seed", "7"]));
+    assert_eq!(sample("1"), std::slice::from_ref(&flagged));
+    assert_eq!(sample("2"), [flagged.clone(), ordinary.clone()]);
+
+    let second = id_of(env.json(&dir, &["add", "Second check", "--tag", "needs-curation"]));
+    let both = sample("3");
+    assert_eq!(both[2], ordinary);
+    assert!(both[..2].contains(&flagged) && both[..2].contains(&second));
+    assert_eq!(sample("1"), both[..1]);
+    assert_eq!(sample("3"), both);
+
+    // Revalidate the unchanged task, then record the sampled keep by clearing its tag.
+    let reviewed = env.json(&dir, &["show", &flagged]);
+    let rechecked = env.json(&dir, &["show", &flagged]);
+    assert_eq!(reviewed["task_revision"], rechecked["task_revision"]);
+    assert!(rechecked.get("claim").is_none());
+    assert_eq!(rechecked["task"]["status"], "todo");
+    env.json(&dir, &["edit", &flagged, "--rm-tag", "needs-curation"]);
+    let kept = env.json(&dir, &["show", &flagged]);
+    assert!(kept["task"]["tags"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        kept["task"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["text"] == reason)
+    );
+    assert_eq!(sample("3"), [second, ordinary]);
+}
+
+#[test]
+fn sample_flag_does_not_bypass_other_eligibility_checks() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let ordinary = old_task(&env, &dir, "Ordinary candidate", &[]);
+    let flagged = |title| id_of(env.json(&dir, &["add", title, "--tag", "needs-curation"]));
+    let deferred = flagged("Deferred");
+    env.json(&dir, &["edit", &deferred, "--defer", "2099-01-02"]);
+    let dropped = flagged("Dropped");
+    env.json(&dir, &["drop", &dropped, "Retired"]);
+    let legacy = flagged("Legacy proposal");
+    env.json(&dir, &["note", &legacy, "curate: stale; proposal: drop"]);
+    let named = flagged("Named decision");
+    env.json(
+        &dir,
+        &[
+            "decision", "open", &named, "--kind", "question", "--origin", "workflow", "--text",
+            "Proceed?",
+        ],
+    );
+    let claimed = flagged("Claimed");
+    write_claim(&env, "sci", &claimed, "other-session", true);
+
+    let result = env.json(&dir, &["sample", "-n", "10", "--seed", "7"]);
+    assert_eq!(sampled_ids(&result), [ordinary]);
+    let warnings = result["warnings"].to_string();
+    assert!(
+        warnings.contains(&format!("{legacy} pending: drop")),
+        "{result}"
+    );
+    assert!(
+        warnings.contains(&format!("{named} pending: [question] Proceed?")),
+        "{result}"
+    );
+    assert!(
+        warnings.contains(&claimed) && warnings.contains("other-session"),
+        "{result}"
+    );
 }
 
 #[test]

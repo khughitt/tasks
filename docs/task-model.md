@@ -692,7 +692,7 @@ Several reasons can share a code when they name different evidence.
 | `resume` | An existing handoff or active claim, with the parked candidate's execution checks (including `park_wait`) |
 | `assess` | Scope queue rules for ideas and unassessed committed work |
 | `reconsider` | A shelf's wake targets and checkpoint, including a stranded shelf |
-| `curate` | Eligibility for the sample pool before its random draw |
+| `curate` | Eligibility for the sample pool before drawing flagged and ordinary tasks |
 | `answer` | One item per current proposal, user-wait marker or explicit user decision, review or approval park |
 | `close_goal` | Closeout checks for effective members and direct prerequisites |
 
@@ -709,8 +709,10 @@ duplicate park answer). `list --pending` and `search --pending` expose the
 canonical oldest-first queue of open named decisions and legacy waits with
 explicit `coverage`. These locators describe the read and carry no write
 authority. A curate item includes `window.older_than_days` even when available.
-Show and listing use seven 24-hour days. Zero disables the age filter in
-sampling. Other actions omit `subject` and `window`.
+Show and listing use seven 24-hour days. The shared `needs-curation` tag bypasses
+the age filter for both sampling and the action. Status, deferral, claim, and
+decision and proposal holds still apply. Zero disables the age filter in
+sampling for every task. Other actions omit `subject` and `window`.
 
 Named decisions replace ad hoc holds consistently across format-2 records: open
 `drop` decisions hold execution (`pick_up`, `resume`, `start`, `edit --status

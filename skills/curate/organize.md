@@ -87,12 +87,23 @@ scoping to their usual workflows.
      other ID, the shared edit and each distinct ask. Check for the existing note
      on each side first, including after an interruption. Association alone creates
      no prerequisite.
+   - **Maintenance handoff.** When an eligible task has a concrete maintenance
+     suspicion, such as a premise that may have expired, apply the write checks in
+     step 3. If the task already carries `needs-curation`, reuse its flag and check
+     the notes for the reason. Otherwise record the reason and flag it for sampled
+     maintenance:
+
+         tasks -C <root> note <id> "Check whether the filter added in <commit> covers this request."
+         tasks -C <root> edit <id> --tag needs-curation
+
+     Add the tag after the reason note succeeds. If the note already gives that
+     reason, reuse it. Report an incomplete handoff if either write fails. For a
+     task you cannot safely write, give its ID and the reason in the summary.
 5. **Report the result.** Confirm actual memberships, notes and closures with
    `show`. Follow [§4](SKILL.md#4-commit-per-touched-project) for the records
    written. List the project and tag, pool size, attachments by parent, goals
    created or proposed with members, duplicate survivors and undo, and cross-noted
    pairs. Give the count left alone and reasons for held or ambiguous candidates.
-   Surface decisions separately from completed edits. If you spot an obviously
-   stale task in passing, list its ID and why it looks stale as a handoff to a
-   regular `/curate` pass. Leave stale closures to that pass. Leave new lanes,
-   splits and moves for a separate decision.
+   Surface decisions separately from completed edits. List the tasks flagged for
+   sampled maintenance and their reasons. Leave stale closures to sampled
+   maintenance. Leave new lanes, splits and moves for a separate decision.

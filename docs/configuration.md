@@ -148,6 +148,16 @@ checking enabled, all shared and local definitions count, and unknown tags on
 open tasks produce advisory `undefined_tag` warnings. Generated feedback
 origin tags keep their existing exemption.
 
+Use the shared `needs-curation` tag to queue a task for sampled maintenance.
+Before writing, check the `curate` action in `tasks show <id>`. Proceed if the
+action is available or its only reason is `sample_recent`. Leave held tasks
+alone because a new note can displace a legacy pending proposal.
+
+Record why the task needs a look with `tasks note <id> "<reason>"`, then run
+`tasks edit <id> --tag needs-curation`. Eligible flagged tasks skip the age
+filter and take priority within the existing `tasks sample` limit. Sampled
+maintenance removes the tag after a recorded verdict and keeps the reason note.
+
 ## Registry and locations
 
 The registry is `$XDG_CONFIG_HOME/tasks/projects.toml`, otherwise

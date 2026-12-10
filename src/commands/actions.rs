@@ -564,7 +564,7 @@ impl<'a> Actions<'a> {
         let mut reasons = Vec::new();
         reasons.extend(self.deferred(task));
         reasons.extend(claim);
-        match window.recent(task) {
+        match window.excludes_for_age(task) {
             Ok(true) => reasons.push(evidence("sample_recent", json!({"updated":task.updated}))),
             Ok(false) => {}
             Err(error) => reasons.push(evidence(
