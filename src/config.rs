@@ -54,6 +54,16 @@ pub struct HostConfig {
     pub relay_identity: bool,
     pub docs_schemes: BTreeMap<String, String>,
     pub blob_stores: BTreeMap<String, BlobStoreConfig>,
+    /// The `[decay]` table: a lifetime per class over the built-in ones.
+    pub decay: DecayLifetimes,
+}
+
+/// The host file's `[decay]` lifetimes; an unset class keeps its built-in lifetime.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DecayLifetimes {
+    pub feedback: Option<crate::periodic::Interval>,
+    pub default: Option<crate::periodic::Interval>,
+    pub user: Option<crate::periodic::Interval>,
 }
 
 #[derive(serde::Deserialize)]
@@ -91,6 +101,17 @@ struct FileOutput {
 
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct FileDecay {
+    #[serde(default)]
+    feedback: Option<String>,
+    #[serde(default)]
+    default: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct FileShape {
     #[serde(default)]
     output: FileOutput,
@@ -100,6 +121,8 @@ struct FileShape {
     docs: FileDocs,
     #[serde(default)]
     blob_stores: BTreeMap<String, FileBlobStore>,
+    #[serde(default)]
+    decay: FileDecay,
 }
 
 impl HostConfig {
@@ -257,6 +280,11 @@ impl HostConfig {
             relay_identity: file.identity.relay,
             docs_schemes: file.docs.schemes,
             blob_stores,
+            decay: DecayLifetimes {
+                feedback: lifetime(path, "feedback", file.decay.feedback)?,
+                default: lifetime(path, "default", file.decay.default)?,
+                user: lifetime(path, "user", file.decay.user)?,
+            },
         })
     }
 
@@ -271,6 +299,18 @@ impl HostConfig {
             ))
         })
     }
+}
+
+fn lifetime(
+    path: &str,
+    class: &str,
+    raw: Option<String>,
+) -> Result<Option<crate::periodic::Interval>> {
+    raw.map(|value| {
+        crate::periodic::Interval::parse(&value)
+            .map_err(|error| Error::Config(format!("{path}: [decay] {class}: {error}")))
+    })
+    .transpose()
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ from this directory, when its trigger occurs and before acting on it.
 | [workspace.md](workspace.md) | you create, hydrate or resume a task worktree, or run its code live |
 | [commits.md](commits.md) | a write warns `commit_deferred:`, `commit_failed:`, `commit_unavailable:` or `cleanup needs attention:`, a hook refuses a record commit, a lock wait prints, or you run `tasks commit` |
 | [retention.md](retention.md) | you place reports or bulky evidence (**Artifact placement and retention**), account for retained items at park or done, or run any `tasks retained` command (**Retained-state queries**) |
-| [operations.md](operations.md) | you file anything but a plain scoped task (idea, shelf, goal, lane, cross-project piece, recurrence), pass `--source`, `--agent`, `--follows` or a stamp, edit fields, needs or tags, append notes with `--stdin`, move or archive a record, change hierarchy or dependencies, or resolve an id collision |
+| [operations.md](operations.md) | you file anything but a plain scoped task (idea, shelf, goal, lane, cross-project piece, recurrence), pass `--source`, `--agent`, `--follows` or a stamp, edit fields, needs or tags, append notes with `--stdin`, move or archive a record, change hierarchy or dependencies, resolve an id collision, run `tasks decay` or `revive`, or a refusal or `check` finding names a decayed task |
 | [attachments.md](attachments.md) | you run `tasks attach`, `detach`, `export`, `attachments` or `blob`, or attach with `--multipart` |
 | [locations.md](locations.md) | a command reaches another project or path (`--project`, `--group`, `-C`, a foreign id), or you run `where`, `resolve`, `identity`, `notices`, `register`, `init` or `group`, or set a project color |
 | [renames.md](renames.md) | you run `rename`, `--adopt`, `migrate`, `retire` or `unretire`, move a checkout, or reclaim a prefix |
@@ -89,9 +89,8 @@ from this directory, when its trigger occurs and before acting on it.
    For goals with foreign pieces and lanes, see [selection.md](selection.md#goals-and-lanes).
 
    With nothing in hand, `tasks next` prints the most recently parked task waiting on the
-   agent, else the first ready task, in full; `tasks next --all-projects` does the same
-   across every registered project, and `tasks next
-   --project <prefix>` reads one of them.
+   agent, else the first ready task, in full; `--all-projects` reads every registered
+   project and `--project <prefix>` one of them.
 
 3. Run `tasks show <id>` and read the inventory's `required` rows in order before
    starting; use [Task references](references.md#task-references) to retrieve them. `show` lists every related row
@@ -212,7 +211,7 @@ from this directory, when its trigger occurs and before acting on it.
 7. `tasks check` before committing. A failing check means a task and its plan/spec drifted apart; fix both.
    A records repository's pre-commit hook runs `tasks check --staged`, which judges what the
    commit publishes (the index), not the working tree; see [staged checks](../../docs/project-operations.md#staged-checks).
-   A clean check prints nothing and exits 0; findings print as JSON, and errors exit 1.
+   Findings print as JSON; errors exit 1.
 8. When a goal appears under `closeout`, confirm it is met and `tasks done <id> "<verdict>"`,
    or add the children still missing.
 

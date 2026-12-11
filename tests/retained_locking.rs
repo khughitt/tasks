@@ -1,132 +1,14 @@
 mod common;
+use common::observer::*;
 use common::retained::*;
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    io::Write,
     path::Path,
-    process::{Child, Output},
+    process::Output,
     time::{Duration, Instant},
 };
 
-// Every stopped child is reaped, including an assertion or observer failure.
-struct Running(Option<Child>);
-impl Running {
-    fn output(mut self) -> Output {
-        self.0.take().unwrap().wait_with_output().unwrap()
-    }
-    fn finished(&mut self) -> bool {
-        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
-    }
-}
-impl Drop for Running {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-struct Observation {
-    stream: UnixStream,
-    value: Value,
-}
-impl Observation {
-    fn resume(mut self) {
-        if self.value["barrier"] == true {
-            self.stream.write_all(b"+").unwrap();
-        }
-    }
-}
-fn read(mut stream: UnixStream) -> Observation {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut line = Vec::new();
-    loop {
-        let mut b = [0];
-        stream.read_exact(&mut b).unwrap();
-        if b[0] == b'\n' {
-            break;
-        }
-        line.push(b[0]);
-        assert!(line.len() < 4096);
-    }
-    Observation {
-        value: serde_json::from_slice(&line).unwrap(),
-        stream,
-    }
-}
-fn event(listener: &UnixListener, child: &mut Running, wanted: &str) -> Observation {
-    event_until(listener, child, wanted, Duration::from_secs(30))
-}
-fn event_until(
-    listener: &UnixListener,
-    child: &mut Running,
-    wanted: &str,
-    timeout: Duration,
-) -> Observation {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let observation = read(stream);
-                if observation.value["event"] == wanted {
-                    return observation;
-                }
-                observation.resume();
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(!child.finished(), "retained exited before {wanted}");
-                assert!(Instant::now() < deadline, "retained never reached {wanted}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => panic!("observer accept: {e}"),
-        }
-    }
-}
-fn drain(listener: &UnixListener, mut child: Running) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !child.finished() {
-        match listener.accept() {
-            Ok((stream, _)) => read(stream).resume(),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "retained did not finish");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => panic!("observer accept: {e}"),
-        }
-    }
-    child.output()
-}
-fn finish(listener: &UnixListener, child: Running) -> Output {
-    let out = drain(listener, child);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
-}
-fn listener(path: &Path) -> UnixListener {
-    let listener = UnixListener::bind(path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    listener
-}
-fn wait(mut child: Running) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !child.finished() {
-        assert!(Instant::now() < deadline, "unrelated writer did not finish");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let out = child.output();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
-}
 fn unrelated(f: &RetainedEnv) -> String {
     let root = f.dir.parent().unwrap().join("unrelated-code");
     std::fs::create_dir(&root).unwrap();

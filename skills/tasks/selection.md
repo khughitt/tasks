@@ -62,7 +62,11 @@ again, and `--no-reviewed` readmits it with the answer.
 phrase (a literal, case-insensitive substring by default). Add `--word` to require
 a word boundary at both ends of the phrase. Notes are not searched. Search takes
 every `list` option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
-duplicate check before filing. To search a specific set, give comma-separated registered
+duplicate check before filing. Decayed tasks (dropped and tagged `decayed`) are not open,
+so they leave `list`, `ready`, `next`, `sample` and the review queue; find them with
+`tasks list --status dropped --tag decayed` or
+`tasks search "<phrase>" --status dropped --tag decayed --all-projects`. A decayed match
+can be revived (`tasks revive <id>`) instead of filed again. To search a specific set, give comma-separated registered
 prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
 
 ## Goals and lanes

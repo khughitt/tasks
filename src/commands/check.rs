@@ -739,6 +739,30 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                 ),
             ));
         }
+        // A decayed record satisfies nothing, so work that names it waits where default
+        // lists no longer show it (docs/task-model.md).
+        if task.status.is_open() {
+            let edges = task
+                .depends
+                .iter()
+                .map(|target| ("depends on", target))
+                .chain(task.wake_on.iter().map(|target| ("wakes on", target)));
+            for (relation, target) in edges {
+                if let Ok(Some(found)) = foreign(target)
+                    && crate::decayed::is_decayed(&found)
+                {
+                    warnings.push(finding(
+                        Some(task),
+                        file.clone(),
+                        "decayed_dep",
+                        format!(
+                            "{relation} decayed {target}, which satisfies nothing until it is settled: {}; or drop the edge if the wait is no longer intended",
+                            crate::decayed::remedy(&found.id)
+                        ),
+                    ));
+                }
+            }
+        }
         for dependency in &task.depends {
             let dependency_id = ctx.registry.canonical_id(dependency);
             crate::records_sync::route::check_prefix(&dependency_id.prefix)?;

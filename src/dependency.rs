@@ -61,13 +61,26 @@ pub fn resolve_canonical(
     crate::tombstone::follow(first, |id| lookup(&registry.canonical_id(id)))
 }
 
-/// The one satisfaction rule: a closed record satisfies (done, recurring done until it is
-/// restarted, dropped); an open one, shelved included, does not.
+/// The one satisfaction rule: a settled record satisfies (done, recurring done until it is
+/// restarted, dropped); an open one, shelved included, does not, and neither does a
+/// decayed one, which answers as open (docs/task-model.md).
 pub fn verdict(task: Option<&Task>) -> Verdict {
     match task {
-        Some(task) if !task.status.is_open() => Verdict::Satisfied,
+        Some(task) if crate::decayed::is_settled(task) => Verdict::Satisfied,
         Some(_) => Verdict::Open,
         None => Verdict::Unresolved,
+    }
+}
+
+/// When a satisfied record was settled: a confirmed drop at its `decay confirmed` note,
+/// since it satisfied nothing while it stood decayed; any other closure at `closed`.
+pub fn satisfied_at(task: &Task) -> Option<String> {
+    match crate::decayed::events(task).standing {
+        crate::decayed::Standing::One {
+            confirmed: Some(note),
+            ..
+        } => Some(note.at.clone()),
+        _ => task.closed.clone(),
     }
 }
 
@@ -118,6 +131,49 @@ created: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\ndepends: []\ntags:
     fn judge(registry: &Registry, records: &HashMap<TaskId, Task>, of: &str) -> Verdict {
         let found = resolve(registry, &id(of), |id| Ok(records.get(id).cloned())).unwrap();
         verdict(found.as_ref())
+    }
+
+    fn record(status: &str, tags: &str, notes: &[(&str, &str)]) -> Task {
+        let mut text = format!(
+            "---\nid: sci-00000d\ntitle: T\nstatus: {status}\npriority: 2\n\
+created: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n\
+closed: 2026-11-01T00:00:00Z\ndepends: []\ntags: [{tags}]\n---\n\n## Notes\n\n"
+        );
+        for (at, body) in notes {
+            text.push_str(&format!("- {at} (fixture): {body}\n"));
+        }
+        crate::history::fixture(&text, "tasks/sci-00000d.md").unwrap()
+    }
+
+    #[test]
+    fn decayed_record_satisfies_nothing_and_a_confirmed_drop_settles_at_confirmation() {
+        let receipt = (
+            "2026-11-01T00:00:00Z",
+            "decayed: was todo; class default; lifetime 30d; last attention 2026-09-01",
+        );
+        let decayed = record("dropped", "decayed", &[receipt]);
+        assert_eq!(verdict(Some(&decayed)), Verdict::Open);
+        let stray = record("done", "decayed", &[]);
+        assert_eq!(verdict(Some(&stray)), Verdict::Satisfied);
+        assert_eq!(
+            satisfied_at(&stray).as_deref(),
+            Some("2026-11-01T00:00:00Z")
+        );
+        let confirmed = record(
+            "dropped",
+            "",
+            &[receipt, ("2026-11-03T00:00:00Z", "decay confirmed")],
+        );
+        assert_eq!(verdict(Some(&confirmed)), Verdict::Satisfied);
+        assert_eq!(
+            satisfied_at(&confirmed).as_deref(),
+            Some("2026-11-03T00:00:00Z")
+        );
+        let deliberate = record("dropped", "", &[("2026-11-01T00:00:00Z", "dropped")]);
+        assert_eq!(
+            satisfied_at(&deliberate).as_deref(),
+            Some("2026-11-01T00:00:00Z")
+        );
     }
 
     #[test]

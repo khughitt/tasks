@@ -73,14 +73,12 @@ so the tracker on `PATH` is not repointed at a worktree:
 
 ## Layout
 
-- `src/` — `main.rs` / `cli.rs` (clap), `src/commands/` (one module per subcommand, including `resolver.rs` for ids and paths), `model.rs`
-  (task record), `frontmatter.rs`, `repo.rs` (tasks/ dir), `registry.rs` (`~/.config/tasks/projects.toml`),
-  `locations.rs` (registry location history, path normalization, and the location index behind `resolve`),
-  `claims.rs` (out-of-git work claims: the per-prefix store, liveness, and mutation lock), `conditions.rs` and `pin.rs` (park run conditions and pin validity),
-  `attachments.rs` (tasks/files/<id>/ storage, the attached:/detached: ledger, and the audit behind show and check),
-  `clipboard.rs` (wl-paste input for attach),
-  `resolve.rs` (spec/plan links), `complete.rs` (shell completion candidates; best-effort, never errors), `query.rs`, `src/output/` / `format.rs` (JSON default, `--pretty`),
-  `hierarchy.rs` (parent validation, subtree walks, forest).
+- `src/` — `main.rs` / `cli.rs` (clap), `src/commands/` (one module per subcommand, including `resolver.rs` for ids and paths), `model.rs` (task record), `frontmatter.rs`,
+  `repo.rs` (tasks/ dir), `registry.rs` (`~/.config/tasks/projects.toml`), `locations.rs` (registry location history, path normalization, and the location index behind
+  `resolve`), `claims.rs` (out-of-git work claims: the per-prefix store, liveness, and mutation lock), `conditions.rs` and `pin.rs` (park run conditions and pin validity),
+  `attachments.rs` (tasks/files/<id>/ storage, the attached:/detached: ledger, and the audit behind show and check), `clipboard.rs` (wl-paste input for attach), `resolve.rs`
+  (spec/plan links), `complete.rs` (shell completion candidates; best-effort, never errors), `query.rs`, `src/output/` / `format.rs` (JSON default, `--pretty`), `hierarchy.rs`
+  (parent validation, subtree walks, forest).
 - `tests/cli.rs`, `tests/park_conditions.rs` — end-to-end tests against the built binary in temp repos.
 - `src/whoami.rs` — native session identity from `relay whoami --json`; `src/relay_cli.rs` is the bounded
   relay subprocess it shares with `src/codex_model.rs`. Relay-on tests run the frozen relay in
@@ -88,6 +86,8 @@ so the tracker on `PATH` is not repointed at a worktree:
 - `src/hooks/`, `tests/hooks.rs` — read-only session subscribers and frozen producer/oracle replay;
   [hook protocol](docs/hooks.md). Replay requires Python 3 and Node 22 or newer.
 - `tests/attachments.rs` — end-to-end tests for attach, detach, show, check, and rename of task files.
+- `src/decayed.rs` (the decayed state, its receipts and reserved notes, read in note order), `src/decay.rs` / `src/decay/` (lifetimes,
+  selection, write order, report and trend behind `tasks decay` and `tasks revive`; last attention is `src/activity/attention.rs`), `tests/decay/`.
 - `justfile`, `tools/tt`, `.githooks/` — the test front door and its timing wrapper (see Gates).
 - `identity.toml`, `tools/ops-docs` — the project's declared identity and the vendored
   tool that renders it into both guides and checks their shape (ops

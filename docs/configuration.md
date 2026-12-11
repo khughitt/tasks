@@ -36,6 +36,7 @@ The supported top-level keys/tables are listed below.
 | `[retired]` | Required `date` (real `YYYY-MM-DD` from year 1) and `reason` (nonblank single line without control characters); optional `successor` (well-formed prefix). Lifecycle metadata managed by retire/migrate. A malformed table is a `config` error on every open, `check` included. |
 | `[predecessor]` | One retired generation: required `prefix`, `successor_alias` (the successor's former prefix), and a frozen `suffixes` array of six lowercase hex digits. Created by a two-step prefix handoff; reserves those suffixes for new task IDs and lets literal reclaimed-prefix IDs route to that generation. Unknown fields and invalid/self prefixes or suffixes refuse. |
 | `[git]` | Only `commit`, boolean default false; opt-in scoped automatic record commits. |
+| `[decay]` | Only `enabled`, boolean default true. `false` keeps the project's tasks out of `tasks decay`: its report row shows `"enabled": false` and no decays. Unknown keys and non-boolean values are `config` errors. See [rollout](#validation-and-rollout) before adding the table. |
 
 `[identity]` requires `name`, `purpose`, `source` and `refreshed` strings, with an
 optional `aliases` list defaulting to empty. Name, purpose and each alias are
@@ -209,6 +210,11 @@ text_sizing = "auto"
 # remote = "tasks-crypt:"
 # quota_remote = "gdrive"
 # reserve_bytes = 107374182400
+
+[decay]
+feedback = "14d"
+default = "30d"
+user = "45d"
 ```
 
 `[blob_stores.<store-id>]` binds a project's `[attachments] store = "<store-id>"` (matching `[a-z][a-z0-9-]*`) on this host. `cache_dir` must be an absolute path without `..` components outside the project's records and code checkouts. `remote` is the rclone crypt destination; `quota_remote` is the backing Drive remote whose `rclone about <quota_remote>: --json` free bytes gate uploads; `reserve_bytes` must be a positive integer when uploading (optional on read-only hosts). Store bindings are resolved only when an operation needs that store, so metadata reads and historical store IDs remain readable without a binding.
@@ -223,6 +229,13 @@ and NUL-free. [Documents](documents.md#external-providers) specifies the literal
 argument, closed stdin, timeout, envelope validation and no-fetch behavior. No host config file
 means no external providers. A configured command is executable host policy,
 not a command copied automatically from a task record.
+
+`[decay]` sets this host's lifetime for each task class used by `tasks decay`
+([task lifetimes](user-guide.md#task-lifetimes-and-decay)). Each key is optional and
+takes a positive `Nd` or `Nw` string, the grammar `every` uses (at most 36,500 days);
+an unset class keeps its built-in lifetime, shown above. `--lifetime
+<class>=<interval>` overrides a class for one run. Lifetimes are host-wide; a
+project opts out with its own `[decay] enabled = false`.
 
 `output.headers` defaults false and controls pretty table headers. Explicit
 `--headers` or `--no-headers` overrides valid `TASKS_HEADERS=true|false`, which
@@ -444,6 +457,14 @@ when the headings stay uncoloured); `tree_vectors` give the rail at depths 1 to 
 for each palette and project.
 
 ## Validation and rollout
+
+Add a `[decay]` table to either file only after every host that reads the records
+runs a binary that knows it. The host file's reader is strict, so an older binary
+refuses the unknown table. The project file's reader ignores an unknown top-level
+table, so an older binary reads the project as if it had not opted out, and one that
+rewrites the file (`init`, `rename`, `retire`) drops the table, silently removing
+the opt-out. A current binary reads, validates and keeps `[decay]` across those
+rewrites.
 
 Use `tasks check` after configuration changes. A read may report undeclared task
 tags or unreachable foreign dependencies as warnings, while malformed settings

@@ -43,6 +43,7 @@ pub(super) fn capture(
     let mut expanded = BTreeSet::new();
     let mut parents = BTreeSet::new();
     let mut finished = Vec::new();
+    let mut connectors = BTreeSet::new();
     let mut visits = vec![Visit::Enter(Box::new(root))];
 
     while let Some(visit) = visits.pop() {
@@ -55,6 +56,13 @@ pub(super) fn capture(
         };
         let id = registry.canonical_id(&task.id);
         if !expanded.insert(id.clone()) {
+            continue;
+        }
+        // A decayed prerequisite is a closed connector: its waiter explains it, and
+        // nothing below it is on this frontier until it is revived.
+        if crate::decayed::is_decayed(&task) {
+            graph.closed.insert(id.clone());
+            connectors.insert(id);
             continue;
         }
 
@@ -158,12 +166,14 @@ pub(super) fn capture(
         .into_iter()
         .map(|((from, to), kinds)| FrontierEdge { from, to, kinds })
         .collect();
-    graph.finish(&finished, registry);
+    graph.finish(&finished, connectors, registry);
     Ok(graph)
 }
 
 impl Graph {
-    fn finish(&mut self, finished: &[TaskId], registry: &Registry) {
+    /// `connectors` are closed nodes kept whatever lies below them (a decayed
+    /// prerequisite, whose waiter names it).
+    fn finish(&mut self, finished: &[TaskId], connectors: BTreeSet<TaskId>, registry: &Registry) {
         let paths = Paths::new(&self.edges, BTreeSet::new(), &self.closed);
         self.gaps.extend(paths.cycles(finished));
 
@@ -175,12 +185,14 @@ impl Graph {
             .map(|(id, _)| id)
             .filter(|id| self.closed.contains(*id))
             .cloned()
+            .chain(connectors.iter().cloned())
             .collect();
         let mut pending: Vec<_> = self
             .tasks
             .iter()
             .map(|task| registry.canonical_id(&task.id))
             .chain(self.gaps.iter().map(|(id, _)| id.clone()))
+            .chain(connectors)
             .collect();
         while let Some(id) = pending.pop() {
             for edge in paths.incoming.get(&id).into_iter().flatten() {

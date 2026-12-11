@@ -74,6 +74,10 @@ pub enum Error {
     #[error("{0}")]
     Validation(String),
     #[error("{0}")]
+    ReservedTag(String),
+    #[error("{0}")]
+    ReservedNote(String),
+    #[error("{0}")]
     TitleTooLong(String),
     #[error("task {0} changed since it was read; refresh with tasks show --json")]
     TaskRevisionMismatch(String),
@@ -95,6 +99,8 @@ pub enum Error {
     OpenGoalMembers(String, String),
     #[error("{0} has unresolved goal members: {1}")]
     UnresolvedGoalMembers(String, String),
+    #[error("{0} has decayed goal members: {1}")]
+    DecayedGoalMembers(String, String),
     #[error("{0} has a membership cycle: {1}")]
     GoalMembershipCycle(String, String),
     #[error("invalid transition {0} -> {1}")]
@@ -256,6 +262,8 @@ impl Error {
             Error::DecisionNotFound(detail) => Error::DecisionNotFound(detail + suffix),
             Error::ClaimFenceRefused(detail) => Error::ClaimFenceRefused(detail + suffix),
             Error::Validation(detail) => Error::Validation(detail + suffix),
+            Error::ReservedTag(detail) => Error::ReservedTag(detail + suffix),
+            Error::ReservedNote(detail) => Error::ReservedNote(detail + suffix),
             Error::TitleTooLong(detail) => Error::TitleTooLong(detail + suffix),
             error @ (Error::TaskRevisionMismatch(_)
             | Error::TaskChildrenRevisionMismatch(_)
@@ -274,6 +282,7 @@ impl Error {
             Error::UnresolvedGoalMembers(id, detail) => {
                 Error::UnresolvedGoalMembers(id, detail + suffix)
             }
+            Error::DecayedGoalMembers(id, detail) => Error::DecayedGoalMembers(id, detail + suffix),
             Error::GoalMembershipCycle(id, detail) => {
                 Error::GoalMembershipCycle(id, detail + suffix)
             }
@@ -403,6 +412,8 @@ impl Error {
             Error::DecisionNotFound(_) => "decision_not_found",
             Error::ClaimFenceRefused(_) => "claim_fence_refused",
             Error::Validation(_) => "validation",
+            Error::ReservedTag(_) => "reserved_tag",
+            Error::ReservedNote(_) => "reserved_note",
             Error::TitleTooLong(_) => "title_too_long",
             Error::TaskRevisionMismatch(_) => "task_revision_mismatch",
             Error::TaskChildrenRevisionMismatch(_) => "task_children_revision_mismatch",
@@ -417,6 +428,7 @@ impl Error {
             Error::OpenDescendants(..) => "open_descendants",
             Error::OpenGoalMembers(..) => "open_goal_members",
             Error::UnresolvedGoalMembers(..) => "unresolved_goal_members",
+            Error::DecayedGoalMembers(..) => "decayed_goal_members",
             Error::GoalMembershipCycle(..) => "goal_membership_cycle",
             Error::InvalidTransition(..) => "invalid_transition",
             Error::Cycle(_) => "cycle",

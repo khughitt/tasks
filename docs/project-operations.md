@@ -639,6 +639,14 @@ The local journal freezes both projects except exact repair commands the refusal
 names. It runs forward; there is no rollback command. Migration notes bind
 `list: sha256:<digest>`. Resume revalidates but cannot detect unsynced remote writes.
 
+A [decayed record](task-model.md#decayed-records) is closed, so the draft gives it
+no decision and the migration leaves it in the source project with the other
+closed records. It still satisfies nothing: a close decision whose task depends on
+a decayed record reports that dependency as still open (`open_depends`, and
+`still open:` in the closing note), as it reports an open one. Settle it with
+`tasks revive <id>` or `tasks edit <id> --rm-tag decayed` before drafting when the
+closure should not record it as open.
+
 ### Journal-less successor recovery
 
 If the journal is lost after record writes, the refusal classifies unfinished
@@ -679,6 +687,15 @@ Unretire requires a valid stage and removes the table for a project outside a
 handoff. Commit the configuration separately. A handoff participant
 keeps its retirement and shared successor evidence. Unregister removes host registration/aliases/history,
 not shared task history. Broader project lifecycle coordination belongs to ops.
+
+Decayed records are closed, so they neither block `retire` nor need settling
+first; they stay with the retired project. A retired project takes no writes, so
+its decayed records can be revived or confirmed only after `tasks unretire`, and
+`revive` refuses a whole call whose set reaches one, naming `tasks unretire`. A
+task in another project that depends on one of them waits on it, and `check`
+reports `decayed_dep` there. Its owner settles the wait by removing the
+dependency (`tasks dep <id> --rm <ref>`) or by unretiring the project and then
+reviving or confirming the decayed record.
 
 `tools/review-backfill` and `tools/wait-backfill` are one-time migration helpers,
 not ordinary review commands. Use --tasks to pin the binary, --root for the

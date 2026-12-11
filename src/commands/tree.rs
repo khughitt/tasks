@@ -139,7 +139,10 @@ impl PrerequisiteTree<'_> {
     }
 
     fn visit(&mut self, task: Task, edge: Option<TreeEdge>) -> Result<Option<DependencyTreeNode>> {
-        if !self.all && !task.status.is_open() {
+        // A decayed prerequisite still holds its waiter, so it stays with what lies
+        // below it; a decayed child is closed like any other.
+        let holds = matches!(edge, Some(TreeEdge::Dependency)) && crate::decayed::is_decayed(&task);
+        if !self.all && !task.status.is_open() && !holds {
             return Ok(None);
         }
         let id = self.registry.canonical_id(&task.id);

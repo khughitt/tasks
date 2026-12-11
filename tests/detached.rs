@@ -2379,6 +2379,32 @@ fn init_records_force_relocates_a_moved_checkout() {
 }
 
 #[test]
+fn init_records_force_relocation_keeps_the_decay_opt_out() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[decay]\nenabled = false\n")).unwrap();
+    l.git(&l.records, &["commit", "-qam", "opt out of decay"]);
+    let moved = move_checkout(&l, "moved");
+    env.json(&moved, &init_records_force("det", &l.records));
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert!(
+        written["checkout"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("moved"),
+        "{written}"
+    );
+    assert_eq!(
+        written["decay"]["enabled"].as_bool(),
+        Some(false),
+        "{written}"
+    );
+}
+
+#[test]
 fn init_records_force_refuses_to_relocate_away_from_an_existing_checkout() {
     let mut env = TestEnv::new();
     let l = layout(&mut env, "det");

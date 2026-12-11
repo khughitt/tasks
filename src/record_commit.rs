@@ -989,7 +989,14 @@ pub fn message(verb: &str, ids: &[String], title: Option<&str>) -> String {
 /// touches, wrapped to the subject limit, in the body.
 pub fn migration_message(source: &str, successor: &str, tasks: usize, ids: &[String]) -> String {
     let noun = if tasks == 1 { "task" } else { "tasks" };
-    let mut message = format!("chore(tasks): migrate {source} to {successor} ({tasks} {noun})");
+    with_id_body(
+        format!("chore(tasks): migrate {source} to {successor} ({tasks} {noun})"),
+        ids,
+    )
+}
+
+/// `subject`, then a blank line and `ids` wrapped at the subject width, in order.
+fn with_id_body(mut message: String, ids: &[String]) -> String {
     let mut line = String::new();
     let mut body = Vec::new();
     for id in ids {
@@ -1009,6 +1016,13 @@ pub fn migration_message(source: &str, successor: &str, tasks: usize, ids: &[Str
         message.push_str(&body.join("\n"));
     }
     message
+}
+
+/// A `tasks decay --apply` commit: the count in the subject, the ids in write order
+/// wrapped in the body.
+pub fn decay_message(ids: &[String]) -> String {
+    let noun = if ids.len() == 1 { "task" } else { "tasks" };
+    with_id_body(format!("chore(tasks): decay {} {noun}", ids.len()), ids)
 }
 
 /// The task ids a root's written paths belong to: `tasks/<id>.md` and
@@ -1065,9 +1079,11 @@ pub fn commit_written_report(warnings: &mut Vec<String>) -> Vec<Committed> {
 
 fn commit_written_result(warnings: &mut Vec<String>) -> (Vec<Committed>, BTreeSet<PathBuf>) {
     commit_drained(warnings, |verb, ids, projects| {
-        let title = match verb {
-            "add" | "feedback" => ids
-                .first()
+        // A feedback commit is titled by its report only when it holds that one record: a
+        // recurrence that also revived a decayed parent or prerequisite is not titled by it.
+        let titled = verb == "add" || (verb == "feedback" && ids.len() == 1);
+        let title = if titled {
+            ids.first()
                 .and_then(|id| crate::model::TaskId::parse(id).ok())
                 .and_then(|id| {
                     let project = projects
@@ -1075,8 +1091,9 @@ fn commit_written_result(warnings: &mut Vec<String>) -> (Vec<Committed>, BTreeSe
                         .find(|project| project.prefix == id.prefix)?;
                     project.read_task(&id).ok()
                 })
-                .map(|task| task.title),
-            _ => None,
+                .map(|task| task.title)
+        } else {
+            None
         };
         message(verb, ids, title.as_deref())
     })
@@ -1092,6 +1109,20 @@ pub fn commit_migration(
 ) -> BTreeSet<PathBuf> {
     commit_drained(warnings, |_, ids, _| {
         migration_message(source, successor, tasks, ids)
+    })
+    .1
+}
+
+/// `commit_written` for `decay --apply`: each working tree's ids in `order`, the order
+/// the run wrote them (`decay_message`).
+pub fn commit_decay(warnings: &mut Vec<String>, order: &[String]) -> BTreeSet<PathBuf> {
+    commit_drained(warnings, |_, ids, _| {
+        let ordered: Vec<String> = order
+            .iter()
+            .filter(|id| ids.contains(id))
+            .cloned()
+            .collect();
+        decay_message(&ordered)
     })
     .1
 }
@@ -1323,6 +1354,23 @@ mod tests {
         );
         assert_eq!(lines.next(), Some(""));
         let body: Vec<&str> = lines.collect();
+        assert!(body.iter().all(|line| line.chars().count() <= SUBJECT_MAX));
+        assert_eq!(body.join(" ").split(' ').collect::<Vec<_>>(), ids);
+    }
+
+    #[test]
+    fn a_decay_message_counts_in_its_subject_and_lists_ids_in_write_order() {
+        assert_eq!(
+            decay_message(&["aa-000002".into()]),
+            "chore(tasks): decay 1 task\n\naa-000002"
+        );
+        let ids: Vec<String> = (0..40).rev().map(|n| format!("aa-{n:06x}")).collect();
+        let message = decay_message(&ids);
+        let mut lines = message.lines();
+        assert_eq!(lines.next(), Some("chore(tasks): decay 40 tasks"));
+        assert_eq!(lines.next(), Some(""));
+        let body: Vec<&str> = lines.collect();
+        assert!(body.len() > 1);
         assert!(body.iter().all(|line| line.chars().count() <= SUBJECT_MAX));
         assert_eq!(body.join(" ").split(' ').collect::<Vec<_>>(), ids);
     }

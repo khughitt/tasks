@@ -1067,3 +1067,26 @@ fn retire_cmd_names_a_worktree_whose_commit_predates_the_records() {
     let detail = error_detail(&out);
     assert!(detail.contains("has no tasks at its commit"), "{detail}");
 }
+
+#[test]
+fn retire_cmd_and_unretire_keep_the_decay_opt_out() {
+    let mut env = TestEnv::new();
+    let old = env.init("old");
+    env.init("new");
+    let config = old.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[decay]\nenabled = false\n")).unwrap();
+    let decay = || {
+        let written: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        written["decay"]["enabled"].as_bool()
+    };
+    env.json(
+        &old,
+        &["retire", "--successor", "new", "--reason", "superseded"],
+    );
+    assert_eq!(decay(), Some(false));
+    env.json(&old, &["unretire"]);
+    assert_eq!(decay(), Some(false));
+    env.json(&old, &["add", "N", "-p", "2"]);
+}

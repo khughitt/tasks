@@ -9,6 +9,7 @@ pub mod check;
 pub mod claims;
 pub mod commit;
 mod context;
+mod decay;
 pub mod decision;
 pub mod dep;
 pub mod doc;
@@ -43,6 +44,7 @@ pub mod rename;
 mod resolver;
 pub mod retained;
 pub mod retire;
+pub(crate) mod revive;
 pub mod root;
 pub mod sample;
 pub mod show;
@@ -362,6 +364,17 @@ fn dispatch(
                 paint_tags,
             )
         }
+        Command::Revive { ids } => revive::run(dir, host.clone(), &ids),
+        Command::Decay {
+            scope,
+            lifetime,
+            apply,
+        } => decay::run(
+            open_read_ctx(dir, &scope, host.clone())?,
+            dir,
+            &lifetime,
+            apply,
+        ),
         Command::Lanes {
             without,
             max_complexity,
@@ -659,6 +672,7 @@ fn dispatch(
                 recur,
                 new,
                 attribution,
+                &start_dir(dir)?,
             )
         }
     }

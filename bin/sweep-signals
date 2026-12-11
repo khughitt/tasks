@@ -178,6 +178,12 @@ def closing_stamp(row):
     return ""
 
 
+def is_closed(task):
+    """Settled: done, or dropped without the `decayed` tag (a decayed task satisfies nothing)."""
+    status = task.get("status")
+    return status == "done" or (status == "dropped" and "decayed" not in task.get("tags", []))
+
+
 def words(title):
     return set(WORD.findall(title.lower())) - STOPWORDS
 
@@ -350,10 +356,10 @@ def sweep(args):
             return None
         if target["status"] == "moved":
             dest = s.follow(local_id, strict=True)
-            if dest is None or dest.get("status") not in ("done", "dropped"):
+            if dest is None or not is_closed(dest):
                 return None
             return closing_stamp(dest) or None
-        if target["status"] in ("done", "dropped"):
+        if is_closed(target):
             return closing_stamp(target) or None
         return None
 
@@ -386,7 +392,7 @@ def sweep(args):
             else:
                 dest = s.follow(cid, strict=False)
                 stamp = (closing_stamp(dest) or None
-                         if dest is not None and dest.get("status") in ("done", "dropped")
+                         if dest is not None and is_closed(dest)
                          else None)
             if stamp is not None and stamp > row_updated:
                 cited.add(cid)
@@ -402,7 +408,7 @@ def sweep(args):
             elif dstatus in ("done", "dropped", "moved"):
                 dest = s.follow(did, strict=(did in by_id))
                 stamp = (closing_stamp(dest) or None
-                         if dest is not None and dest.get("status") in ("done", "dropped")
+                         if dest is not None and is_closed(dest)
                          else None)
             else:
                 stamp = None

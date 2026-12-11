@@ -73,6 +73,8 @@ impl Output {
             Output::Export(o) => OutputMeta::plain(&o.warnings),
             Output::Next(o) => OutputMeta::priority(&o.warnings),
             Output::Recent(o) => OutputMeta::themed(&o.warnings),
+            Output::Decay(o) => OutputMeta::plain(&o.warnings),
+            Output::Revive(o) => OutputMeta::plain(&o.warnings),
             Output::List(o) => OutputMeta::priority(&o.warnings),
             Output::Pending(o) => OutputMeta::plain(&o.warnings),
             Output::Decision(o) => OutputMeta::plain(&o.warnings),
@@ -138,6 +140,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Ready { .. }
         | Command::Next { .. }
         | Command::Recent(_)
+        | Command::Decay { .. }
         | Command::Sample { .. }
         | Command::Blockers(_)
         | Command::Graph { .. }
@@ -156,6 +159,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Identity { .. }
         | Command::Rename { .. }
         | Command::Move { .. }
+        | Command::Revive { .. }
         | Command::Migrate { .. }
         | Command::Unregister { .. }
         | Command::Retire { .. }

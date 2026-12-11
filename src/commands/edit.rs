@@ -106,6 +106,14 @@ pub fn check_invariants(original: &Task, edited: &Task) -> Result<()> {
                 .into(),
         ));
     }
+    let tagged = |task: &Task| task.tags.iter().any(|tag| tag == crate::decayed::TAG);
+    if tagged(edited) && !tagged(original) {
+        return Err(super::reserved_decayed_tag());
+    }
+    if crate::decayed::is_decayed(original) && (edited.status != original.status || !tagged(edited))
+    {
+        return Err(decayed_exit_refused(&original.id));
+    }
     // The anchor is stamped by a completion and by nothing else. Clearing it is allowed,
     // because clearing the cadence has to clear it; setting or moving it would move the
     // schedule with no occurrence behind it.
@@ -115,6 +123,33 @@ pub fn check_invariants(original: &Task, edited: &Task) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// A decayed record leaves that state only through `tasks revive`, or by `--rm-tag
+/// decayed`, which confirms the drop (§3 of the task lifetimes design).
+fn decayed_exit_refused(id: &TaskId) -> Error {
+    Error::Validation(format!(
+        "{id} is decayed; restore it with `tasks revive {id}`, or confirm the drop with \
+         `tasks edit {id} --rm-tag decayed`"
+    ))
+}
+
+/// Whether this flag edit confirms a decay. On a decayed record the status guard reads
+/// the record as loaded, so `--status` (other than `dropped`) and `--no-tags` refuse, and
+/// so does `--rm-tag decayed` combined with any `--status`.
+fn confirms_decay(original: &Task, args: &EditArgs) -> Result<bool> {
+    if !crate::decayed::is_decayed(original) {
+        return Ok(false);
+    }
+    let status = args.status.as_deref().map(Status::parse).transpose()?;
+    let confirms = args.rm_tags.iter().any(|tag| tag == crate::decayed::TAG);
+    if status.is_some_and(|to| to != Status::Dropped)
+        || args.no_tags
+        || (confirms && status.is_some())
+    {
+        return Err(decayed_exit_refused(&original.id));
+    }
+    Ok(confirms)
 }
 
 /// Current contract (docs/task-model.md): the one change the editor may make to notes is removing trailing spaces and
@@ -222,6 +257,7 @@ pub fn run(mut ctx: Ctx, id: String, args: EditArgs) -> Result<Output> {
 
     let mut task = load(&mut ctx, &id)?;
     let original = task.clone();
+    let confirms_decay = confirms_decay(&original, &args)?;
     let original_needs = task.needs.clone();
     let was_lane = task.lane;
     if let Some(title) = args.title {
@@ -497,6 +533,10 @@ pub fn run(mut ctx: Ctx, id: String, args: EditArgs) -> Result<Output> {
     }
     if let Some(warning) = pause_warning(&task, was_lane) {
         ctx.warnings.push(warning);
+    }
+    if confirms_decay {
+        let owner = super::owner_name(&ctx.project)?;
+        super::append_stamped_note(&mut ctx, &mut task, &owner, crate::decayed::CONFIRMED)?;
     }
     let explicit_ref_handles: Vec<String> = args
         .fields

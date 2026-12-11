@@ -1146,3 +1146,46 @@ fn twins_compare_long_title() {
     assert_eq!(row(&rows, &a)["twins"], b);
     assert_eq!(row(&rows, &b)["twins"], a);
 }
+
+#[test]
+fn sweep_signals_reads_a_decayed_record_as_open() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let bb = env.init("bb");
+
+    let local = add(&env, &dir, "Local prerequisite", "x");
+    common::decayed::decay_record(&dir, &local);
+    let foreign = add(&env, &bb, "Foreign prerequisite", "x");
+    common::decayed::decay_record(&bb, &foreign);
+
+    let mut waiting = Vec::new();
+    for dependency in [&local, &foreign] {
+        let id = id_of(env.json(
+            &dir,
+            &[
+                "add",
+                "Waits on a decayed task",
+                "--status",
+                "todo",
+                "--depends",
+                dependency,
+            ],
+        ));
+        backdate(&dir, &id);
+        let cites = add(
+            &env,
+            &dir,
+            "Cites a decayed task",
+            &format!("See {dependency}."),
+        );
+        backdate(&dir, &cites);
+        waiting.push((id, cites));
+    }
+
+    let (code, rows, stderr) = ledger(&env, &dir);
+    assert_eq!(code, 0, "{stderr}");
+    for (id, cites) in &waiting {
+        assert_eq!(row(&rows, id)["deps_closed"], "false", "{id}");
+        assert_eq!(row(&rows, cites)["cited_closed"], "", "{cites}");
+    }
+}
