@@ -1475,7 +1475,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[command(flatten)]
         without: WithoutArgs,
     },
-    /// Report open tasks past their lifetime with no attention.
+    /// Report open tasks past their lifetime with no attention, and decay them with --apply.
     Decay {
         #[command(flatten)]
         scope: ScopeArgs,
@@ -1485,6 +1485,13 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         /// Decay the tasks the report lists, in one commit per working tree.
         #[arg(long)]
         apply: bool,
+    },
+    /// Restore decayed tasks to the status they decayed from.
+    Revive {
+        /// The decayed tasks to restore, with the decayed ancestors and prerequisites they
+        /// need.
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
     },
     /// Each open lane: its guidance, its state, and the step it could take now.
     Lanes {
@@ -1936,6 +1943,7 @@ impl Command {
             Command::Move { .. } => "move",
             Command::Migrate { .. } => "migrate",
             Command::Decay { apply: true, .. } => "decay",
+            Command::Revive { .. } => "revive",
             _ => return None,
         })
     }

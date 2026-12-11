@@ -44,6 +44,7 @@ pub mod rename;
 mod resolver;
 pub mod retained;
 pub mod retire;
+pub(crate) mod revive;
 pub mod root;
 pub mod sample;
 pub mod show;
@@ -363,6 +364,7 @@ fn dispatch(
                 paint_tags,
             )
         }
+        Command::Revive { ids } => revive::run(dir, host.clone(), &ids),
         Command::Decay {
             scope,
             lifetime,

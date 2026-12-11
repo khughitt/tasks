@@ -109,6 +109,25 @@ fn decay_lines(out: &crate::decay::report::DecayReport) -> String {
     lines.join("\n")
 }
 
+fn revive_lines(out: &crate::decay::report::ReviveReport) -> String {
+    let mut lines = Vec::new();
+    if out.revived.is_empty() {
+        lines.push("nothing revived".to_string());
+    }
+    for r in &out.revived {
+        lines.push(format!(
+            "{}  revived to {} ({})",
+            r.id,
+            r.status.as_str(),
+            r.reason
+        ));
+    }
+    for l in &out.left_decayed {
+        lines.push(format!("{}  left decayed under {}", l.id, l.parent));
+    }
+    lines.join("\n")
+}
+
 fn event_counts(events: &std::collections::BTreeMap<&str, usize>) -> String {
     events
         .iter()
@@ -1022,6 +1041,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         ),
         Output::Recent(o) => recent_lines(o, painter, layout.width),
         Output::Decay(o) => decay_lines(o),
+        Output::Revive(o) => revive_lines(o),
         Output::List(o) => {
             let table = match &o.sections {
                 None => task_table(&o.tasks, o.date, painter, layout),

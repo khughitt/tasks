@@ -7,6 +7,7 @@ mod common;
 mod apply;
 mod projects;
 mod report;
+mod revive;
 mod satisfaction;
 mod state;
 mod views;

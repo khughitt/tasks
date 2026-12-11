@@ -5,6 +5,7 @@ pub(crate) mod fixture;
 pub(crate) mod lifetimes;
 pub(crate) mod order;
 pub(crate) mod report;
+pub(crate) mod restore;
 pub(crate) mod select;
 pub(crate) mod trend;
 pub(crate) mod write;

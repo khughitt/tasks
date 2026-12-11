@@ -86,6 +86,29 @@ pub(crate) struct Applied {
     pub(crate) warnings: Vec<String>,
 }
 
+/// `tasks revive`'s report (§7 of the task lifetimes design).
+#[derive(Serialize)]
+pub(crate) struct ReviveReport {
+    pub(crate) revived: Vec<RevivedRow>,
+    pub(crate) left_decayed: Vec<LeftRow>,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// A task revived, with the status it returned to and why it was in the set.
+#[derive(Serialize)]
+pub(crate) struct RevivedRow {
+    pub(crate) id: TaskId,
+    pub(crate) status: Status,
+    pub(crate) reason: &'static str,
+}
+
+/// A decayed child left decayed under a revived parent.
+#[derive(Serialize)]
+pub(crate) struct LeftRow {
+    pub(crate) id: TaskId,
+    pub(crate) parent: TaskId,
+}
+
 #[derive(Serialize)]
 pub(crate) struct ProjectRow {
     pub(crate) prefix: String,
