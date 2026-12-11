@@ -1482,6 +1482,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         /// This run's lifetime for a class, as <class>=<Nd|Nw> (repeatable).
         #[arg(long, value_name = "CLASS=INTERVAL")]
         lifetime: Vec<String>,
+        /// Decay the tasks the report lists, in one commit per working tree.
+        #[arg(long)]
+        apply: bool,
     },
     /// Each open lane: its guidance, its state, and the step it could take now.
     Lanes {
@@ -1932,6 +1935,7 @@ impl Command {
             Command::Feedback { .. } => "feedback",
             Command::Move { .. } => "move",
             Command::Migrate { .. } => "migrate",
+            Command::Decay { apply: true, .. } => "decay",
             _ => return None,
         })
     }

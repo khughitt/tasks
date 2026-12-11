@@ -935,6 +935,7 @@ options = [
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
   { names = ["--lifetime"], value = "string", repeatable = true },
+  { names = ["--apply"], value = "none" },
 ]
 
 [[cli.tasks.commands]]

@@ -79,7 +79,7 @@ pub(crate) fn event(name: &str, phase: &str) -> Result<()> {
         let elapsed = START.get_or_init(Instant::now).elapsed().as_nanos();
         let barrier = matches!(
             name,
-            "inspection" | "prechecked" | "before_write" | "readback"
+            "inspection" | "prechecked" | "before_write" | "readback" | "decay_scanned"
         );
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut bytes = serde_json::to_vec(

@@ -2,52 +2,16 @@
 //! retained exemption read from git, and that a dry run writes nothing (§7 of the task
 //! lifetimes design).
 
-use crate::common::{TestEnv, git, git_fixture};
+use super::projects::*;
+use crate::common::{TestEnv, git};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Every planted record is created 2026-09-01 and has no later attention, so it is past
-/// every built-in lifetime.
-const PLANTED: &str = "2026-09-01T00:00:00Z";
-
-/// Plants a record and commits it: the retained clearance reads committed records, and
-/// one never committed stays exempt (Ruling 5).
-fn plant(
-    dir: &Path,
-    id: &str,
-    status: &str,
-    tags: &[&str],
-    frontmatter: &str,
-    notes: &[(&str, &str)],
-) {
-    crate::common::decayed::plant(dir, id, status, tags, frontmatter, notes);
-    git(dir, &["add", "tasks"]);
-    git(dir, &["commit", "-qm", &format!("plant {id}")]);
-}
-
-fn stale(dir: &Path, id: &str, tags: &[&str], frontmatter: &str) {
-    plant(dir, id, "todo", tags, frontmatter, &[]);
-}
-
-fn workspace() -> (TestEnv, tempfile::TempDir, PathBuf) {
-    let ws = tempfile::tempdir().unwrap();
-    let root = ws.path().canonicalize().unwrap();
-    (TestEnv::new(), ws, root)
-}
 
 fn decay(env: &TestEnv, dir: &Path, args: &[&str]) -> Value {
     let mut all = vec!["decay"];
     all.extend_from_slice(args);
     env.json(dir, &all)
-}
-
-fn ids(rows: &Value) -> Vec<String> {
-    rows.as_array()
-        .unwrap_or_else(|| panic!("not an array: {rows}"))
-        .iter()
-        .map(|row| row["id"].as_str().unwrap().to_string())
-        .collect()
 }
 
 fn keys(value: &Value) -> Vec<&str> {
@@ -330,44 +294,6 @@ fn decay_dry_run_changes_no_file_under_the_home() {
 
 /// A project in its own git repository with `[git] commit = true`, its records
 /// committed, as the retained tests build them.
-fn git_project(env: &TestEnv, root: &Path, prefix: &str) -> PathBuf {
-    let dir = root.join(prefix);
-    std::fs::create_dir_all(&dir).unwrap();
-    git(&dir, &["init", "-q", "-b", "main"]);
-    git_fixture::assert_repo(env.home.path(), &dir);
-    std::fs::write(dir.join("README.md"), format!("{prefix}\n")).unwrap();
-    git(&dir, &["add", "README.md"]);
-    git(&dir, &["commit", "-qm", "seed"]);
-    env.json(&dir, &["init", "--prefix", prefix]);
-    let cfg = dir.join("tasks/.config.toml");
-    let mut doc: toml::Value = toml::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
-    doc.as_table_mut().unwrap().insert(
-        "git".into(),
-        toml::Value::Table(toml::map::Map::from_iter([(
-            "commit".into(),
-            toml::Value::Boolean(true),
-        )])),
-    );
-    std::fs::write(&cfg, toml::to_string(&doc).unwrap()).unwrap();
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "-qm", "enable git commit"]);
-    dir
-}
-
-fn kept(path: &str, next_owner: &str) -> Value {
-    json!({
-        "version": 1,
-        "host": "host-a",
-        "kind": "worktree",
-        "path": path,
-        "state": "kept",
-        "verification": "verified",
-        "purpose": "Retained worktree fixture",
-        "next_owner": next_owner,
-        "cleanup_trigger": "After target task completes"
-    })
-}
-
 fn warns_about(report: &Value, id: &str) -> bool {
     report["warnings"].as_array().unwrap().iter().any(|w| {
         let w = w.as_str().unwrap();

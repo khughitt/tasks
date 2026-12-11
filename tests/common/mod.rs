@@ -4,6 +4,7 @@ pub mod docs;
 pub mod git_fixture;
 pub mod hooks;
 pub mod multipart;
+pub mod observer;
 pub mod retained;
 pub mod retained_migration;
 use assert_cmd::Command;

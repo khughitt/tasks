@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use super::lifetimes::Lifetimes;
+use super::select::Due;
 use super::select::{Selection, Snapshot};
 use super::trend::{TrendRow, trend};
 use crate::model::{Status, TaskId};
@@ -57,6 +58,34 @@ pub(crate) struct SkippedRow {
     pub(crate) detail: String,
 }
 
+/// Why `--apply` did not write a task of the set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skip {
+    /// The decision under the lock was no longer `decay`.
+    Changed,
+    /// One of the goal's members was skipped.
+    MemberSkipped,
+    /// A guard refused the write, or its batch could not start.
+    Refused,
+}
+
+impl Skip {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Skip::Changed => "changed",
+            Skip::MemberSkipped => "member_skipped",
+            Skip::Refused => "refused",
+        }
+    }
+}
+
+pub(crate) struct Applied {
+    /// Each task written, with its status before and the decision that wrote it.
+    pub(crate) written: Vec<(TaskId, Status, Due)>,
+    pub(crate) skipped: Vec<(TaskId, Skip, String)>,
+    pub(crate) warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct ProjectRow {
     pub(crate) prefix: String,
@@ -73,18 +102,69 @@ pub(crate) fn dry_run(
     scope: &[String],
     lifetimes: Lifetimes,
     selection: Selection,
-    mut warnings: Vec<String>,
+    warnings: Vec<String>,
 ) -> DecayReport {
-    let in_scope = |prefix: &str| scope.iter().any(|p| p == prefix);
-    let mut tasks: Vec<TaskRow> = selection
+    let rows = selection
         .set
         .iter()
-        .filter_map(|(id, due)| {
+        .filter_map(|(id, due)| Some((id, snapshot.task(id)?.status, due)));
+    let tasks = task_rows(snapshot, rows);
+    build(
+        snapshot,
+        scope,
+        lifetimes,
+        selection,
+        tasks,
+        Vec::new(),
+        warnings,
+        false,
+    )
+}
+
+/// The report of an `--apply` run: `tasks` lists what it wrote, with the status before,
+/// and `skipped` what it decided afresh not to write; the projects and the trend read the
+/// records as written.
+pub(crate) fn applied(
+    snapshot: &Snapshot,
+    scope: &[String],
+    lifetimes: Lifetimes,
+    selection: Selection,
+    applied: Applied,
+    mut warnings: Vec<String>,
+) -> DecayReport {
+    let rows = applied
+        .written
+        .iter()
+        .map(|(id, before, due)| (id, *before, due));
+    let tasks = task_rows(snapshot, rows);
+    let mut skipped: Vec<SkippedRow> = applied
+        .skipped
+        .into_iter()
+        .map(|(id, skip, detail)| SkippedRow {
+            id,
+            reason: skip.as_str(),
+            detail,
+        })
+        .collect();
+    skipped.sort_by(|a, b| a.id.cmp(&b.id));
+    warnings.extend(applied.warnings);
+    build(
+        snapshot, scope, lifetimes, selection, tasks, skipped, warnings, true,
+    )
+}
+
+/// Rows by project, then oldest attention first.
+fn task_rows<'a>(
+    snapshot: &Snapshot,
+    rows: impl Iterator<Item = (&'a TaskId, Status, &'a super::select::Due)>,
+) -> Vec<TaskRow> {
+    let mut tasks: Vec<TaskRow> = rows
+        .filter_map(|(id, status, due)| {
             let task = snapshot.task(id)?;
             Some(TaskRow {
                 id: id.clone(),
                 title: task.title.clone(),
-                status: task.status,
+                status,
                 class: due.class.as_str(),
                 last_attention: crate::time::format(due.last_attention),
                 age_days: due.age_days,
@@ -95,6 +175,21 @@ pub(crate) fn dry_run(
     tasks.sort_by(|a, b| {
         (&a.id.prefix, &a.last_attention, &a.id).cmp(&(&b.id.prefix, &b.last_attention, &b.id))
     });
+    tasks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(
+    snapshot: &Snapshot,
+    scope: &[String],
+    lifetimes: Lifetimes,
+    selection: Selection,
+    tasks: Vec<TaskRow>,
+    skipped: Vec<SkippedRow>,
+    mut warnings: Vec<String>,
+    applied: bool,
+) -> DecayReport {
+    let in_scope = |prefix: &str| scope.iter().any(|p| p == prefix);
     let mut held: Vec<HeldRow> = selection
         .held
         .into_iter()
@@ -144,13 +239,13 @@ pub(crate) fn dry_run(
     }
     warnings.extend(selection.warnings);
     DecayReport {
-        applied: false,
+        applied,
         now: crate::time::format(snapshot.now()),
         lifetimes,
         tasks,
         held,
         exempt,
-        skipped: Vec::new(),
+        skipped,
         projects,
         unreachable,
         trend: trend(&scoped, snapshot.now()),

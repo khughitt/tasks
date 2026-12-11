@@ -99,6 +99,23 @@ pub(crate) enum Decision {
     Decay(Due),
 }
 
+impl Decision {
+    /// The decision in words, for a skip's `detail`.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Decision::NotCandidate => "no longer a candidate".into(),
+            Decision::WithinLifetime => "within its lifetime".into(),
+            Decision::Exempt(reason) => format!("exempt: {}", reason.as_str()),
+            Decision::Held {
+                by,
+                holder: Some(holder),
+            } => format!("held by {} {holder}", by.as_str()),
+            Decision::Held { by, holder: None } => format!("held by {}", by.as_str()),
+            Decision::Decay(_) => "decays".into(),
+        }
+    }
+}
+
 /// The custody evaluation's answer for one candidate (Ruling 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Clearance {
@@ -120,9 +137,7 @@ enum Closeout {
 
 /// Where clearances come from: the live custody evaluation, or given answers in tests.
 enum Custody {
-    Live {
-        opened: BTreeMap<String, Project>,
-    },
+    Live,
     #[cfg(test)]
     Given(BTreeMap<TaskId, Clearance>),
 }
@@ -139,6 +154,8 @@ pub(crate) struct Snapshot {
     target: Vec<Option<usize>>,
     /// Prefix of each scanned project to whether decay is enabled there.
     enabled: BTreeMap<String, bool>,
+    /// Each scanned project, by prefix; empty in tests built from parts.
+    opened: BTreeMap<String, Project>,
     unreachable: Vec<String>,
     claims: ClaimSnapshot,
     attention: AttentionIndex,
@@ -174,9 +191,10 @@ impl Snapshot {
         Ok(Snapshot::build(
             registry.clone(),
             scans,
+            opened,
             claims,
             unreachable,
-            Custody::Live { opened },
+            Custody::Live,
             now,
         ))
     }
@@ -194,6 +212,7 @@ impl Snapshot {
         Snapshot::build(
             registry,
             scans,
+            BTreeMap::new(),
             claims,
             Vec::new(),
             Custody::Given(clearances),
@@ -204,6 +223,7 @@ impl Snapshot {
     fn build(
         registry: Registry,
         scans: Vec<(String, bool, Vec<Task>)>,
+        opened: BTreeMap<String, Project>,
         claims: ClaimSnapshot,
         unreachable: Vec<String>,
         custody: Custody,
@@ -215,11 +235,41 @@ impl Snapshot {
             enabled.insert(prefix, on);
             all.extend(tasks);
         }
+        let attention = AttentionIndex::of_scan(&[], &registry, now);
+        let mut snapshot = Snapshot {
+            registry,
+            now,
+            all,
+            by_id: HashMap::new(),
+            target: Vec::new(),
+            enabled,
+            opened,
+            unreachable,
+            claims,
+            attention,
+            dependents: Vec::new(),
+            children: Vec::new(),
+            wakers: Vec::new(),
+            custody,
+            clearances: RefCell::new(BTreeMap::new()),
+            closeouts: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            evaluated: RefCell::new(Vec::new()),
+        };
+        snapshot.derive();
+        snapshot
+    }
+
+    /// Recomputes what the scans determine (the id index, moves, inverse edges and last
+    /// attention) and forgets every cached clearance and closeout.
+    fn derive(&mut self) {
+        let registry = &self.registry;
+        let all = &self.all;
         let mut by_id = HashMap::with_capacity(all.len());
         for (i, task) in all.iter().enumerate() {
             by_id.insert(registry.canonical_id(&task.id), i);
         }
-        let target = crate::activity::precompute_move_targets(&all, &registry, &by_id);
+        let target = crate::activity::precompute_move_targets(all, registry, &by_id);
         let resolve = |id: &TaskId| {
             by_id
                 .get(&registry.canonical_id(id))
@@ -248,26 +298,100 @@ impl Snapshot {
                 }
             }
         }
-        let attention = AttentionIndex::of_scan(&all, &registry, now);
-        Snapshot {
-            registry,
-            now,
-            all,
-            by_id,
-            target,
-            enabled,
-            unreachable,
-            claims,
-            attention,
-            dependents,
-            children,
-            wakers,
-            custody,
-            clearances: RefCell::new(BTreeMap::new()),
-            closeouts: RefCell::new(HashMap::new()),
-            #[cfg(test)]
-            evaluated: RefCell::new(Vec::new()),
+        self.attention = AttentionIndex::of_scan(all, registry, self.now);
+        self.by_id = by_id;
+        self.target = target;
+        self.dependents = dependents;
+        self.children = children;
+        self.wakers = wakers;
+        self.clearances.borrow_mut().clear();
+        self.closeouts.borrow_mut().clear();
+    }
+
+    /// Scans `project` again (under the caller's lock) in place of its earlier scan.
+    pub(crate) fn refresh_project(&mut self, project: &Project) -> Result<()> {
+        let tasks = project.scan()?;
+        self.all.retain(|task| task.id.prefix != project.prefix);
+        self.all.extend(tasks);
+        self.enabled
+            .insert(project.prefix.clone(), project.decay_enabled);
+        self.opened.insert(project.prefix.clone(), project.clone());
+        self.derive();
+        Ok(())
+    }
+
+    /// Reads each of `ids` again from its project, in place of its earlier copy.
+    pub(crate) fn refresh_tasks(&mut self, ids: &BTreeSet<TaskId>) -> Result<()> {
+        for id in ids {
+            let i = self
+                .by_id
+                .get(id)
+                .copied()
+                .ok_or_else(|| Error::TaskNotFound(id.to_string()))?;
+            let project = self
+                .opened
+                .get(&self.all[i].id.prefix)
+                .ok_or_else(|| Error::Validation(format!("project {} is not open", id.prefix)))?;
+            self.all[i] = project.read_task(&self.all[i].id)?;
         }
+        self.derive();
+        Ok(())
+    }
+
+    /// Records the copy of a task this run wrote. Its links are unchanged, so only the
+    /// closeouts that may read its status are forgotten.
+    pub(crate) fn record_written(&mut self, task: Task) {
+        if let Some(&i) = self.by_id.get(&self.registry.canonical_id(&task.id)) {
+            self.all[i] = task;
+            self.closeouts.borrow_mut().clear();
+        }
+    }
+
+    /// The members of goal `id`: its children and its pieces, moves followed.
+    pub(crate) fn members(&self, id: &TaskId) -> Vec<TaskId> {
+        let Some(i) = self.index(id) else {
+            return Vec::new();
+        };
+        let pieces = self.all[i]
+            .pieces
+            .iter()
+            .filter_map(|piece| self.index(piece));
+        self.children[i]
+            .iter()
+            .copied()
+            .chain(pieces)
+            .map(|j| self.id_of(j))
+            .collect()
+    }
+
+    /// The tasks that depend on `id`.
+    pub(crate) fn dependents_of(&self, id: &TaskId) -> Vec<TaskId> {
+        self.index(id)
+            .map(|i| self.dependents[i].iter().map(|&j| self.id_of(j)).collect())
+            .unwrap_or_default()
+    }
+
+    /// The tasks in other projects a decision on `id` reads: its dependents, children,
+    /// pieces and wakers, and the parent and prerequisites its last attention reads.
+    pub(crate) fn foreign_neighbours(&self, id: &TaskId) -> BTreeSet<TaskId> {
+        let Some(i) = self.index(id) else {
+            return BTreeSet::new();
+        };
+        let task = &self.all[i];
+        let wakers = self.wakers[i].iter().map(|&j| self.id_of(j));
+        let linked = task
+            .parent
+            .iter()
+            .chain(&task.depends)
+            .filter_map(|other| self.index(other))
+            .map(|j| self.id_of(j));
+        self.members(id)
+            .into_iter()
+            .chain(self.dependents_of(id))
+            .chain(wakers)
+            .chain(linked)
+            .filter(|other| other.prefix != id.prefix)
+            .collect()
     }
 
     pub(crate) fn now(&self) -> OffsetDateTime {
@@ -318,7 +442,7 @@ impl Snapshot {
         #[cfg(test)]
         self.evaluated.borrow_mut().push(id.clone());
         let answer = match &self.custody {
-            Custody::Live { opened } => self.evaluate(opened, id),
+            Custody::Live => self.evaluate(&self.opened, id),
             #[cfg(test)]
             Custody::Given(given) => given.get(id).cloned().unwrap_or(Clearance::Clear),
         };

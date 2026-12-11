@@ -363,10 +363,15 @@ fn dispatch(
                 paint_tags,
             )
         }
-        Command::Decay { scope, lifetime } => decay::run(
+        Command::Decay {
+            scope,
+            lifetime,
+            apply,
+        } => decay::run(
             open_read_ctx(dir, &scope, host.clone())?,
-            &start_dir(dir)?,
+            dir,
             &lifetime,
+            apply,
         ),
         Command::Lanes {
             without,
