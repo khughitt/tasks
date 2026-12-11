@@ -232,7 +232,8 @@ as valid state while hand-edited semantic drift remains diagnosable:
 ## Lifecycle
 
 Open states are `idea`, `todo`, `doing`, `blocked` and `shelved`. `done` and
-`dropped` are closed and satisfy dependencies. A `moved` record is an immutable
+`dropped` are closed and satisfy dependencies, except a
+[decayed record](#decayed-records), which satisfies nothing. A `moved` record is an immutable
 redirect to its successor, possibly through a chain; unresolved or cyclic chains
 are not completion.
 
@@ -243,7 +244,7 @@ are not completion.
 | `doing` | Open work item | Active or parked work (`started` set on first entry and kept across resume/reopen); forbids `defer` (`defer_status`), `reviewed` (`review_status`) and `wake_on` (`wake_status`); `check` warns `process_missing` when `process` is absent. |
 | `shelved` | Open work item | Entered only via `shelve`; `unshelve` returns to unreviewed `idea`. Only status allowing `wake_on` (`wake_status`) and the only status where `every` and `defer` may coexist (`defer_periodic`); here `defer` is a required review checkpoint, including on goals. Retained by ordinary `list`/`search` while omitted by pickers; remains open and holds dependents (`shelved_dep` warning). |
 | `done` | Closed work item | Sets `completed` and `closed` (`closed_status` elsewhere; `completed_stamp_on_open_task` warning if left on open work). With `every`, sets `last_done` and stays `done` on disk; once due (`last_done` absent or `last_done + every <= now`), `ready`/`next` offer the same ID again while `depends` stays `Satisfied` until `start` reopens it to `doing`. |
-| `dropped` | Closed work item | Sets `closed` (`completed` stays unset); satisfies `depends`; never becomes due under `every`. Requires closed local descendants at every depth, with no `--force` override. |
+| `dropped` | Closed work item | Sets `closed` (`completed` stays unset); satisfies `depends` unless tagged `decayed` ([decayed records](#decayed-records)); never becomes due under `every`. Requires closed local descendants at every depth, with no `--force` override. |
 | `moved` | Redirect tombstone | Entered only via `move`; immutable (`moved` refusal naming successor). Requires cross-project `moved_to` at parse time; forbids `closed` (`closed_status`), `pieces` (`piece_status`), `follows` (`follows_status`) and `related` (`related_status`). Retained `depends` and `plan` links are historical only. |
 
 Across open and closed work items, structural role and vocabulary add four
@@ -260,7 +261,8 @@ strict `YYYY-MM-DD`, due from `00:00:00Z` on that day, and setting it requires a
 future UTC date.
 
 Open states transition to other open states or close subject to command guards.
-Closed nonrecurring tasks reopen only to `todo`. `start` can take a `done`
+Closed nonrecurring tasks reopen only to `todo`, with one exception: `revive`
+returns a decayed task to the status it decayed from. `start` can take a `done`
 recurrence directly to `doing` for a new occurrence, including an early run.
 Reopening a done or dropped task appends a dated `reopened` note, preserving
 that transition after the closure timestamp is cleared.
@@ -279,6 +281,66 @@ strict timestamp comparison alone (`review` wake checks compare
 `closed >= reviewed_at`, while `defer` wake compares `defer > reviewed_at.date()`)
 or equate task age with blocking duration.
 
+### Decayed records
+
+A decayed record has `status: dropped` and the tag `decayed`; every rule below
+reads that one predicate. On any other status the tag has no effect, and
+`edit --rm-tag decayed` removes it as an ordinary tag. `tasks decay --apply`
+([user guide](user-guide.md#task-lifetimes-and-decay)) is the only writer that adds
+the tag: `add --tag decayed`, `edit --tag decayed` and an editor save that adds it
+refuse with `reserved_tag`. A decay applies the drop's status effects (`closed` set;
+`defer`, `reviewed` and `reviewed_at` cleared), adds the tag and, in place of the
+`dropped` lifecycle note, appends one receipt note in the same save, its `at` equal
+to `closed`:
+
+    decayed: was <idea|todo|blocked>; class <feedback|default|user>; lifetime <N>d; last attention <YYYY-MM-DD>
+
+A decayed record leaves that state in two ways only. `tasks revive <id>` returns
+it to the status its standing receipt names: `closed` is cleared, the tag removed,
+and the note `revived` appended in place of `reopened`; an idea returns unreviewed.
+`tasks edit <id> --rm-tag decayed` confirms the drop: it removes the tag and appends
+`decay confirmed`, after which the record is an ordinary dropped task that satisfies
+its dependents and reopens as any drop does. Every other write that would change a
+decayed record's status or tag refuses with `validation` and names both commands:
+`edit --status` to another status, `edit --no-tags`, `--rm-tag decayed` combined
+with `--status`, and an editor save that changes the status or removes the tag.
+Other field edits land.
+
+Four note texts are decay events: a receipt, `revived`, `decay confirmed` and
+`reopened`. Each entry point that takes note text from a caller (`note` and its
+`--stdin` lines, `attach --note`, `decision open --scope-verdict`, and the `done`,
+`drop` and `block` messages) refuses with `reserved_note` a text that, with
+trailing spaces and tabs removed, begins `decayed:` or is exactly `revived`,
+`decay confirmed` or `reopened`. Only the tracker's own transitions write them.
+
+Readers take these notes in note order across archived segments and the inline
+suffix, never by `at`, since a task can decay, revive and drop again within one
+second. A **receipt** matches the grammar above in full (its text renders back
+byte for byte); a **return** is a `revived` or `reopened` note.
+
+- An **ended decay event** is a return with the last receipt between the previous
+  return (or the first note) and it. A return with no receipt in that stretch is an
+  ordinary reopen or note.
+- A **standing receipt** exists only on a dropped record: a receipt after the last
+  return whose `at` equals `closed`. The tag is not read, so a confirmed drop keeps
+  its standing receipt; a `decay confirmed` note counts only after one.
+- Exactly one standing receipt is the record's standing decay event, and `revive`
+  reads the status to restore from it and from no other note. More than one is
+  ambiguous: `revive` refuses before writing, names the receipts and points to
+  `tasks edit <id> --rm-tag decayed` followed by `tasks edit <id> --status todo`.
+
+Any other note beginning `decayed:` is ordinary, as is a `decay confirmed` note with
+no standing receipt before it. The reading has two stated limits. A host on an
+older binary, or a hand edit, that writes both a receipt and a return can add a
+past decay to the trend; it cannot change what `revive` restores. An edit that
+removes or rewrites the only standing receipt is outside the guarantee: `revive`
+then finds none and refuses, pointing to the same two edits.
+
+A decay's `closed` stamp is not activity: `recent` records no `dropped` event for
+it, activity heat ignores it, and a decayed neighbour's `completed` and `closed`
+stamps count toward no task's last attention. Receipts are bookkeeping notes;
+`revived` and `decay confirmed` are transition notes.
+
 ## Relations
 
 Every task-to-task field normalizes spellings once with `Registry::canonical_id`
@@ -295,6 +357,24 @@ scope coverage differ by relation:
 | `related` | Citing task stores `0..*` informational IDs | Arbitrary cross-project citations | Auto-linking on write follows `moved_to` to live destinations; stored `show` `related_to` inspects the single hop | Outgoing single-hop lookup via scan + registry; no inverse view | Forbidden on `moved` (`related_status`); `check` warns `dangling_related` locally; never gates readiness, review or closure. |
 | `source` (task ID) | Task stores `0..1` opaque `source` string | Optional single citation when `source` parses as a registered-prefix `TaskId` | Single-hop display only; never rewritten or followed across moves | `show`/`next` `source_task` resolves via scan + registry; `list --source` compares literal strings | Unresolved task-id `source` warns on `show`/`next`; never gates execution or `check`. |
 | `moved_to` / `moved_from` | Tombstone stores `moved_to`; successor stores `moved_from` | Cross-project redirect chains (1-to-1 per hop) | Defines the redirect chain (`tombstone::follow` forward; `follows::identity_set` reciprocal) | Inspected across registered projects | `parse_physical` enforces `moved` iff cross-project `moved_to`; `check` errors `move_incomplete` on missing/non-reciprocal counterparts and warns `move_counterpart_unreachable`. |
+
+A decayed task satisfies nothing. Wherever the tracker asks whether a
+prerequisite, a wake target or a goal member is settled, a
+[decayed record](#decayed-records) answers as an open one does: one predicate,
+closed and not decayed, decides it. `dependency::verdict` returns `Open` for it, so
+readiness, `done`'s dependency check (its `open_dependencies` detail marks the entry
+`<id> (decayed: tasks revive <id>, or tasks edit <id> --rm-tag decayed)`), review
+waits, park waits and `blockers` (which judges an in-scope decayed prerequisite and
+shows it as an open one) all hold on it, and `migrate` reports it among a close
+decision's still-open dependencies. A decayed `wake_on` target does not wake its
+shelf, though the shelf's checkpoint still does, and `shelve` prints no "already
+closed" warning for one. A confirmed drop is settled when it was confirmed: compared with an idea's
+`reviewed_at`, it reads its `decay confirmed` stamp, not `closed`. `check` warns
+`decayed_dep` on an open task whose `depends` or `wake_on` names a decayed record,
+naming both remedies; dropping the edge settles it too. `tree --deps` keeps a
+decayed dependency target and its branch without `--all`, while a decayed child is
+pruned as a dropped one is. Display counts (`goals` progress, the `work` column,
+forest pruning, `graph`) read a decayed record as dropped.
 
 ## References and notes
 
@@ -522,9 +602,23 @@ open-only hold returns `open_descendants` when every holding member has an
 effective local path, or `open_goal_members` when a holding member needs a
 foreign path.
 
-Explicit force can waive direct, unresolved and open obligations for this
-transition. A successful forced goal completion names each applicable family
-in that order in `warnings`. Cycles, parse or read failures, write authority
+A decayed child or piece holds completion as an open member does: the walk enters
+it and its members, where a deliberately dropped subgoal stops the path, and
+records it apart. After `unresolved_goal_members`, `decayed_goal_members` names
+each decayed member as `<id> (decayed: tasks revive <id>, or tasks edit <id>
+--rm-tag decayed)`, followed by `; open members: ...` when open members also hold.
+A decayed direct prerequisite that is not a member holds through
+`open_dependencies`, marked the same way; a piece or a goal's own child that is
+also a dependency counts once, as a decayed member. `prime` withholds the
+closeout offer from a goal with a decayed member and says nothing; its warning
+about a goal held only by direct prerequisites names only those that are not
+decayed, and is left out when none remain. The `close_goal` action reports
+`decayed_member` for each decayed member.
+
+Explicit force can waive direct, unresolved, decayed and open obligations for
+this transition. A successful forced goal completion names each applicable family
+in that order in `warnings` (`<goal> forced completion: decayed members: ...`
+for decayed members). Cycles, parse or read failures, write authority
 and required outputs still prevent completion. Editor saves use ordinary
 completion. A previous force grants no waiver on a later transition.
 
@@ -595,6 +689,71 @@ Compatibility and drift checks separate three change axes:
   `curate-docs` passes audit commits touching governed modules after this file's
   last revision.
 
+### Decay and revive
+
+Decay adds three error codes: `reserved_tag` (a writer other than decay adds the
+`decayed` tag), `reserved_note` (a caller's note text is a decay event's text) and
+`decayed_goal_members` ([goal completion](#goal-completion)). A write that would
+take a decayed record out of that state, and every `revive` refusal, is a
+`validation` error naming its remedy. It adds the action reason codes
+`dependency_decayed` (in place of `dependency_open` for a decayed prerequisite) and
+`decayed_member` (on `close_goal`), each with `{"task": <id>}` evidence, and the
+`check` warning `decayed_dep`.
+
+`tasks decay` prints one report in both modes:
+
+```json
+{
+  "applied": false,
+  "now": "2026-12-10T12:00:00Z",
+  "lifetimes": {"feedback": "14d", "default": "30d", "user": "45d"},
+  "tasks": [{"id": "demo-0a1b2c", "title": "Example", "status": "idea", "class": "default",
+             "last_attention": "2026-10-02T09:00:00Z", "age_days": 69, "lifetime_days": 30}],
+  "held": [{"id": "demo-1b2c3d", "by": "dependent", "holder": "demo-3d4e5f"}],
+  "exempt": [{"id": "demo-4f5a6b", "reason": "priority"}],
+  "skipped": [{"id": "demo-5a6b7c", "reason": "changed", "detail": "held by dependent demo-3d4e5f"}],
+  "projects": [{"prefix": "demo", "open": 286, "decays": 1, "enabled": true}],
+  "unreachable": [],
+  "trend": [{"week": "2026-12-07", "created": 88, "closed": 83, "decayed": 1, "revived": 0, "open": 315}],
+  "warnings": []
+}
+```
+
+`lifetimes` echoes the intervals in effect as written (`2w` stays `2w`). `tasks`
+is ordered by project, then oldest `last_attention` first; `status` is the status
+before decay, `class` the lifetime class, `age_days` the whole days since last
+attention and `lifetime_days` the class lifetime in days. With `--apply`,
+`applied` is true and `tasks` lists what was written. `held[].by` is `dependent`,
+`child`, `piece`, `closeout`, `wake` or `cycle`; `holder` names the holding task
+(the shelf for `wake`) and is absent for `closeout` and `cycle`. `exempt[].reason`
+is `claim`, `park`, `decision`, `deferred`, `recurring`, `retained`, `keep`,
+`halt`, `lane` or `priority`. `held`, `exempt` and `skipped` sort by id. `skipped`
+is empty without `--apply`; its `reason` is `changed`, `member_skipped` or
+`refused`, and `detail` is free text naming the check or guard. `projects` has one
+row per scanned project in scope, with `open` counting its open tasks; a project
+that opted out has `"enabled": false` and no decays, and retired projects are left
+out. `unreachable` lists registered projects that could not be read. `trend` has
+eight rows, one per UTC week (Monday to Sunday) named by its Monday, oldest first,
+over the scope's records. A run with nothing to decay exits 0.
+
+`tasks revive <id>...` prints:
+
+```json
+{
+  "revived": [{"id": "demo-0a1b2c", "status": "todo", "reason": "requested"},
+              {"id": "demo-3d4e5f", "status": "todo", "reason": "prerequisite"}],
+  "left_decayed": [{"id": "demo-6b7c8d", "parent": "demo-0a1b2c"}],
+  "warnings": []
+}
+```
+
+`revived` is in write order; `status` is the status restored and `reason` is
+the first of `requested`, `ancestor` and `prerequisite` that applies.
+`left_decayed` lists each decayed child of a revived task that stays decayed, with
+that parent. `tasks feedback` keeps `action: "recurred"` when its recurrence
+revives a decayed feedback task, and adds the warning `revived <id> to <status>:
+this report recurs on it, and it had decayed`.
+
 
 ### Dependency tree
 
@@ -661,10 +820,18 @@ omits `owner` for an unassigned or unknown wait. Each array sorts by owner
   drop decision can advance downstream work. Other decision answers have
   subject-local impact unless the visible user park links their exact UUID.
 
+A [decayed](#decayed-records) prerequisite or piece is a closed connector: its
+edge stays, it has no row of its own, and nothing below it is walked; a decayed
+child is left out as a dropped one is. Neither is a blocking path, so the task
+waiting on it gets a structural wait row whose `kind` is the evaluator code. A decayed prerequisite gives `dependency_decayed` with text
+`Dependency <id> decayed · tasks revive <id>`; a decayed member gives the goal
+`decayed_member` with text `Member <id> decayed · tasks revive <id>, or tasks edit
+<id> --rm-tag decayed`.
+
 `coverage` contains `complete` and sorted `gaps` with the affected `subject`,
 `category` (`structural` or `host_evidence`) and supporting `source` evidence.
-Unresolved targets, directed cycles and unknown observations produce waits
-and gaps. An unresolved membership cites its declaring record, including a
+Unresolved targets, directed cycles, decayed prerequisites and members, and
+unknown observations produce waits and gaps. An unresolved membership cites its declaring record, including a
 done connector, and attributes its impact along the paths that reach it.
 Cyclic groups identify their involved task IDs. Scan warnings retain
 the dependency tree's meaning. A doing task with missing park and claim

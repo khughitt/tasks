@@ -13,6 +13,11 @@ Choose the procedure from the invocation. Each mode uses the root and commit rul
 - `/curate --all [--project <prefix>]` and `/curate --resume <sweep-task>` follow
   [sweep.md](sweep.md) with the verdicts in [maintenance.md](maintenance.md).
 
+Decayed tasks (dropped and tagged `decayed`) are outside every mode, a sweep included:
+they are closed, so no sample or sweep reads them, and a pass neither revives nor
+confirms one. `bin/sweep-signals` reads a decayed prerequisite or citation as not
+closed, so a decay run raises no drift signal. No pass runs `tasks decay --apply`.
+
 ## 2. One root per task
 
 `sample --project`, `--group`, and `--all-projects` read registered roots, but `show`,

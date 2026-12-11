@@ -1,6 +1,6 @@
 # tasks: task operations
 
-Part of the [tasks skill](SKILL.md). Read this file when you file anything but a plain scoped task (an idea, shelf, goal, lane, cross-project piece or recurrence), pass `--source`, `--agent`, `--follows` or a stamp, edit fields, needs or tags, append notes with `--stdin`, move or archive a record, change hierarchy or dependencies, or resolve an id collision.
+Part of the [tasks skill](SKILL.md). Read this file when you file anything but a plain scoped task (an idea, shelf, goal, lane, cross-project piece or recurrence), pass `--source`, `--agent`, `--follows` or a stamp, edit fields, needs or tags, append notes with `--stdin`, move or archive a record, change hierarchy or dependencies, resolve an id collision, run `tasks decay` or `tasks revive`, or a refusal or `check` finding names a decayed task.
 
 ## Editing fields
 
@@ -246,6 +246,42 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
   (`/curate`: random open tasks, one bounded maintenance pass each) or a whole-project
   sweep (`/curate --all`). Either may close stale and duplicate tasks. Never part of
   the session protocol.
+
+## Task lifetimes and decay
+
+An open task past its lifetime with no attention can be decayed: closed as `dropped`,
+tagged `decayed`, and restorable. See [task lifetimes](../../docs/user-guide.md#task-lifetimes-and-decay)
+for classes, attention, exemptions and holds.
+
+- `tasks decay` without `--apply` is a read: it writes, repairs and commits nothing, so
+  run it whenever the user wants to see what would decay. Run `tasks decay --apply` only
+  at the user's request, never on your own initiative. After an apply, read `skipped`
+  (`changed`, `member_skipped`, `refused`, each with a `detail`): a skip is not a failure,
+  and the run exits 0. `--apply` refuses while any registered project is unreachable.
+- To keep a task from decaying, tag it `keep` (`tasks edit <id> --tag keep`). A
+  `tasks note` on the task or a neighbour (its parent, children, prerequisites or
+  dependents) restarts its clock; a field edit that writes no note does not.
+- Only decay adds the `decayed` tag (`reserved_tag` otherwise), and only the tracker
+  writes the notes `decayed: ...`, `revived`, `decay confirmed` and `reopened`
+  (`reserved_note` otherwise): reword the note.
+- A decayed task satisfies nothing: its dependents wait, it wakes no shelf, and its goal
+  cannot complete. `check`'s `decayed_dep`, a `done` refusal that marks an entry
+  `(decayed: ...)`, `decayed_goal_members`, and the frontier's `dependency_decayed` and
+  `decayed_member` rows name such a task. Settle each by whether the work is still
+  wanted: `tasks revive <id>` restores it to the status it decayed from, with its decayed
+  ancestors and prerequisites; `tasks edit <id> --rm-tag decayed` confirms the drop, after
+  which it satisfies its dependents. Removing the edge (`tasks dep <id> --rm <ref>`)
+  settles a `decayed_dep` wait that is no longer intended.
+- `tasks edit <id> --status todo` and `--no-tags` refuse on a decayed task and name both
+  commands. A `revive` refusal names its own remedy: a done or deliberately dropped id
+  reopens with `tasks edit <id> --status todo`; a decayed record with no single standing
+  receipt is confirmed with `--rm-tag decayed`, then reopened; a member in a retired
+  project needs `tasks unretire` first, a project lifecycle change to raise with the user.
+- A failed `revive` write exits 1 after committing what landed; run the same command
+  again to finish. A revived goal's decayed children stay decayed (`left_decayed`).
+- `tasks feedback` revives a decayed feedback task the report recurs on (or one named by
+  `--recur`) and records the recurrence there, with a `revived <id> to <status>` warning;
+  `--new` files a separate report instead.
 
 ## Follows
 
