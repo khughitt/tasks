@@ -675,6 +675,19 @@ pub fn validate_line(field: &str, s: &str) -> Result<()> {
     }
     Ok(())
 }
+
+pub(crate) const TLDR_MISSING: &str = "Supply --tldr with a one-line description";
+
+pub(crate) fn validate_title_width(title: &str) -> Result<()> {
+    let cells = crate::ellipsis::display_cells(title);
+    if cells > 48 {
+        return Err(Error::TitleTooLong(format!(
+            "Title uses {cells} display cells (maximum 48). Shorten it and use --long-title for the full wording and --tldr for a one-line description."
+        )));
+    }
+    Ok(())
+}
+
 pub fn validate_owner(o: &str) -> Result<()> {
     validate_line("owner", o)?;
     if !o

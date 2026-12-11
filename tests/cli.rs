@@ -1960,6 +1960,8 @@ fn check_holds_feedback_tags_defined_on_feedback_records_in_an_accepting_project
     let args = [
         "add",
         "Report",
+        "--tldr",
+        "Report",
         "--status",
         "idea",
         "--tag",
@@ -1987,6 +1989,8 @@ fn check_holds_feedback_tags_defined_on_feedback_records_in_an_accepting_project
         &[
             "add",
             "Report two",
+            "--tldr",
+            "Report two",
             "--status",
             "idea",
             "--tag",
@@ -1998,7 +2002,9 @@ fn check_holds_feedback_tags_defined_on_feedback_records_in_an_accepting_project
     // Shared categories are known on any record. Origin exemptions still require feedback.
     env.json(
         &ai,
-        &["add", "Plain", "--tag", "friction", "--tag", "from:ai"],
+        &[
+            "add", "Plain", "--tldr", "Plain", "--tag", "friction", "--tag", "from:ai",
+        ],
     );
     let warnings = env.check(&ai)["warnings"].clone();
     let details: Vec<String> = warnings
@@ -2026,10 +2032,10 @@ fn tags_carry_the_dictionary_meaning_and_check_holds_open_work_to_it() {
     env.json(
         &sci,
         &[
-            "add", "A", "--tag", "testing", "--tag", "perf", "--tag", "question",
+            "add", "A", "--tldr", "A", "--tag", "testing", "--tag", "perf", "--tag", "question",
         ],
     );
-    env.json(&fam, &["add", "C", "--tag", "testing"]);
+    env.json(&fam, &["add", "C", "--tldr", "C", "--tag", "testing"]);
 
     // With no local dictionary, the bundled meaning is still visible.
     let advisory = env.json(&sci, &["tags"]);
@@ -2100,7 +2106,16 @@ fn tag_dictionary_distinguishes_advisory_and_empty_local_table_offline() {
     std::fs::remove_file(env.home.path().join(".config/tasks/projects.toml")).unwrap();
     let id = id_of(env.json(
         &dir,
-        &["add", "Plan", "--tag", "question", "--tag", "quarantine"],
+        &[
+            "add",
+            "Plan",
+            "--tldr",
+            "Plan",
+            "--tag",
+            "question",
+            "--tag",
+            "quarantine",
+        ],
     ));
     assert!(env.check(&dir)["warnings"].as_array().unwrap().is_empty());
 
@@ -3926,7 +3941,7 @@ fn pretty_tables_wrap_at_columns_but_piped_output_stays_line_oriented() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let long_title = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu";
-    id_of(env.json(&sci, &["add", long_title, "-p", "2"]));
+    legacy_title_fixture(&env, &sci, long_title, &[]);
 
     let wrapped = env
         .cmd(&sci)
@@ -3970,6 +3985,23 @@ fn pretty_tables_wrap_at_columns_but_piped_output_stays_line_oriented() {
         .unwrap();
     let json_without = env.cmd(&sci).args(["--json", "list"]).output().unwrap();
     assert_eq!(json_with.stdout, json_without.stdout);
+}
+
+fn legacy_title_fixture(
+    env: &TestEnv,
+    dir: &std::path::Path,
+    title: &str,
+    flags: &[&str],
+) -> String {
+    let mut args = vec!["add", "Legacy title fixture"];
+    args.extend_from_slice(flags);
+    let id = id_of(env.json(dir, &args));
+    let path = dir.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("title: Legacy title fixture", &format!("title: {title}"));
+    std::fs::write(&path, text).unwrap();
+    id
 }
 
 #[test]
@@ -6776,7 +6808,7 @@ fn check_reports_completed_stamp_on_an_open_record() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     write_project_color(&sci, "sci", "#2f9fb1");
-    let id = id_of(env.json(&sci, &["add", "T", "-p", "2"]));
+    let id = id_of(env.json(&sci, &["add", "T", "--tldr", "T", "-p", "2"]));
     env.json(&sci, &["done", &id, "landed"]);
     let path = sci.join(format!("tasks/{id}.md"));
     let text = std::fs::read_to_string(&path).unwrap();
@@ -6794,7 +6826,7 @@ fn check_reports_completed_stamp_on_an_open_record() {
     assert_eq!(warnings[0]["kind"], "completed_stamp_on_open_task");
     assert_eq!(warnings[0]["id"], id);
 
-    let dropped = id_of(env.json(&sci, &["add", "Dropped", "-p", "2"]));
+    let dropped = id_of(env.json(&sci, &["add", "Dropped", "--tldr", "Dropped", "-p", "2"]));
     env.json(&sci, &["done", &dropped, "landed"]);
     let path = sci.join(format!("tasks/{dropped}.md"));
     let text = std::fs::read_to_string(&path).unwrap();
@@ -7764,6 +7796,8 @@ fn check_passes_clean_repo_and_reports_drift() {
         &[
             "add",
             "A",
+            "--tldr",
+            "A",
             "--plan",
             "p",
             "--step",
@@ -7775,7 +7809,7 @@ fn check_passes_clean_repo_and_reports_drift() {
         .as_str()
         .unwrap()
         .to_string();
-    let b = env.json(&dir, &["add", "B", "--depends", &a])["id"]
+    let b = env.json(&dir, &["add", "B", "--tldr", "B", "--depends", &a])["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -8030,7 +8064,7 @@ fn check_prints_nothing_on_a_clean_repo_and_everything_otherwise() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");
     write_project_color(&dir, "sci", "#2f9fb1");
-    let a = env.json(&dir, &["add", "A"])["id"]
+    let a = env.json(&dir, &["add", "A", "--tldr", "A"])["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -8089,7 +8123,19 @@ fn check_warns_on_plan_headings_without_a_task() {
         "docs/plans/2026-09-03-unlinked.md",
         "### Task 1: nobody\n",
     );
-    let a = env.json(&dir, &["add", "A", "--plan", "p", "--step", "Task 1: one"])["id"]
+    let a = env.json(
+        &dir,
+        &[
+            "add",
+            "A",
+            "--tldr",
+            "A",
+            "--plan",
+            "p",
+            "--step",
+            "Task 1: one",
+        ],
+    )["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -8147,8 +8193,8 @@ fn check_nudges_a_depends_naming_a_retired_prefix() {
     write_project_color(&sci, "sci", "#2f9fb1");
     let fam = env.init("fam");
     write_project_color(&fam, "fam", "#2f9fb1");
-    let far = id_of(env.json(&fam, &["add", "Far", "-p", "2"]));
-    let here = id_of(env.json(&sci, &["add", "Here", "-p", "2"]));
+    let far = id_of(env.json(&fam, &["add", "Far", "--tldr", "Far", "-p", "2"]));
+    let here = id_of(env.json(&sci, &["add", "Here", "--tldr", "Here", "-p", "2"]));
     env.json(&sci, &["dep", &here, "--on", &far]);
     alias_registry(&env, "old", "fam");
 
@@ -8387,8 +8433,8 @@ fn check_warns_on_open_child_of_closed_parent() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");
     write_project_color(&dir, "sci", "#2f9fb1");
-    let a = id_of(env.json(&dir, &["add", "A"]));
-    let b = id_of(env.json(&dir, &["add", "B", "--parent", &a]));
+    let a = id_of(env.json(&dir, &["add", "A", "--tldr", "A"]));
+    let b = id_of(env.json(&dir, &["add", "B", "--tldr", "B", "--parent", &a]));
     env.json(&dir, &["done", &b]);
     env.json(&dir, &["done", &a]);
     env.json(&dir, &["edit", &b, "--status", "todo"]);
@@ -8960,6 +9006,8 @@ fn feedback_outside_every_project_reports_as_unregistered() {
             summary,
             "--category",
             "gap",
+            "--tldr",
+            summary,
         ];
         args.extend_from_slice(extra);
         env.json(nowhere.path(), &args)
@@ -9662,6 +9710,8 @@ fn feedback_accepts_every_registered_unretired_project_by_default() {
                 "x is slow",
                 "--category",
                 "friction",
+                "--tldr",
+                "Slow operation",
             ],
         );
         assert_eq!(out["action"], "created", "{out}");
@@ -10363,8 +10413,12 @@ fn project_colors_warn_instead_of_failing_on_another_projects_bad_config() {
 fn project_colors_reset_and_resume_on_wrapped_titles() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
-    let title = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu";
-    env.json(&sci, &["add", title, "--tag", "research"]);
+    legacy_title_fixture(
+        &env,
+        &sci,
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu",
+        &["--tag", "research"],
+    );
     write_project_color(&sci, "sci", "#123456");
     let run = |color| {
         let out = env
@@ -18860,7 +18914,7 @@ fn check_warns_on_an_open_plan_step_without_a_rating() {
             "Task 1: do it",
         ],
     ));
-    let plain = id_of(env.json(&sci, &["add", "Plain", "-p", "2"]));
+    let plain = id_of(env.json(&sci, &["add", "Plain", "--tldr", "Plain", "-p", "2"]));
     let v = env.check(&sci);
     let warnings = v["warnings"].as_array().unwrap();
     assert!(
@@ -28179,7 +28233,7 @@ fn every_table_view_fits_where_it_can_and_keeps_text_whole_where_it_cannot() {
         format!("A realistic title number {n} that runs long enough to need wrapping in a table")
     };
     for n in 0..4 {
-        let id = id_of(env.json(&sci, &["add", &title(n), "--size", "m"]));
+        let id = legacy_title_fixture(&env, &sci, &title(n), &["--size", "m"]);
         if n % 2 == 0 {
             env.json(&sci, &["start", &id]);
             env.json(&sci, &["park", &id, "finish §3", "--waiting-on", "user"]);
@@ -30098,7 +30152,7 @@ fn add_writes_one_stamped_creation_note() {
     for (vars, pair, root) in cases {
         let mut env = TestEnv::new();
         let dir = env.init("sci");
-        let out = add_with_env(&env, &dir, vars, &["add", "Created"]);
+        let out = add_with_env(&env, &dir, vars, &["add", "Created", "--tldr", "Created"]);
         let id = out["id"].as_str().unwrap();
         let shown = env.json(&dir, &["show", id])["task"].clone();
         let notes = shown["notes"].as_array().unwrap();
@@ -30668,6 +30722,8 @@ fn origin_survives_unknown_identity() {
         &[
             "add",
             "No identity",
+            "--tldr",
+            "No identity",
             "--origin",
             "user",
             "--origin-session",
@@ -30690,6 +30746,8 @@ fn origin_survives_unknown_identity() {
         ],
         &[
             "add",
+            "Conflicted",
+            "--tldr",
             "Conflicted",
             "--origin",
             "agent",

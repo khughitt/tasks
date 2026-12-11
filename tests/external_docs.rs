@@ -415,6 +415,8 @@ fn external_doc_check_reads_shared_plan_once_and_reports_drift() {
             &[
                 "add",
                 step,
+                "--tldr",
+                "External document fixture",
                 "--plan",
                 "stub:plan",
                 "--step",
@@ -459,6 +461,8 @@ fn external_doc_check_unreachable_is_a_warning_and_failure_is_cached() {
             &[
                 "add",
                 title,
+                "--tldr",
+                "External document fixture",
                 "--plan",
                 "stub:plan",
                 "--step",

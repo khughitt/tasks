@@ -12,10 +12,18 @@ pub fn tokens(title: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text feedback recurrence matches: the original report (`long_title`) when a
-/// title was shortened, else the title.
-pub fn match_text(task: &Task) -> &str {
-    task.long_title.as_deref().unwrap_or(&task.title)
+pub(crate) fn title_tokens(title: &str, long_title: Option<&str>) -> Vec<Vec<String>> {
+    std::iter::once(title)
+        .chain(long_title)
+        .map(tokens)
+        .filter(|words| !words.is_empty())
+        .collect()
+}
+
+pub(crate) fn matches_title(wanted: &[Vec<String>], task: &Task) -> bool {
+    title_tokens(&task.title, task.long_title.as_deref())
+        .iter()
+        .any(|words| wanted.contains(words))
 }
 
 pub fn jaccard(a: &[String], b: &[String]) -> f64 {
@@ -36,23 +44,20 @@ pub enum Match {
     None,
 }
 
-/// `candidates` are already filtered to open tasks tagged `feedback`. `summary` must have
-/// at least one token; the caller rejects empty ones, since `[] == []` would otherwise
-/// make every wordless summary an exact match for every other.
-pub fn find(summary: &str, candidates: &[Task]) -> Match {
-    let wanted = tokens(summary);
-    assert!(
-        !wanted.is_empty(),
-        "caller validates that the summary has tokens"
-    );
+/// `candidates` are open feedback tasks. Compare both title variants so a
+/// report can match before or after its original wording moves to `long_title`.
+pub fn find(wanted: &[Vec<String>], candidates: &[Task]) -> Match {
     let mut exact: Vec<&Task> = Vec::new();
     let mut ambiguous: Vec<(f64, &Task)> = Vec::new();
     for task in candidates {
-        let have = tokens(match_text(task));
-        if have == wanted {
+        let have = title_tokens(&task.title, task.long_title.as_deref());
+        if have.iter().any(|words| wanted.contains(words)) {
             exact.push(task);
         }
-        let score = jaccard(&wanted, &have);
+        let score = wanted
+            .iter()
+            .flat_map(|query| have.iter().map(move |words| jaccard(query, words)))
+            .fold(0.0_f64, f64::max);
         if score >= SIMILAR_THRESHOLD {
             ambiguous.push((score, task));
         }
@@ -149,20 +154,32 @@ mod tests {
     fn exact_versus_similar_versus_none() {
         let spec = feedback_task("tasks-000001", "check rejects missing spec");
         assert_eq!(
-            find("Check rejects MISSING spec!", std::slice::from_ref(&spec)),
+            find(
+                &title_tokens("Check rejects MISSING spec!", None),
+                std::slice::from_ref(&spec)
+            ),
             Match::Exact(spec.id.clone())
         );
-        match find("check rejects missing plan", std::slice::from_ref(&spec)) {
+        match find(
+            &title_tokens("check rejects missing plan", None),
+            std::slice::from_ref(&spec),
+        ) {
             Match::Ambiguous(candidates) => assert_eq!(candidates[0].0, spec.id),
             other => panic!("{other:?}"),
         }
         let twin = feedback_task("tasks-000002", "Check rejects missing spec");
-        match find("check rejects missing spec", &[spec.clone(), twin]) {
+        match find(
+            &title_tokens("check rejects missing spec", None),
+            &[spec.clone(), twin],
+        ) {
             Match::Ambiguous(candidates) => assert_eq!(candidates.len(), 2),
             other => panic!("two exact matches must not recur on their own: {other:?}"),
         }
         assert_eq!(
-            find("prime output is delightful", std::slice::from_ref(&spec)),
+            find(
+                &title_tokens("prime output is delightful", None),
+                std::slice::from_ref(&spec)
+            ),
             Match::None
         );
         let a: Vec<String> = tokens("check rejects missing spec");

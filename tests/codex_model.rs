@@ -174,7 +174,7 @@ fn no_thread_no_call() {
     let mut add = env.cmd(&dir);
     add.env("TASKS_AGENT", "claude-code/m")
         .env("TASKS_MODEL", "m")
-        .args(["add", "No thread"]);
+        .args(["add", "No thread", "--tldr", "Task attribution fixture"]);
     let (added, _, _) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -202,7 +202,7 @@ fn empty_thread_no_call() {
     add.env("CODEX_THREAD_ID", "")
         .env("TASKS_AGENT", "claude-code/m")
         .env("TASKS_MODEL", "m")
-        .args(["add", "Empty thread"]);
+        .args(["add", "Empty thread", "--tldr", "Task attribution fixture"]);
     let (added, _, _) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -228,7 +228,14 @@ fn explicit_agent_no_call() {
     install_canned_relay(&env, VERIFIED_WITH_EFFORT, 0);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Explicit", "--agent", "codex/x"]);
+    add.args([
+        "add",
+        "Explicit",
+        "--tldr",
+        "Task attribution fixture",
+        "--agent",
+        "codex/x",
+    ]);
     let (added, _, _) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -247,7 +254,12 @@ fn verified_with_effort() {
     install_canned_relay(&env, VERIFIED_WITH_EFFORT, 0);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Verified effort"]);
+    add.args([
+        "add",
+        "Verified effort",
+        "--tldr",
+        "Task attribution fixture",
+    ]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -277,7 +289,12 @@ fn verified_without_effort() {
     install_canned_relay(&env, VERIFIED_WITHOUT_EFFORT, 0);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Verified no effort"]);
+    add.args([
+        "add",
+        "Verified no effort",
+        "--tldr",
+        "Task attribution fixture",
+    ]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -306,7 +323,12 @@ fn other_harness_matching() {
     let mut add = codex_cmd(&env, &dir, false);
     add.env("TASKS_AGENT", "claude-code/claude-x")
         .env("TASKS_MODEL", "claude-x")
-        .args(["add", "Claude under Codex"]);
+        .args([
+            "add",
+            "Claude under Codex",
+            "--tldr",
+            "Task attribution fixture",
+        ]);
     let (added, _, _) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -348,7 +370,12 @@ fn other_harness_matching_with_non_unicode_agent_suffix() {
     let mut add = codex_cmd(&env, &dir, false);
     let output = add
         .env("TASKS_AGENT", agent)
-        .args(["add", "Malformed agent"])
+        .args([
+            "add",
+            "Malformed agent",
+            "--tldr",
+            "Task attribution fixture",
+        ])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -371,8 +398,12 @@ fn other_harness_absent() {
     );
 
     let mut add = codex_cmd(&env, &dir, false);
-    add.env("TASKS_MODEL", "poison-model")
-        .args(["add", "Claude absent env"]);
+    add.env("TASKS_MODEL", "poison-model").args([
+        "add",
+        "Claude absent env",
+        "--tldr",
+        "Task attribution fixture",
+    ]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -408,7 +439,12 @@ fn other_harness_mismatched() {
     let mut add = codex_cmd(&env, &dir, false);
     add.env("TASKS_AGENT", "codex")
         .env("TASKS_MODEL", "poison-model")
-        .args(["add", "Agy from Codex"]);
+        .args([
+            "add",
+            "Agy from Codex",
+            "--tldr",
+            "Task attribution fixture",
+        ]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -443,7 +479,7 @@ fn no_harness() {
     );
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Reparented"]);
+    add.args(["add", "Reparented", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -490,7 +526,12 @@ fn unverified_reasons() {
         let expected_warning = format!("model unverified: {reason}");
 
         let mut add = codex_cmd(&env, &dir, true);
-        add.args(["add", &format!("Reason {reason}")]);
+        add.args([
+            "add",
+            &format!("Reason {reason}"),
+            "--tldr",
+            "Task attribution fixture",
+        ]);
         let (added, out_a, err_a) = run_json(add);
         assert_eq!(added["warnings"], serde_json::json!([expected_warning]));
         let id = added["id"].as_str().unwrap().to_string();
@@ -514,7 +555,7 @@ fn exit_one() {
     install_canned_relay(&env, VERIFIED_WITH_EFFORT, 1);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Exit one"]);
+    add.args(["add", "Exit one", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -543,7 +584,7 @@ fn exit_two() {
     install_canned_relay(&env, VERIFIED_WITH_EFFORT, 2);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Exit two"]);
+    add.args(["add", "Exit two", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -571,7 +612,7 @@ fn missing_relay() {
     let dir = env.init("sci");
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Missing relay"]);
+    add.args(["add", "Missing relay", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -642,7 +683,12 @@ fn invalid_answers() {
         env.fake_relay(&script);
 
         let mut add = codex_cmd(&env, &dir, true);
-        add.args(["add", &format!("Invalid {idx}")]);
+        add.args([
+            "add",
+            &format!("Invalid {idx}"),
+            "--tldr",
+            "Task attribution fixture",
+        ]);
         let (added, out_a, err_a) = run_json(add);
         assert_eq!(
             added["warnings"],
@@ -686,7 +732,12 @@ fn oversize_is_prompt() {
 
     let started = Instant::now();
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Oversize prompt"]);
+    add.args([
+        "add",
+        "Oversize prompt",
+        "--tldr",
+        "Task attribution fixture",
+    ]);
     let (added, _, _) = run_json(add);
     let elapsed = started.elapsed();
 
@@ -722,7 +773,7 @@ fn timeout_kills_child() {
 
     let started = Instant::now();
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Timeout child"]);
+    add.args(["add", "Timeout child", "--tldr", "Task attribution fixture"]);
     let (added, _, _) = run_json(add);
     let elapsed = started.elapsed();
 
@@ -762,7 +813,12 @@ fn grandchild_holds_stdout() {
 
     let started = Instant::now();
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Grandchild stdout"]);
+    add.args([
+        "add",
+        "Grandchild stdout",
+        "--tldr",
+        "Task attribution fixture",
+    ]);
     let (added, _, _) = run_json(add);
     let elapsed = started.elapsed();
 
@@ -809,7 +865,7 @@ fn stderr_never_leaks() {
     env.fake_relay(&script);
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Stderr check"]);
+    add.args(["add", "Stderr check", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],
@@ -916,7 +972,7 @@ fn non_unicode_env_ignored() {
     add.env("CODEX_THREAD_ID", THREAD_ID)
         .env("TASKS_MODEL", OsStr::from_bytes(b"\xff\xfe"))
         .env("TASKS_AGENT", OsStr::from_bytes(b"\xff\xfe"))
-        .args(["add", "Non unicode"]);
+        .args(["add", "Non unicode", "--tldr", "Task attribution fixture"]);
     let (added, _, _) = run_json(add);
     assert_eq!(added["warnings"], serde_json::json!([]));
     let id = added["id"].as_str().unwrap().to_string();
@@ -948,6 +1004,8 @@ fn feedback_stamps() {
         "Tool observation",
         "--category",
         "friction",
+        "--tldr",
+        "Feedback attribution fixture",
     ]);
     let (filed, out_f, err_f) = run_json(fb);
     let id = filed["id"].as_str().unwrap().to_string();
@@ -975,7 +1033,7 @@ fn base_relay_degrades() {
     );
 
     let mut add = codex_cmd(&env, &dir, true);
-    add.args(["add", "Base relay"]);
+    add.args(["add", "Base relay", "--tldr", "Task attribution fixture"]);
     let (added, out_a, err_a) = run_json(add);
     assert_eq!(
         added["warnings"],

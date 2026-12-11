@@ -280,8 +280,8 @@ attachments in [attachments.md](attachments.md).
 
 ### Task operations
 
-- Titles: file a concise title of 2-5 words, at most 48 display cells, naming the outcome,
-  and a one-line `--tldr "<what it is about>"` (at most 160 cells). When a longer sentence
+- Titles: file a concise title of 2-5 words, at most 48 display cells (longer is refused
+  as `title_too_long`), naming the outcome, and a one-line `--tldr "<what it is about>"` (at most 160 cells). When a longer sentence
   is the natural title (a paste line, a report), make it `--long-title` and shorten the
   title. When shortening an existing title with `edit --title`, pass the old sentence as
   `--long-title` so sourced add and feedback recurrence still match it. Lanes and

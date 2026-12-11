@@ -655,6 +655,22 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
     for task in &tasks {
         let file = format!("tasks/{}.md", task.id);
         if task.status.is_open() {
+            if let Err(error) = crate::format::validate_title_width(&task.title) {
+                warnings.push(finding(
+                    Some(task),
+                    file.clone(),
+                    error.kind(),
+                    error.to_string(),
+                ));
+            }
+            if task.tldr.is_none() {
+                warnings.push(finding(
+                    Some(task),
+                    file.clone(),
+                    "tldr_missing",
+                    crate::format::TLDR_MISSING.into(),
+                ));
+            }
             for problem in crate::refs::audit(task) {
                 errors.push(finding(
                     Some(task),

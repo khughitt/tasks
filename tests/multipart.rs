@@ -386,7 +386,7 @@ fn attach_fixture(config: &str) -> (TestEnv, std::path::PathBuf, String) {
     let mut env = TestEnv::new();
     let dir = env.init("tst");
     configure(&dir, config);
-    let id = common::id_of(env.json(&dir, &["add", "Evidence"]));
+    let id = common::id_of(env.json(&dir, &["add", "Evidence", "--tldr", "Evidence fixture"]));
     (env, dir, id)
 }
 fn multipart_attach(

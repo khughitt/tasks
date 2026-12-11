@@ -123,7 +123,7 @@ fetch configuration, limits and binary-before-config rollout order.
 - **writing-plans** attaches with `tasks edit <id> --plan <topic>` and adds one child
   per `### Task N:` heading:
 
-      tasks add "<title>" --parent <id> --plan <topic> --step "Task N: <title>" --complexity <level> --process <value>
+      tasks add "<short title>" --tldr "<one-line outcome>" --parent <id> --plan <topic> --step "Task N: <full heading>" --complexity <level> --process <value>
 
   Choose both fields explicitly on every step child. Use `--process direct` when
   the reviewed plan settles the work; a child that still needs design is planned.

@@ -230,7 +230,10 @@ fn repeated_and_alias_spellings_deduplicate_with_a_warning() {
     let canonical_x = x.replacen("bb-", "newbb-", 1);
 
     // add with repeated --related within the same command: deduplicated silently, no warning
-    let out = env.json(&aa, &["add", "A", "--related", &b, "--related", &b]);
+    let out = env.json(
+        &aa,
+        &["add", "A", "--tldr", "A", "--related", &b, "--related", &b],
+    );
     let a = id_of(out.clone());
     let warnings = out["warnings"].as_array().unwrap();
     assert!(
@@ -989,7 +992,7 @@ fn check_warns_dangling_related_only_for_local_ids() {
     common::configure_color(&dir);
     let _other_dir = env.init("bb");
     common::configure_color(&_other_dir);
-    let a = id_of(env.json(&dir, &["add", "Task A"]));
+    let a = id_of(env.json(&dir, &["add", "Task A", "--tldr", "Task A"]));
     let moved_src = id_of(env.json(&dir, &["add", "Moved Source"]));
     env.json(&dir, &["move", &moved_src, "--to", "bb"]);
 

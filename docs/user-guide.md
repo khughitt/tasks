@@ -40,19 +40,23 @@ tasks note demo-abcdef "Reproduced with an empty input"
 tasks done demo-abcdef "Verified the corrected behavior"
 ```
 
-Give a task a concise title of a few words and, when it helps, a one-line `--tldr`
-(at most 160 display cells). When shortening an existing sentence title, keep the
-sentence as `--long-title` so matching still finds it:
+Give a task a title of a few words and a one-line `--tldr` of up to 160 display
+cells. `add`, `feedback` and `edit --title` refuse titles over 48 display cells
+with `title_too_long`. Keep full wording in `--long-title` so matching can still
+find it.
 
 ```sh
 tasks add "Goal headings" --tldr "Scaled lane and goal headings in pretty output"
+tasks feedback --project tasks "Slow listing" --category friction --tldr "Listing large projects takes several seconds"
 tasks edit demo-abcdef --title "Goal headings" --long-title "Make lanes and goals stand out in pretty output"
 tasks edit demo-abcdef --no-tldr
 ```
 
-`long_title` is kept for the record and for matching: sourced `add` reuses a task
-whose title or long title equals the given title or long title, feedback recurrence
-compares the original report, and `search` also matches long titles and tldrs.
+`add` and `feedback` warn with `tldr_missing` when `--tldr` is omitted.
+`tasks check` reports `title_too_long` and `tldr_missing` on open records as warnings.
+Sourced `add` reuses a task whose title or long title equals either supplied
+title. Feedback recurrence compares both title fields and keeps the existing
+record's titles and tldr when it matches. `search` also matches long titles and tldrs.
 Pretty views never print it; `show` prints the tldr under the title, and `goals`
 leaves it out (JSON keeps it). Writing either key moves the record to format 3
 ([task model](task-model.md#identity-and-physical-format)).
