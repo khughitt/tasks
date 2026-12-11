@@ -181,6 +181,15 @@ pub struct Project {
     pub attachments_store: Option<String>,
     pub multipart: crate::multipart::MultipartConfig,
     pub growth_warn_bytes: Option<u64>,
+    /// The `[decay] enabled` switch: `false` keeps decay runs out of this project.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the decay plan wires its readers in steps; this goes when they land"
+        )
+    )]
+    pub decay_enabled: bool,
     /// The `[retired]` table: `Some` means the project is over and takes no writes.
     pub retired: Option<Retirement>,
     pub predecessor: Option<Predecessor>,
@@ -251,6 +260,8 @@ struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     growth: Option<GrowthConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    decay: Option<DecayConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     needs: Option<crate::needs::Vocabulary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired: Option<RetiredConfig>,
@@ -288,6 +299,18 @@ pub struct Retirement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub successor: Option<String>,
     pub reason: String,
+}
+
+/// The `[decay]` table: `enabled = false` keeps decay runs out of the project.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecayConfig {
+    #[serde(default = "decay_enabled_default")]
+    enabled: bool,
+}
+
+fn decay_enabled_default() -> bool {
+    true
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -766,6 +789,7 @@ impl Project {
                 feedback: None,
                 attachments: None,
                 growth: None,
+                decay: None,
                 needs: None,
                 retired: None,
                 predecessor: None,
@@ -892,6 +916,7 @@ impl Project {
                 feedback: None,
                 attachments: None,
                 growth: None,
+                decay: None,
                 needs: None,
                 retired: None,
                 predecessor: None,
@@ -1033,6 +1058,7 @@ impl Project {
                 }
                 limit => limit,
             },
+            decay_enabled: config.decay.is_none_or(|decay| decay.enabled),
             retired: retirement(config.retired)?,
             predecessor: config.predecessor,
         })
@@ -2795,6 +2821,26 @@ mod tests {
                 );
             }
             other => panic!("expected Validation error, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decay_table_reads_enabled_and_refuses_anything_else() {
+        let read = |table: &str| {
+            Project::from_config(
+                PathBuf::from("/records"),
+                &format!("prefix = \"sci\"\n{table}"),
+            )
+        };
+        assert!(read("").unwrap().decay_enabled);
+        assert!(read("[decay]\n").unwrap().decay_enabled);
+        assert!(read("[decay]\nenabled = true\n").unwrap().decay_enabled);
+        assert!(!read("[decay]\nenabled = false\n").unwrap().decay_enabled);
+        for bad in [
+            "[decay]\nenabled = \"no\"\n",
+            "[decay]\nfeedback = \"7d\"\n",
+        ] {
+            assert_eq!(read(bad).err().map(|e| e.kind()), Some("config"), "{bad}");
         }
     }
 }

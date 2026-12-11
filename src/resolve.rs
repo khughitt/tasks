@@ -858,6 +858,7 @@ mod tests {
             relay_identity: false,
             docs_schemes: [("stub".into(), command)].into(),
             blob_stores: std::collections::BTreeMap::new(),
+            decay: Default::default(),
         };
         let mut resolver = Resolver::new(&project, &registry, &host);
         resolver.set_fetch_budget(Duration::from_millis(150));
@@ -906,6 +907,7 @@ mod tests {
                     relay_identity: false,
                     docs_schemes: [("stub".into(), command)].into(),
                     blob_stores: std::collections::BTreeMap::new(),
+                    decay: Default::default(),
                 };
                 let mut resolver = Resolver::new(&project, &registry, &host);
                 resolver.set_fetch_budget(Duration::from_secs(3));
@@ -970,6 +972,7 @@ mod tests {
                         relay_identity: false,
                         docs_schemes: [("stub".into(), command)].into(),
                         blob_stores: std::collections::BTreeMap::new(),
+                        decay: Default::default(),
                     };
                     let mut resolver = Resolver::new(&project, &registry, &host);
                     resolver.set_fetch_budget(Duration::from_secs(3));

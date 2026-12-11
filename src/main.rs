@@ -19,6 +19,14 @@ mod config;
         reason = "the decay plan wires its readers in steps; this goes when they land"
     )
 )]
+mod decay;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the decay plan wires its readers in steps; this goes when they land"
+    )
+)]
 mod decayed;
 mod decisions;
 mod defer;

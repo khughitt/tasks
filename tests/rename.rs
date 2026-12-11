@@ -3059,3 +3059,25 @@ fn rename_rewrites_local_related_ids() {
     assert_eq!(shown_bb["related_to"][0]["title"], "Task A");
     assert_eq!(shown_bb["related_to"][0]["status"], "todo");
 }
+
+#[test]
+fn rename_keeps_the_decay_opt_out() {
+    let mut env = TestEnv::new();
+    let dots = env.init("dot");
+    git(&dots, &["init", "-q", "-b", "main"]);
+    let config = dots.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[decay]\nenabled = false\n")).unwrap();
+    env.json(&dots, &["add", "Mine", "-p", "2"]);
+    git(&dots, &["add", "-A"]);
+    git(&dots, &["commit", "-qm", "seed"]);
+
+    env.json(&dots, &["rename", "dot", "dots"]);
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(written["prefix"].as_str(), Some("dots"));
+    assert_eq!(
+        written["decay"]["enabled"].as_bool(),
+        Some(false),
+        "{written}"
+    );
+}

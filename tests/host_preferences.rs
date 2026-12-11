@@ -219,3 +219,23 @@ fn header_preferences_leave_json_and_nontables_unchanged() {
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn host_decay_table_accepts_lifetimes_and_refuses_unknown_keys_and_bad_values() {
+    let mut env = TestEnv::new();
+    let root = env.init("sci");
+    write_config(
+        &env,
+        "[decay]\nfeedback = \"7d\"\ndefault = \"6w\"\nuser = \"90d\"\n",
+    );
+    env.json(&root, &["projects"]);
+    for text in [
+        "[decay]\nurgent = \"7d\"\n",
+        "[decay]\nuser = \"7x\"\n",
+        "[decay]\nuser = \"0d\"\n",
+        "[decay]\nuser = 7\n",
+    ] {
+        let path = write_config(&env, text);
+        config_failure(&env, &root, &path);
+    }
+}
