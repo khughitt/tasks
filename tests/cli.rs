@@ -10131,7 +10131,10 @@ fn project_colors_paint_prefixes_and_titles_and_reach_only_projects_json() {
                 colored.contains(&format!("{DOTS_HOT_TITLE}Dotfiles\x1b[0m")),
                 "{colored:?}"
             );
-            assert!(colored.contains(" \x1b[2m[research]\x1b[0m"), "{colored:?}");
+            assert!(
+                colored.contains(" \x1b[2m[\x1b[0m\x1b[2mresearch\x1b[0m\x1b[2m]\x1b[0m"),
+                "{colored:?}"
+            );
             assert!(colored.contains("\x1b[34midea\x1b[0m"), "{colored:?}");
             assert!(colored.contains("  Unassigned\n"), "{colored:?}");
             for (paint, id) in [(SCI_ID, &science), (DOTS_ID, &dotfiles)] {
@@ -10827,7 +10830,10 @@ fn colored_tables_use_semantic_roles_without_changing_layout() {
         colored.contains("\x1b[1;38;2;215;95;215mP0\x1b[0m"),
         "{colored:?}"
     );
-    assert!(colored.contains(" \x1b[2m[now]\x1b[0m"));
+    assert!(
+        colored.contains(" \x1b[2m[\x1b[0m\x1b[2mnow\x1b[0m\x1b[2m]\x1b[0m"),
+        "{colored:?}"
+    );
 
     let plain_ready = env.cmd(&dir).args(["--pretty", "ready"]).output().unwrap();
     let colored_ready = env
@@ -28253,7 +28259,7 @@ fn headers_label_each_table_view_and_leave_json_alone() {
 }
 
 #[test]
-fn claims_is_a_table_and_never_coloured() {
+fn claims_is_a_table_whose_only_project_paint_is_the_id_shade() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
@@ -28265,11 +28271,12 @@ fn claims_is_a_table_and_never_coloured() {
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains(&id) && !text.contains("38;2;"), "{text}");
+    assert!(text.contains(&format!("{SCI_ID}{id}\x1b[0m")), "{text}");
+    assert_eq!(text.matches("38;2;").count(), 1, "{text}");
 }
 
 #[test]
-fn claims_headers_use_chrome_without_painting_claims() {
+fn claims_headers_use_chrome_and_rows_paint_only_the_id_shade() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
@@ -28288,7 +28295,7 @@ fn claims_headers_use_chrome_without_painting_claims() {
         "{text:?}"
     );
     let row = lines.next().unwrap();
-    assert!(row.starts_with(&id) && !row.contains('\x1b'), "{row:?}");
+    assert!(row.starts_with(&format!("{SCI_ID}{id}\x1b[0m")), "{row:?}");
     assert_eq!(
         env.json(&sci, &["claims"]),
         env.json(&sci, &["--headers", "claims"])
