@@ -121,7 +121,6 @@ pub(crate) fn is_reserved_note(stored: &str) -> bool {
 #[derive(Debug)]
 pub(crate) struct Ended<'a> {
     pub receipt: &'a Note,
-    pub parsed: Receipt,
     pub ended_by: &'a Note,
 }
 
@@ -155,10 +154,9 @@ pub(crate) fn events(task: &Task) -> Events<'_> {
         if let Some(receipt) = Receipt::parse(&note.text) {
             since_return.push((index, note, receipt));
         } else if note.text == REVIVED || note.text == REOPENED {
-            if let Some(&(_, receipt_note, parsed)) = since_return.last() {
+            if let Some(&(_, receipt_note, _)) = since_return.last() {
                 ended.push(Ended {
                     receipt: receipt_note,
-                    parsed,
                     ended_by: note,
                 });
             }
@@ -332,7 +330,10 @@ created: 2026-09-01T00:00:00Z\nupdated: 2026-09-01T00:00:00Z\ndepends: []\n{extr
         assert_eq!(events.ended.len(), 1);
         assert_eq!(events.ended[0].receipt.at, T1);
         assert_eq!(events.ended[0].ended_by.at, T2);
-        assert_eq!(events.ended[0].parsed.was, Status::Todo);
+        assert_eq!(
+            Receipt::parse(&events.ended[0].receipt.text).unwrap().was,
+            Status::Todo
+        );
         assert!(matches!(events.standing, Standing::None));
     }
 
@@ -447,7 +448,10 @@ tags: [decayed]\nclosed: {T3}\nnote_archives: [\"v1:{sha}:1\"]\n---\n\n## Notes\
         let task = crate::history::load_logical(physical, |_| Ok(bytes.to_vec())).unwrap();
         let events = events(&task);
         assert_eq!(events.ended.len(), 1);
-        assert_eq!(events.ended[0].parsed.was, Status::Blocked);
+        assert_eq!(
+            Receipt::parse(&events.ended[0].receipt.text).unwrap().was,
+            Status::Blocked
+        );
         let Standing::One { receipt, .. } = events.standing else {
             panic!("the inline receipt stands");
         };
