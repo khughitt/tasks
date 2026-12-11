@@ -1,6 +1,7 @@
 # Organize unparented tasks
 
-Work in one project's task records. Use the existing checkout and CLI. A light pass
+Work in one project's task records; the one write outside them is a declared piece
+on another project's goal (step 3). Use the existing checkout and CLI. A light pass
 groups work by the change that would deliver it. It leaves wording, priority and
 scoping to their usual workflows.
 
@@ -59,11 +60,42 @@ scoping to their usual workflows.
    alone and report why. If a duplicate guard calls for a proposal on a held record,
    put it in the summary only. Keep existing parents and user-arranged groups intact.
    When grouping would reinterpret a user's ask or rearrange their organization,
-   present the choice. Keep writes in the chosen project. For the declared-piece
-   check, follow only foreign links in `source_task` or `depends_on` with
-   `resolved: true` and status idea, todo, blocked, doing or shelved. Read each
-   distinct target once per check for its goal membership and `.task.pieces`.
-   Report candidate pieces for the foreign goal's owner to consider.
+   present the choice. Keep every other write in the chosen project. For the
+   declared-piece check, follow only foreign links in `source_task` or `depends_on`
+   with `resolved: true` and status idea, todo, blocked, doing or shelved. Read each
+   distinct target once per check for its goal membership and `.task.pieces`, and
+   save the foreign goal's update stamp at that read.
+
+   A link alone makes no piece: source supplies no membership, and a piece holds
+   the goal open until the leaf closes. A leaf is a piece only when it delivers part
+   of the foreign goal's Done, as a standing parent's remit must accept a child in
+   step 4. Leave a follow-up, a consumer of the goal's work, a leaf the goal already
+   waits on through another task, or a leaf that depends on the goal as a reported
+   candidate with its reason.
+
+   Declare each piece that passes on the foreign goal yourself, without asking,
+   unless the leaf is already among the goal's `.task.pieces`. Write all of one
+   goal's pieces in one `edit`, since each write changes the goal's stamp:
+
+       tasks -C <root> edit <foreign-goal> --piece <local-leaf> [--piece <local-leaf>]...
+
+   Use the same `<root>` as every other command ([§2](SKILL.md#2-one-root-per-task));
+   id routing takes the write to the owner's registered records. Never pass `-C` a
+   checkout or worktree of the owner project. Change nothing else on the foreign
+   record: no status, parent, dependency, reference, tag or body edit. This is wider
+   than the scope skill, whose passes only note or file in another project, and only
+   for pieces. Immediately before the write, `show` the goal again and skip it,
+   reporting why, when its stamp changed, or it is closed, shelved, parked or held,
+   has a pending decision, or has a live or unverifiable claim. A flag-based `edit`
+   does not enter the foreign-claim guard
+   ([ownership](../../docs/ownership.md#acquire-refresh-and-release)), so this check
+   is the only guard. Report a refused write (`retired_project`, `stale_copy`,
+   `task_not_found`, `validation`, `cycle`) with its error kind and do not retry it.
+   Follow a `moved` refusal's new id once, giving the successor the same read and
+   checks before writing. The piece also becomes a dependency of the goal. Undo it
+   with `edit <foreign-goal> --rm-piece <local-leaf>`, then
+   `dep <foreign-goal> --rm <local-leaf>` when the goal did not depend on the leaf
+   before.
 4. **Choose the smallest structural edit.**
    - **Standing parent.** Attach a leaf with `edit <child> --parent <parent>`
      when the parent's remit explicitly accepts this work. A finite goal with a
@@ -101,9 +133,12 @@ scoping to their usual workflows.
      task you cannot safely write, give its ID and the reason in the summary.
 5. **Report the result.** Confirm actual memberships, notes and closures with
    `show`. Follow [§4](SKILL.md#4-commit-per-touched-project) for the records
-   written. List the project and tag, pool size, attachments by parent, goals
+   written in each project, including the owners of foreign goals given a piece.
+   List the project and tag, pool size, attachments by parent, goals
    created or proposed with members, duplicate survivors and undo, and cross-noted
-   pairs. Give the count left alone and reasons for held or ambiguous candidates.
+   pairs. List each foreign piece declared (goal id, leaf id, owner prefix, whether
+   the dependency was new) apart from the candidate pieces skipped, each with its
+   reason. Give the count left alone and reasons for held or ambiguous candidates.
    Surface decisions separately from completed edits. List the tasks flagged for
    sampled maintenance and their reasons. Leave stale closures to sampled
    maintenance. Leave new lanes, splits and moves for a separate decision.
