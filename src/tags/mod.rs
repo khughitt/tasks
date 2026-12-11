@@ -158,6 +158,7 @@ mod tests {
                     "idea",
                     "Feedback category: a proposed improvement to the tool."
                 ),
+                ("needs-curation", "Queue this task for sampled curation."),
                 (
                     "positive",
                     "Feedback category: a specific way the tool helped."

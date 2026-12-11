@@ -1107,7 +1107,21 @@ mod tests {
 
         // Dropping the verified handle releases the guard so prune succeeds.
         drop(obj);
-        let guard = try_acquire_exclusive_guard(&cache, &sha).unwrap();
+        // Under parallel load Busy lingers for a few milliseconds after the drop
+        // (observed: one 5 ms retry in about half of full runs). The likely holder is
+        // another test's fork() child, which inherits the flock's open file
+        // description until its exec closes the close-on-exec copy; that cause is
+        // inferred, not proven. Wait out the transient state instead of asserting
+        // the lock is free the instant the handle drops.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let guard = loop {
+            match try_acquire_exclusive_guard(&cache, &sha) {
+                Err(CacheError::Busy(_)) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => break other.unwrap(),
+            }
+        };
         assert!(remove_object_safe_locked(&cache, &sha, &guard).unwrap());
         assert!(!object_path(&cache, &sha).exists());
     }
