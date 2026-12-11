@@ -1025,6 +1025,28 @@ fn doc_refuses_a_name_that_matches_two_documents() {
 }
 
 #[test]
+fn doc_reads_the_spec_when_two_entries_share_its_file() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/specs/s.md", "spec body\n");
+    let id = id_of(env.json(&dir, &["add", "T", "--spec", "s"]));
+    // Write-time validation refuses this pair; a hand-edited record can still hold it.
+    set_refs(
+        &env,
+        &dir,
+        &id,
+        "- spec (input): docs/specs/s.md\n- again (context): docs/specs/s.md",
+    );
+    for target in ["spec", "again", "ref:spec", "ref:again"] {
+        env.cmd(&dir)
+            .args(["doc", &id, target])
+            .assert()
+            .success()
+            .stdout("spec body\n");
+    }
+}
+
+#[test]
 fn a_fifo_is_refused_without_being_opened() {
     let mut env = TestEnv::new();
     let dir = env.init("rf");

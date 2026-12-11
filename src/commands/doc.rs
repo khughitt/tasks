@@ -207,11 +207,19 @@ fn target_key(rows: &[InventoryRow], candidate: &Found) -> String {
         Found::File(name) => return format!("files:{name}"),
         Found::Link(DocKind::Spec) => rows.iter().find(|row| row.origin == Origin::Spec),
         Found::Link(DocKind::Plan) => rows.iter().find(|row| row.origin == Origin::Plan),
+        // An entry that agrees with a link is merged into the link's row, which keeps only
+        // one handle; such an entry shares that row's reference.
         Found::Ref(entry) => rows
             .iter()
-            .find(|row| row.handle.as_deref() == Some(entry.handle.as_str())),
+            .find(|row| row.handle.as_deref() == Some(entry.handle.as_str()))
+            .or_else(|| {
+                rows.iter().find(|row| {
+                    matches!(row.origin, Origin::Spec | Origin::Plan)
+                        && row.reference == entry.reference
+                })
+            }),
     }
-    .expect("every link and declared entry has an inventory row");
+    .expect("every link and declared entry has its own row or shares its link's");
     if row.reference.starts_with("files:") || row.location == RowLocation::External {
         row.reference.clone()
     } else {
