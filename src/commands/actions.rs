@@ -47,6 +47,8 @@ struct HostHolds {
 struct Edge {
     id: TaskId,
     state: DepState,
+    /// An open verdict on a decayed record, which no later work releases.
+    decayed: bool,
 }
 
 impl<'a> Actions<'a> {
@@ -250,16 +252,19 @@ impl<'a> Actions<'a> {
                             state: DepState::Closed {
                                 closed: dependency::satisfied_at(&task),
                             },
+                            decayed: false,
                         }
                     }
                     Ok(Some(task)) => Edge {
                         id: registry.canonical_id(&task.id),
                         state: DepState::Open,
+                        decayed: crate::decayed::is_decayed(&task),
                     },
                     // An optional evidence read cannot change the enclosing command's errors.
                     Ok(None) | Err(_) => Edge {
                         id: canonical,
                         state: DepState::Unresolved,
+                        decayed: false,
                     },
                 }
             })
@@ -271,6 +276,7 @@ impl<'a> Actions<'a> {
             .filter_map(|dependency| {
                 let edge = self.edge(dependency);
                 let code = match edge.state {
+                    DepState::Open if edge.decayed => "dependency_decayed",
                     DepState::Open => "dependency_open",
                     DepState::Unresolved => "dependency_unknown",
                     DepState::Closed { .. } => return None,
@@ -616,6 +622,12 @@ impl<'a> Actions<'a> {
                         .missing
                         .iter()
                         .map(|(_, id)| evidence("member_unknown", json!({"task":id}))),
+                );
+                reasons.extend(
+                    closeout
+                        .decayed
+                        .iter()
+                        .map(|id| evidence("decayed_member", json!({"task":id}))),
                 );
             }
             Err(error) => reasons.push(evidence(

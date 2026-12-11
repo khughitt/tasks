@@ -6,3 +6,4 @@ mod common;
 
 mod satisfaction;
 mod state;
+mod views;

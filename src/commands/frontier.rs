@@ -600,6 +600,14 @@ fn wait_text(reason: &ActionEvidence) -> String {
             field("host")
         ),
         "dependency_unknown" => format!("Dependency {} could not be resolved", field("task")),
+        "dependency_decayed" => {
+            format!("Dependency {0} decayed · tasks revive {0}", field("task"))
+        }
+        "decayed_member" => format!(
+            "Member {} decayed · {}",
+            field("task"),
+            crate::decayed::remedy(&field("task"))
+        ),
         "member_unknown" => format!("Member {} could not be resolved", field("task")),
         "parent_unknown" => format!("Parent {} could not be resolved", field("task")),
         "wake_target_unknown" => format!("Wake target {} could not be resolved", field("task")),

@@ -591,3 +591,33 @@ fn actions_explain_known_goal_blockers_despite_a_foreign_scan_error() {
     }
     assert_eq!(env.fail(&own, &["done", &goal]), "parse");
 }
+
+#[test]
+fn actions_name_a_decayed_prerequisite_and_a_decayed_member() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    common::decayed::plant_decayed(&dir, "aa-000001", "todo", "");
+    record(&dir, "aa-000002", "todo", 2, "depends: [aa-000001]\n");
+    record(&dir, "aa-000003", "todo", 2, "");
+    common::decayed::plant_decayed(&dir, "aa-000004", "todo", "parent: aa-000003\n");
+    record(
+        &dir,
+        "aa-000005",
+        "done",
+        2,
+        "parent: aa-000003\nclosed: 2020-01-02T00:00:00Z\ncompleted: 2020-01-02T00:00:00Z\n",
+    );
+
+    let show = env.json(&dir, &["show", "aa-000002", "--no-fetch"]);
+    assert_eq!(
+        action(&show, "pick_up")["reasons"],
+        json!([{"code":"dependency_decayed","evidence":{"task":"aa-000001"}}])
+    );
+    let goal = env.json(&dir, &["show", "aa-000003", "--no-fetch"]);
+    let close = action(&goal, "close_goal");
+    assert_eq!(close["available"], false);
+    assert_eq!(
+        close["reasons"],
+        json!([{"code":"decayed_member","evidence":{"task":"aa-000004"}}])
+    );
+}

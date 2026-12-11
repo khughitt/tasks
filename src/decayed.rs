@@ -24,7 +24,7 @@ pub(crate) fn is_settled(task: &Task) -> bool {
 }
 
 /// The two ways to settle a decayed task: restore it, or confirm the drop.
-pub(crate) fn remedy(id: &crate::model::TaskId) -> String {
+pub(crate) fn remedy(id: &impl std::fmt::Display) -> String {
     format!("tasks revive {id}, or tasks edit {id} --rm-tag decayed")
 }
 
