@@ -5,6 +5,7 @@
 mod common;
 
 mod apply;
+mod feedback;
 mod projects;
 mod report;
 mod revive;

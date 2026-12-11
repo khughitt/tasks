@@ -672,6 +672,7 @@ fn dispatch(
                 recur,
                 new,
                 attribution,
+                &start_dir(dir)?,
             )
         }
     }

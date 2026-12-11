@@ -77,6 +77,11 @@ pub fn is_open_feedback(task: &Task) -> bool {
     task.status.is_open() && task.tags.iter().any(|tag| tag == "feedback")
 }
 
+/// A feedback task that decayed: a recurrence revives it (docs/task-model.md).
+fn is_decayed_feedback(task: &Task) -> bool {
+    crate::decayed::is_decayed(task) && task.tags.iter().any(|tag| tag == "feedback")
+}
+
 /// The tags this command writes, which `check` holds as defined on feedback records in
 /// every project whatever its dictionary says. `from:` is judged by syntax
 /// alone: the registry is per host, so the source may be absent, unregistered, or renamed
@@ -126,10 +131,26 @@ pub fn run(
     recur: Option<String>,
     new: bool,
     attribution: Attribution<'_>,
+    start: &std::path::Path,
 ) -> Result<Output> {
     let from = format!("from:{reporter}");
     let missing_tldr = tldr.is_none();
     ctx.project = locate_target(&ctx.registry, &project)?;
+    // A recurrence on a decayed task revives it first, under the revive writer's own
+    // locks, so the existing path below finds it open.
+    if let Some(id) = decayed_match(&ctx, recur.as_deref(), new, &summary, long_title.as_deref())? {
+        let outcome =
+            super::revive::revive_ids(&ctx.registry, &ctx.host, start, std::slice::from_ref(&id))?;
+        ctx.warnings.extend(outcome.warnings);
+        let to = outcome
+            .revived
+            .iter()
+            .find(|revived| revived.id == id)
+            .map_or("open", |revived| revived.status.as_str());
+        ctx.warnings.push(format!(
+            "revived {id} to {to}: this report recurs on it, and it had decayed"
+        ));
+    }
     // Only the target is locked, even when the reporter shares its prefix. Routing by the
     // name asked for lets a rename during the wait resolve through its alias, as before.
     super::lock_and_revalidate(&mut ctx, &super::Routing::Registered(project.clone()))?;
@@ -252,6 +273,57 @@ pub fn run(
         at: Some(at),
         warnings: ctx.warnings,
     }))
+}
+
+/// The decayed feedback task this report recurs on, read before any lock: the one
+/// `--recur` names, or, when no open feedback matches, the one decayed feedback task
+/// that does. Several decayed matches are ambiguous, as several open ones are.
+fn decayed_match(
+    ctx: &Ctx,
+    recur: Option<&str>,
+    new: bool,
+    summary: &str,
+    long_title: Option<&str>,
+) -> Result<Option<TaskId>> {
+    let target = &ctx.project;
+    match (recur, new) {
+        (Some(id), _) => {
+            let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
+            match target.read_task(&id) {
+                Ok(task) if is_decayed_feedback(&task) => Ok(Some(id)),
+                Ok(_) | Err(Error::TaskNotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        (None, true) => Ok(None),
+        (None, false) => {
+            let all = target.scan()?;
+            let wanted = crate::similarity::title_tokens(summary, long_title);
+            let open: Vec<Task> = all
+                .iter()
+                .filter(|t| is_open_feedback(t))
+                .cloned()
+                .collect();
+            if !matches!(crate::similarity::find(&wanted, &open), Match::None) {
+                return Ok(None);
+            }
+            let decayed: Vec<Task> = all.into_iter().filter(is_decayed_feedback).collect();
+            match crate::similarity::find(&wanted, &decayed) {
+                Match::Exact(id) => Ok(Some(id)),
+                Match::None => Ok(None),
+                Match::Ambiguous(candidates) => {
+                    let listed: Vec<String> = candidates
+                        .iter()
+                        .map(|(id, title)| format!("{id} ({title:?})"))
+                        .collect();
+                    Err(Error::Ambiguous(format!(
+                        "matching decayed feedback exists: {}; rerun with --recur <id> or --new",
+                        listed.join(", ")
+                    )))
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
