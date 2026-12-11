@@ -215,7 +215,7 @@ fn activity(
             latest_done,
         ),
         (
-            (task.status == Status::Dropped)
+            (task.status == Status::Dropped && !crate::decayed::is_decayed(task))
                 .then_some(task.closed.as_deref())
                 .flatten(),
             "dropped",

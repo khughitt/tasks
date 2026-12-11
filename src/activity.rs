@@ -5,6 +5,15 @@
 //! activity spreads direct heat one hop across move-resolved `parent`/children/siblings,
 //! `depends`/dependents, `wake_on`, and `related` links in `O(N + E)` time.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the decay plan wires its readers in steps; this goes when they land"
+    )
+)]
+pub(crate) mod attention;
+
 use std::collections::{HashMap, HashSet};
 use time::{Date, OffsetDateTime};
 
@@ -228,6 +237,7 @@ pub(crate) fn classify_note(text: &str) -> NoteKind {
         || text.starts_with("moved from ")
         || text.starts_with("moved to ")
         || text.starts_with("curate:")
+        || text.starts_with(crate::decayed::RECEIPT_PREFIX)
         || crate::attachments::parse_ledger_note(text).is_some()
         || crate::multipart::declaration::parse_declaration_note(text).is_some()
     {
@@ -241,6 +251,8 @@ pub(crate) fn classify_note(text: &str) -> NoteKind {
         "resumed" => return NoteKind::Transition("resumed"),
         "unshelved" => return NoteKind::Transition("unshelved"),
         "reopened" => return NoteKind::Transition("reopened"),
+        crate::decayed::REVIVED => return NoteKind::Transition("revived"),
+        crate::decayed::CONFIRMED => return NoteKind::Transition("decay_confirmed"),
         _ => {}
     }
     if text
@@ -282,10 +294,15 @@ pub fn direct_score(task: &Task, now: OffsetDateTime) -> f64 {
     };
 
     record_event(&task.created, 1.0, false);
+    // A decay run closes records nobody touched; its stamp is not activity.
+    let closed = task
+        .closed
+        .as_deref()
+        .filter(|_| !crate::decayed::is_decayed(task));
     for stamp in [
         task.started.as_deref(),
         task.completed.as_deref(),
-        task.closed.as_deref(),
+        closed,
         task.last_done.as_deref(),
     ]
     .into_iter()
@@ -759,5 +776,34 @@ mod tests {
         index.extend_scan(&[future, extra], &registry, now);
         assert_eq!(index.get_id("sci-000001"), Some(Activity::COLD));
         assert_eq!(index.get_id("sci-000002"), Some(Activity::HOT));
+    }
+
+    #[test]
+    fn decay_receipts_are_bookkeeping_and_returns_are_transitions() {
+        assert_eq!(
+            classify_note(
+                "decayed: was todo; class default; lifetime 30d; last attention 2026-01-01"
+            ),
+            NoteKind::Bookkeeping
+        );
+        assert_eq!(
+            classify_note(crate::decayed::REVIVED),
+            NoteKind::Transition("revived")
+        );
+        assert_eq!(
+            classify_note(crate::decayed::CONFIRMED),
+            NoteKind::Transition("decay_confirmed")
+        );
+    }
+
+    #[test]
+    fn direct_score_of_a_decayed_record_ignores_its_close() {
+        let now = parse_time("2026-11-08T12:00:00Z");
+        let mut dropped = make_task("sci-000001", "2026-01-01T00:00:00Z", "2026-11-08T12:00:00Z");
+        dropped.status = Status::Dropped;
+        dropped.closed = Some("2026-11-08T12:00:00Z".into());
+        assert!(direct_score(&dropped, now) > 0.5);
+        dropped.tags = vec![crate::decayed::TAG.into()];
+        assert!(direct_score(&dropped, now) < 0.01);
     }
 }

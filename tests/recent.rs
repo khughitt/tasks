@@ -176,3 +176,24 @@ fn prime_summary_recent_efforts_and_byte_eviction() {
     assert_eq!(bounded["warnings"], full["warnings"]);
     assert_eq!(bounded["summary"]["full"], summary["summary"]["full"]);
 }
+
+#[test]
+fn recent_lists_a_deliberate_drop_and_no_drop_for_a_decayed_record() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    common::decayed::plant(&dir, "aa-000001", "dropped", &[], "", &[]);
+    common::decayed::plant_decayed(&dir, "aa-000002", "todo", "");
+
+    let recent = env.json(&dir, &["recent", "--since", "0d"]);
+    let events = |id: &str| {
+        recent["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} absent: {recent}"))["events"]
+            .clone()
+    };
+    assert_eq!(events("aa-000001"), json!({"created": 1, "dropped": 1}));
+    assert_eq!(events("aa-000002"), json!({"created": 1}));
+}

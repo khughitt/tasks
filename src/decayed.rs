@@ -11,7 +11,7 @@ pub(crate) const REVIVED: &str = "revived";
 pub(crate) const CONFIRMED: &str = "decay confirmed";
 /// The marker every reopen of a closed task writes; it also ends a decay event.
 pub(crate) const REOPENED: &str = "reopened";
-const RECEIPT_PREFIX: &str = "decayed:";
+pub(crate) const RECEIPT_PREFIX: &str = "decayed:";
 
 /// `status: dropped` and tagged `decayed`. The tag on any other status means nothing.
 pub(crate) fn is_decayed(task: &Task) -> bool {
