@@ -60,7 +60,10 @@ need no CLI change and grant no validation or publication exemption. Suggested v
 `dataset`, `image`, `log`, `trace`, `transcript`.
 
 On pickup, `tasks show <id>` presents the document inventory, including required
-rows in reading order. `tasks doc <id> <handle>` reads a text reference; directories
+rows in reading order; `tasks doc <id>` lists the same inventory alone.
+`tasks doc <id> <name>` reads `spec`, `plan`, a reference handle or an attachment by
+name. A name that reaches two different documents refuses as `ambiguous`; select one
+with `ref:<handle>`, `files:<name>`, `--spec` or `--plan`. Directories
 and binary files refuse as `ref_not_text` and name the path to inspect instead.
 External reads use the configured document provider; `--no-fetch` prevents fetching.
 Before moving a document, run `tasks list --ref <stored reference>` to find its tasks
@@ -92,7 +95,7 @@ automatic record commits defer with `commit_deferred:` while a newly linked
 records document is absent from the git index).
 For detached projects, local document reads try `records`, then the invoking code
 worktree, then the code main checkout, so retained reference documents still resolve.
-Use `tasks doc <id> --plan` or `--spec` to read the selected body through the same
+Use `tasks doc <id> plan` or `spec` to read the selected body through the same
 resolver, including linked projects and worktree/main-checkout fallback.
 Use `tasks list --plan <stored reference> --status done` to find completed steps
 across parents; list/search compare the stored value exactly and never fetch.

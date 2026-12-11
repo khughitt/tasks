@@ -548,10 +548,10 @@ options = [
 
 [[cli.tasks.commands]]
 path = ["doc"]
-summary = "Print a linked plan or spec body, or a referenced document"
-protocol = "raw UTF-8 document body on stdout"
+summary = "List a task's documents, or print one: its spec, plan, a reference or an attachment"
+protocol = "raw UTF-8 document body on stdout when a document is named; the list is ordinary output"
 exception = "document export is raw even under JSON/pretty flags; noun command names its exported artifact"
-args = [{ name = "id", value = "ref", required = true }, { name = "handle", value = "string", required = false }]
+args = [{ name = "id", value = "ref", required = true }, { name = "target", value = "string", required = false }]
 options = [
   { names = ["--plan"], value = "none" },
   { names = ["--spec"], value = "none" },

@@ -144,7 +144,7 @@ pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
         sections.push(links);
     }
     if !o.inventory.is_empty() {
-        sections.push(references(o, painter, width));
+        sections.push(references(&o.inventory, painter, width));
     }
     if !o.files.is_empty() {
         sections.push(files(o, painter, width));
@@ -911,10 +911,14 @@ fn narrow_roles(roles: &[&str], first_width: usize, continued_width: usize) -> V
     lines
 }
 
-fn references(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
+/// The document inventory as `show` prints it, also the whole of a pretty `doc <id>` list.
+pub fn references(
+    inventory: &[crate::output::InventoryRow],
+    painter: &Painter,
+    width: Option<usize>,
+) -> String {
     let mut rendered = present::rule("references", painter, width.unwrap_or(MEASURE));
-    let required: Vec<&str> = o
-        .inventory
+    let required: Vec<&str> = inventory
         .iter()
         .filter(|row| row.required)
         .map(|row| row.label())
@@ -929,7 +933,7 @@ fn references(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
             width,
         ));
     }
-    for row in &o.inventory {
+    for row in inventory {
         let mut facets = vec![
             row.relation
                 .map(|relation| relation.as_str())

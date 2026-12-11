@@ -841,6 +841,212 @@ fn doc_reads_an_entry_by_handle() {
 }
 
 #[test]
+fn doc_lists_a_tasks_documents() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/specs/s.md", "spec body\n");
+    write_doc(&dir, "docs/plans/p.md", "### Task 1: A\n");
+    write_doc(&dir, "docs/b.md", "body\n");
+    let id = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "T",
+            "--spec",
+            "s",
+            "--plan",
+            "p",
+            "--step",
+            "Task 1: A",
+            "--ref",
+            "brief (input, required): docs/b.md",
+        ],
+    ));
+    env.json(&dir, &["attach", &id, "docs/b.md", "--name", "copy.md"]);
+    let listed = env.json(&dir, &["doc", &id]);
+    let shown = env.json(&dir, &["show", &id]);
+    assert_eq!(listed["id"], id.as_str());
+    assert_eq!(listed["inventory"], shown["inventory"]);
+    let origins: Vec<&str> = listed["inventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["origin"].as_str().unwrap())
+        .collect();
+    assert_eq!(origins, ["spec", "plan", "ref", "attachment"]);
+    let pretty = env.pretty(&dir, &["doc", &id]);
+    for line in [
+        "read first: spec, plan, brief",
+        "- spec (spec, required): docs/specs/s.md",
+        "- brief (input, required): docs/b.md",
+        "- copy.md (attachment): files:copy.md",
+    ] {
+        assert!(pretty.contains(line), "{line:?} missing from:\n{pretty}");
+    }
+    let bare = id_of(env.json(&dir, &["add", "Bare"]));
+    let listed = env.json(&dir, &["doc", &bare]);
+    assert_eq!(listed["inventory"], serde_json::json!([]));
+    assert!(env.pretty(&dir, &["doc", &bare]).trim().is_empty());
+}
+
+#[test]
+fn doc_reads_spec_plan_references_and_attachments_by_name() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/specs/s.md", "spec body\n");
+    write_doc(&dir, "docs/plans/p.md", "plan body\n");
+    write_doc(&dir, "docs/b.md", "body\n");
+    std::fs::write(dir.join("docs/binary"), [0xff, 0xfe]).unwrap();
+    let id = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "T",
+            "--spec",
+            "s",
+            "--plan",
+            "p",
+            "--ref",
+            "text (context): docs/b.md",
+        ],
+    ));
+    env.json(&dir, &["attach", &id, "docs/b.md", "--name", "copy.md"]);
+    env.json(&dir, &["attach", &id, "docs/binary", "--name", "blob.bin"]);
+    for (target, body) in [
+        ("spec", "spec body\n"),
+        ("plan", "plan body\n"),
+        ("text", "body\n"),
+        ("ref:text", "body\n"),
+        ("copy.md", "body\n"),
+        ("files:copy.md", "body\n"),
+    ] {
+        env.cmd(&dir)
+            .args(["doc", &id, target])
+            .assert()
+            .success()
+            .stdout(body);
+    }
+    for (target, kind) in [
+        ("blob.bin", "ref_not_text"),
+        ("files:blob.bin", "ref_not_text"),
+        ("files:absent.md", "doc_not_found"),
+        ("ref:absent", "doc_not_found"),
+        ("ref:copy.md", "doc_not_found"),
+        ("files:text", "doc_not_found"),
+    ] {
+        assert_eq!(env.fail(&dir, &["doc", &id, target]), kind, "{target}");
+    }
+    let out = env.cmd(&dir).args(["doc", &id, "absent"]).output().unwrap();
+    assert_eq!(common::err_kind(&out), "doc_not_found");
+    let detail = common::err_detail(&out);
+    assert!(
+        detail.contains(&format!("tasks doc {id}")),
+        "a miss names the listing: {detail}"
+    );
+    let unlinked = id_of(env.json(&dir, &["add", "U"]));
+    for target in ["spec", "plan"] {
+        assert_eq!(env.fail(&dir, &["doc", &unlinked, target]), "doc_not_found");
+    }
+}
+
+#[test]
+fn doc_refuses_a_name_that_matches_two_documents() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/specs/s.md", "spec body\n");
+    write_doc(&dir, "docs/other.md", "other body\n");
+    write_doc(&dir, "docs/more.md", "more body\n");
+    write_doc(&dir, "docs/x/notes", "attached notes\n");
+    let id = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "T",
+            "--spec",
+            "s",
+            "--ref",
+            "spec (context): docs/other.md",
+            "--ref",
+            "notes (context): docs/more.md",
+        ],
+    ));
+    env.json(&dir, &["attach", &id, "docs/x/notes"]);
+    for (target, forms) in [
+        ("spec", ["ref:spec", "--spec"]),
+        ("notes", ["ref:notes", "files:notes"]),
+    ] {
+        let out = env.cmd(&dir).args(["doc", &id, target]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(common::err_kind(&out), "ambiguous", "{target}");
+        let detail = common::err_detail(&out);
+        for form in forms {
+            assert!(detail.contains(form), "{form} missing from {detail}");
+        }
+    }
+    for (args, body) in [
+        (vec!["ref:spec"], "other body\n"),
+        (vec!["--spec"], "spec body\n"),
+        (vec!["ref:notes"], "more body\n"),
+        (vec!["files:notes"], "attached notes\n"),
+    ] {
+        let mut all = vec!["doc", id.as_str()];
+        all.extend(args);
+        env.cmd(&dir).args(&all).assert().success().stdout(body);
+    }
+    // The same document reached two ways is one document, not an ambiguity.
+    let same = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "S",
+            "--spec",
+            "s",
+            "--ref",
+            "spec (input): docs/specs/s.md",
+        ],
+    ));
+    env.cmd(&dir)
+        .args(["doc", &same, "spec"])
+        .assert()
+        .success()
+        .stdout("spec body\n");
+    let declared = id_of(env.json(&dir, &["add", "D"]));
+    env.json(&dir, &["attach", &declared, "docs/x/notes"]);
+    env.json(
+        &dir,
+        &["edit", &declared, "--ref", "notes (input): files:notes"],
+    );
+    env.cmd(&dir)
+        .args(["doc", &declared, "notes"])
+        .assert()
+        .success()
+        .stdout("attached notes\n");
+}
+
+#[test]
+fn doc_reads_the_spec_when_two_entries_share_its_file() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/specs/s.md", "spec body\n");
+    let id = id_of(env.json(&dir, &["add", "T", "--spec", "s"]));
+    // Write-time validation refuses this pair; a hand-edited record can still hold it.
+    set_refs(
+        &env,
+        &dir,
+        &id,
+        "- spec (input): docs/specs/s.md\n- again (context): docs/specs/s.md",
+    );
+    for target in ["spec", "again", "ref:spec", "ref:again"] {
+        env.cmd(&dir)
+            .args(["doc", &id, target])
+            .assert()
+            .success()
+            .stdout("spec body\n");
+    }
+}
+
+#[test]
 fn a_fifo_is_refused_without_being_opened() {
     let mut env = TestEnv::new();
     let dir = env.init("rf");

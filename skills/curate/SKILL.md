@@ -34,7 +34,7 @@ Keep `.project.records` and `.project.checkout` from `where` separately. Grep co
 and run `git log` in each sampled task's `checkout`. For an unscoped sample invoked
 in a detached or linked project's code worktree, use the chosen `<root>` instead.
 Working documents live under `records`; read their resolved paths from
-`show`, or use `tasks -C <root> doc <id> --spec|--plan|<handle>`. A detached project's
+`show`, or use `tasks -C <root> doc <id> spec|plan|<name>`. A detached project's
 retained reference document may resolve in the code tree instead.
 
 ## Closing stale and duplicate tasks
