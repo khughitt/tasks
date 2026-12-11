@@ -62,7 +62,6 @@ fn external_doc_export_selects_only_requested_link_and_validates_selectors() {
     assert_eq!(out.stdout, b"# Spec\n");
     assert_eq!(docs.calls().len(), calls + 1);
     assert_eq!(env.fail(&dir, &["doc", &id, "--plan"]), "doc_not_found");
-    env.usage(&dir, &["doc", &id]);
     env.usage(&dir, &["doc", &id, "--plan", "--spec"]);
     let plain = env.json(&dir, &["add", "Plain"])["id"]
         .as_str()
@@ -416,6 +415,8 @@ fn external_doc_check_reads_shared_plan_once_and_reports_drift() {
             &[
                 "add",
                 step,
+                "--tldr",
+                "External document fixture",
                 "--plan",
                 "stub:plan",
                 "--step",
@@ -460,6 +461,8 @@ fn external_doc_check_unreachable_is_a_warning_and_failure_is_cached() {
             &[
                 "add",
                 title,
+                "--tldr",
+                "External document fixture",
                 "--plan",
                 "stub:plan",
                 "--step",

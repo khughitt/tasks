@@ -997,6 +997,8 @@ fn linking_uncommitted_spec_or_ref_defers_auto_commit_until_combined_commit() {
         &[
             "add",
             "Brief follow-up",
+            "--tldr",
+            "Follow up on the brief",
             "--ref",
             &format!("brief (input, required, kind=brief): {brief_rel} — context"),
         ],
@@ -1094,6 +1096,8 @@ fn linking_uncommitted_spec_or_ref_defers_auto_commit_until_combined_commit() {
         &[
             "add",
             "Output task",
+            "--tldr",
+            "Write a report",
             "--ref",
             &format!("report (output): {out_rel}"),
         ],
@@ -1109,9 +1113,17 @@ fn linking_uncommitted_spec_or_ref_defers_auto_commit_until_combined_commit() {
     let code_doc = fx.code.join(code_doc_rel);
     std::fs::create_dir_all(code_doc.parent().unwrap()).unwrap();
     std::fs::write(&code_doc, "# Kept in code\n").unwrap();
-    let code_out = fx
-        .env
-        .json(&fx.code, &["add", "Code doc task", "--spec", code_doc_rel]);
+    let code_out = fx.env.json(
+        &fx.code,
+        &[
+            "add",
+            "Code doc task",
+            "--tldr",
+            "Use the code-tree spec",
+            "--spec",
+            code_doc_rel,
+        ],
+    );
     assert_eq!(code_out["warnings"], serde_json::json!([]), "{code_out}");
     assert_eq!(
         fx.git(&["status", "--porcelain"]).trim(),

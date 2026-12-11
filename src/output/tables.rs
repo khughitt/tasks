@@ -900,6 +900,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
         Output::Doc(o) => o.body.clone(),
+        Output::DocList(o) if o.inventory.is_empty() => String::new(),
+        Output::DocList(o) => crate::show_text::references(
+            &o.inventory,
+            painter,
+            layout.width.map(|width| width.min(crate::show_text::MEASURE)),
+        ),
         Output::Raw(_) | Output::RawStream(_) => unreachable!("raw bytes are written directly"),
         Output::Export(o) => {
             let mut text = format!(

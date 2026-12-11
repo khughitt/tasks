@@ -7,7 +7,7 @@ Part of the [tasks skill](SKILL.md). Read this file when you file a `tasks feedb
 A report about a project's tooling goes to the project that owns it, from any checkout or
 from outside every project, in one command:
 
-    tasks feedback --project <owner> "<one line about the tool>" --category <friction|gap|idea|positive> [-b "<command, error kind, what you expected>"]
+    tasks feedback --project <owner> "<short title>" --tldr "<one line about the tool>" --category <friction|gap|idea|positive> [--long-title "<full wording>"] [-b "<command, error kind, what you expected>"]
 
 File it at the moment it happens: the tool got in the way (`friction`), could not do
 something you needed (`gap`), gave you an idea (`idea`), or worked notably well

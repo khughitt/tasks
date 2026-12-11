@@ -77,6 +77,8 @@ pub enum Error {
     ReservedTag(String),
     #[error("{0}")]
     ReservedNote(String),
+    #[error("{0}")]
+    TitleTooLong(String),
     #[error("task {0} changed since it was read; refresh with tasks show --json")]
     TaskRevisionMismatch(String),
     #[error(
@@ -262,6 +264,7 @@ impl Error {
             Error::Validation(detail) => Error::Validation(detail + suffix),
             Error::ReservedTag(detail) => Error::ReservedTag(detail + suffix),
             Error::ReservedNote(detail) => Error::ReservedNote(detail + suffix),
+            Error::TitleTooLong(detail) => Error::TitleTooLong(detail + suffix),
             error @ (Error::TaskRevisionMismatch(_)
             | Error::TaskChildrenRevisionMismatch(_)
             | Error::TaskParentRevisionMismatch(_)) => error,
@@ -411,6 +414,7 @@ impl Error {
             Error::Validation(_) => "validation",
             Error::ReservedTag(_) => "reserved_tag",
             Error::ReservedNote(_) => "reserved_note",
+            Error::TitleTooLong(_) => "title_too_long",
             Error::TaskRevisionMismatch(_) => "task_revision_mismatch",
             Error::TaskChildrenRevisionMismatch(_) => "task_children_revision_mismatch",
             Error::TaskParentRevisionMismatch(_) => "task_parent_revision_mismatch",

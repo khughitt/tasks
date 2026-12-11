@@ -109,15 +109,26 @@ rules. Verification of the host-only report remains a separate custody step.
 
 ## Read and completion gates
 
-`tasks doc <id> <handle>` or `--spec` or `--plan` accepts exactly one target.
-It prints exact UTF-8 body bytes, without newline/envelope/color/header even
+`tasks doc <id>` with no target lists the task's documents: the
+`show.inventory` rows as `{id, inventory, warnings}`, or under `--pretty` the
+`show` references section (nothing when the task has no documents).
+
+`tasks doc <id> <name>` prints one document. A bare name reads the spec or plan
+link (`spec`, `plan`), a reference handle, or an attachment by name, declared as
+a reference or not. Two ways to the same target (a handle on the spec link's file,
+an entry for `files:<name>`) are one document; a name that reaches two different
+documents fails `ambiguous`, naming the form that selects each. `ref:<handle>`,
+`files:<name>`, `--spec` and `--plan` each select one kind and take at most one
+target. A name that reaches nothing fails `doc_not_found`, naming the listing.
+A read prints exact UTF-8 body bytes, without newline/envelope/color/header even
 with --json/--pretty. Directories/binary files fail `ref_not_text`; missing or
 pending targets fail `doc_not_found`. Attachment reads require live audited
 storage; logical multipart reads reconstruct verified text and individual
 members cannot be used to bypass the logical declaration.
 
 `show.inventory` orders spec, plan, explicit refs, source, then unreferenced
-attachments by name. Rows contain origin/location/status and entry metadata.
+attachments by name. A live multipart attachment is one row under its logical name
+(`files:<name>`); its catalog and part members get no row of their own. Rows contain origin/location/status and entry metadata.
 Refs resolving to the same spec/plan merge into that row; attachment refs replace
 standalone rows. Spec and plan are always required, then refs marked required.
 Missing outputs are pending; inventory never fetches external refs. Full Task

@@ -175,6 +175,7 @@ fn dispatch(
         } => {
             // An explicit target replaces the lookup, and `add` validates
             // every field against whichever project it is handed.
+            crate::format::validate_title_width(&title)?;
             let ctx = open_project_write_ctx(dir, project, host.clone())?;
             add::run(ctx, title, status, origin_session, fields)
         }
@@ -199,16 +200,17 @@ fn dispatch(
         Command::Doc {
             id,
             plan,
-            spec: _,
-            handle,
+            spec,
+            target,
             no_fetch,
         } => doc::run(
             open_id_ctx(dir, &id, host.clone())?,
             id,
-            match handle {
-                Some(handle) => doc::DocTarget::Ref(handle),
+            match target {
+                Some(name) => doc::DocTarget::parse(name),
                 None if plan => doc::DocTarget::Plan,
-                None => doc::DocTarget::Spec,
+                None if spec => doc::DocTarget::Spec,
+                None => doc::DocTarget::List,
             },
             fetch(no_fetch),
         ),
@@ -329,6 +331,9 @@ fn dispatch(
             seed,
         ),
         Command::Edit { id, args } => {
+            if let Some(title) = &args.title {
+                crate::format::validate_title_width(title)?;
+            }
             edit::run(open_id_write_ctx(dir, &id, host.clone())?, id, args)
         }
         Command::Prime {
@@ -632,13 +637,14 @@ fn dispatch(
             category,
             body,
             tldr,
+            long_title,
             recur,
             new,
             origin,
             origin_session,
         } => {
             let body = body.unwrap_or_default();
-            feedback::validate(&summary, &category, &body)?;
+            feedback::validate(&summary, long_title.as_deref(), &category, &body)?;
             let attribution = Attribution::parse(origin.as_deref(), origin_session.as_deref())?;
             let (ctx, reporter) = feedback::open(dir, &project, host.clone())?;
             feedback::run(
@@ -649,6 +655,7 @@ fn dispatch(
                 category,
                 body,
                 tldr,
+                long_title,
                 recur,
                 new,
                 attribution,

@@ -9,7 +9,7 @@ fn recent_reports_scoped_activity_in_json_and_one_line_per_task() {
     let mut env = TestEnv::new();
     let first = env.init("aa");
     let second = env.init("bb");
-    let title = "Inspect the most recent observations for this project";
+    let title = "Inspect the recent observations";
     let id = id_of(env.json(
         &first,
         &[
