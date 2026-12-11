@@ -57,8 +57,9 @@ tasks edit demo-abcdef --no-tldr
 Sourced `add` reuses a task whose title or long title equals either supplied
 title. Feedback recurrence compares both title fields and keeps the existing
 record's titles and tldr when it matches. `search` also matches long titles and tldrs.
-Pretty views never print it; `show` prints the tldr under the title, and `goals`
-leaves it out (JSON keeps it). Writing either key moves the record to format 3
+Pretty views never print it; `show` prints the tldr under the title in the
+project's ID shade (dim without a project colour), and `goals` leaves it out (JSON
+keeps it). Writing either key moves the record to format 3
 ([task model](task-model.md#identity-and-physical-format)).
 
 `start` establishes a host-local work claim and records an advisory owner.
@@ -485,9 +486,10 @@ consuming this read programmatically.
 
 ## Review, waits and recurring work
 
-`tasks show ID` includes actions for the current record, with who can take each
-action and evidence for any blocker, plus `decisions[]` for named human
-decisions. Use `tasks list --pending` or `tasks search QUERY --pending` for the
+`tasks show ID` includes actions for the current record in JSON, with who can
+take each action and evidence for any blocker, plus `decisions[]` for named human
+decisions. Pretty `show` leaves the actions out: its links, parked and decisions
+sections carry the blockers a person acts on. Use `tasks list --pending` or `tasks search QUERY --pending` for the
 canonical oldest-first queue of open named human decisions and legacy waits
 (with explicit `coverage`). Open, answer, or withdraw named decisions with
 `tasks decision open|answer|withdraw`; accepting a `drop` binds to the displayed
@@ -848,7 +850,10 @@ records. Unset the variable or use `0` to disable its activation.
 Color is opt-in for pretty output and absent from JSON. Set `--color`,
 `TASKS_COLOR`, `TASKS_THEME` and optional `TASKS_PALETTE` as described in
 [configuration](configuration.md#environment-and-precedence). Pretty `show`
-wraps prose at the terminal width up to 100 columns. The links section uses
+prints its sections in this order (overview and description always, the rest
+when they have content): overview (the title, the tldr, then one `key: value`
+row per field starting with `id`), links, parked, escalated, description,
+references, decisions, files, blobs and notes. It wraps prose at the terminal width up to 100 columns. The links section uses
 the available terminal width. Piped output is unwrapped.
 In multi-task views, colored titles with more recent direct or neighboring activity
 move through a shared lightness range. On the builtin dark palette, lightness is

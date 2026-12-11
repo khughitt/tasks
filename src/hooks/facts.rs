@@ -189,7 +189,6 @@ pub(super) fn read(harness: Harness) -> Result<WakeFacts, String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
     fn view(wake: Value, status: &str) -> Value {
         json!({"schema":1,"harnesses":["codex"],"facts":{
             "controller-wake":{"type":"boolean","harness":{"codex":{"type":"boolean","status":status,"value":wake}}},
@@ -217,38 +216,43 @@ mod tests {
     fn installed_reader_failures_are_bounded_and_cleaned() {
         assert_eq!(TIMEOUT, Duration::from_secs(10));
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("reader");
-        let command = || {
-            let mut c = Command::new(&script);
-            c.env_clear()
+        // The reader is `sh -c <body>`, never a script file written and executed in this
+        // process: a sibling test thread forking while the file is open for writing makes
+        // the exec fail with ETXTBSY, which is not the failure this test is about.
+        let command = |body: &str| {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c")
+                .arg(body)
+                .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", dir.path());
             c
         };
-        assert!(run(command(), Duration::from_millis(100)).is_err());
-        std::fs::write(&script, "#!/bin/sh\nprintf secret >&2\nexit 7\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let error = run(command(), Duration::from_millis(100)).unwrap_err();
+        let missing = Command::new(dir.path().join("absent"));
+        assert!(run(missing, Duration::from_millis(100)).is_err());
+        let error = run(command("printf secret >&2\nexit 7"), Duration::from_secs(5)).unwrap_err();
         assert!(error.contains("7"));
         assert!(!error.contains("secret"));
         for body in ["sleep 30", "sleep 30 &\nexit 0"] {
-            let pidfile = dir.path().join("pid");
-            std::fs::write(
-                &script,
-                format!(
-                    "#!/bin/sh\nprintf '%s' $$ > '{}'\n{body}\n",
-                    pidfile.display()
-                ),
-            )
-            .unwrap();
+            let pidfile = dir.path().join(format!("pid-{}", body.len()));
+            let body = format!("printf '%s' $$ > '{}'\n{body}", pidfile.display());
             let started = Instant::now();
             assert!(
-                run(command(), Duration::from_millis(100))
+                run(command(&body), Duration::from_millis(300))
                     .unwrap_err()
                     .contains("timeout")
             );
-            assert!(started.elapsed() < Duration::from_secs(2));
-            let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().parse().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            // The deadline can fire before a loaded host has run the shell's first line.
+            let pid: i32 = (0..500)
+                .find_map(|_| {
+                    let text = std::fs::read_to_string(&pidfile).ok()?;
+                    text.parse().ok().or_else(|| {
+                        std::thread::sleep(Duration::from_millis(10));
+                        None
+                    })
+                })
+                .expect("reader wrote its pid");
             assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         }
     }

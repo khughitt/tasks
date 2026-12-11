@@ -1677,7 +1677,12 @@ fn next_is_the_head_of_ready_in_show_shape() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("Top (") && text.contains("── links") && text.contains("depends on"),
+        text.lines().any(|line| line == "Top")
+            && text
+                .lines()
+                .any(|line| line.starts_with("id:") && line.ends_with(top.as_str()))
+            && text.contains("── links")
+            && text.contains("depends on"),
         "{text}"
     );
 }
@@ -10128,7 +10133,10 @@ fn project_colors_paint_prefixes_and_titles_and_reach_only_projects_json() {
                 colored.contains(&format!("{DOTS_HOT_TITLE}Dotfiles\x1b[0m")),
                 "{colored:?}"
             );
-            assert!(colored.contains(" \x1b[2m[research]\x1b[0m"), "{colored:?}");
+            assert!(
+                colored.contains(" \x1b[2m[\x1b[0m\x1b[2mresearch\x1b[0m\x1b[2m]\x1b[0m"),
+                "{colored:?}"
+            );
             assert!(colored.contains("\x1b[34midea\x1b[0m"), "{colored:?}");
             assert!(colored.contains("  Unassigned\n"), "{colored:?}");
             for (paint, id) in [(SCI_ID, &science), (DOTS_ID, &dotfiles)] {
@@ -10259,19 +10267,17 @@ fn project_colors_paint_show_groups_and_where_without_moving_json() {
         assert!(out.status.success());
         let colored = String::from_utf8(out.stdout).unwrap();
         assert_eq!(strip_ansi(&colored), env.pretty(dir, args), "{args:?}");
-        // the overview line: the bold title in its project colour, then the id in its shade
-        let overview = |heading: &str, title: &str, shade: &str, id: &str| {
-            format!(
-                "{} {}",
-                painted(heading, title),
-                painted(shade, &format!("({id})"))
-            )
-        };
+        // the overview opens with the bold title in its project colour, then the id row
+        // with the id in its shade
+        let overview =
+            |heading: &str, title: &str| format!("{}\n\x1b[2mid:", painted(heading, title));
+        let id_row = |shade: &str, id: &str| format!(" {}\n", painted(shade, id));
         let sci_heading = "\x1b[1;38;2;18;52;86m";
         let dots_heading = "\x1b[1;38;2;171;205;239m";
         let expected: Vec<String> = match (args[0], args.get(1)) {
             ("show", Some(shown)) if *shown == child => vec![
-                overview(sci_heading, "Child", SCI_ID, &child),
+                overview(sci_heading, "Child"),
+                id_row(SCI_ID, &child),
                 // the overview's in-lane value; the parent row's id is padded inside its style
                 format!("\x1b[0m {}", painted(SCI_ID, &lane)),
                 opens(SCI_ID, &lane),
@@ -10285,11 +10291,12 @@ fn project_colors_paint_show_groups_and_where_without_moving_json() {
             }
             ("show", Some(shown)) if *shown == leaving => vec![painted(DOTS_ID, &arrived)],
             ("show", Some(shown)) if *shown == arrived => vec![
-                overview(dots_heading, "Leaving", DOTS_ID, &arrived),
+                overview(dots_heading, "Leaving"),
+                id_row(DOTS_ID, &arrived),
                 painted(SCI_ID, &leaving),
             ],
             ("show", Some(shown)) if *shown == bare => {
-                vec![overview("\x1b[1m", "Bare", "\x1b[2m", &bare)]
+                vec![overview("\x1b[1m", "Bare"), id_row("\x1b[2m", &bare)]
             }
             ("show", _) => unreachable!("every show case has its expectations: {args:?}"),
             ("groups", _) => vec![
@@ -10825,7 +10832,10 @@ fn colored_tables_use_semantic_roles_without_changing_layout() {
         colored.contains("\x1b[1;38;2;215;95;215mP0\x1b[0m"),
         "{colored:?}"
     );
-    assert!(colored.contains(" \x1b[2m[now]\x1b[0m"));
+    assert!(
+        colored.contains(" \x1b[2m[\x1b[0m\x1b[2mnow\x1b[0m\x1b[2m]\x1b[0m"),
+        "{colored:?}"
+    );
 
     let plain_ready = env.cmd(&dir).args(["--pretty", "ready"]).output().unwrap();
     let colored_ready = env
@@ -11122,7 +11132,7 @@ fn colored_show_paints_fields_with_table_roles() {
 
     // painted values take the roles the list table gives the same fields
     for span in [
-        format!("\x1b[2m({id})\x1b[0m"),
+        format!("\x1b[2m{id}\x1b[0m"),
         "\x1b[33mdoing\x1b[0m".to_string(),
         "\x1b[1;38;2;215;95;215mP0\x1b[0m".to_string(),
         format!("\x1b[2m{owner}\x1b[0m"),
@@ -20286,8 +20296,74 @@ fn cli_vocabulary_enum_baselines_cover_every_enum_row() {
     let id = id_of(env.json(&dir, &["add", "Baseline"]));
     let i = id.as_str();
     // (path, binding) -> a real success; the value that must be replaced is the word after the binding, or the binding itself for a positional
+    let route_policy = env.home.path().join("records-route.toml");
+    std::fs::write(
+        &route_policy,
+        format!(
+            "version = 1\nhost = {:?}\nauthority_host = 'baseline'\nretired_roots = ['/nonexistent/former-records']\n[projects]\n",
+            std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim()
+        ),
+    )
+    .unwrap();
+    let route_policy = route_policy.to_str().unwrap().to_string();
+    let route_policy = route_policy.as_str();
     type Baseline<'a> = ((Vec<&'a str>, &'a str), Vec<&'a str>);
     let baselines: Vec<Baseline> = vec![
+        (
+            (vec!["list"], "--min-priority"),
+            vec!["list", "--min-priority", "1"],
+        ),
+        (
+            (vec!["list"], "--date-field"),
+            vec!["list", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["ready"], "--min-priority"),
+            vec!["ready", "--min-priority", "1"],
+        ),
+        (
+            (vec!["ready"], "--date-field"),
+            vec!["ready", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["search"], "--min-priority"),
+            vec!["search", "Baseline", "--min-priority", "1"],
+        ),
+        (
+            (vec!["search"], "--date-field"),
+            vec![
+                "search",
+                "Baseline",
+                "--since",
+                "2000-01-01",
+                "--date-field",
+                "created",
+            ],
+        ),
+        (
+            (vec!["tree"], "--min-priority"),
+            vec!["tree", "--min-priority", "1"],
+        ),
+        (
+            (vec!["tree"], "--priority"),
+            vec!["tree", "--priority", "1"],
+        ),
+        ((vec!["tree"], "--status"), vec!["tree", "--status", "todo"]),
+        (
+            (vec!["tree"], "--date-field"),
+            vec!["tree", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["records", "route"], "--operation"),
+            vec![
+                "records",
+                "route",
+                "--config",
+                route_policy,
+                "--operation",
+                "session",
+            ],
+        ),
         (
             (vec!["goals"], "--sort"),
             vec!["goals", "--sort", "activity"],
@@ -21831,7 +21907,7 @@ fn an_unreadable_registry_fails_instead_of_reading_empty() {
         String::from_utf8_lossy(&out.stdout)
     );
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(error["error"]["kind"], "io");
+    assert_eq!(error["error"]["kind"], "io", "{error}");
 }
 
 fn start_as(env: &TestEnv, dir: &std::path::Path, id: &str, session: &str) {
@@ -28185,7 +28261,7 @@ fn headers_label_each_table_view_and_leave_json_alone() {
 }
 
 #[test]
-fn claims_is_a_table_and_never_coloured() {
+fn claims_is_a_table_whose_only_project_paint_is_the_id_shade() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
@@ -28197,11 +28273,12 @@ fn claims_is_a_table_and_never_coloured() {
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains(&id) && !text.contains("38;2;"), "{text}");
+    assert!(text.contains(&format!("{SCI_ID}{id}\x1b[0m")), "{text}");
+    assert_eq!(text.matches("38;2;").count(), 1, "{text}");
 }
 
 #[test]
-fn claims_headers_use_chrome_without_painting_claims() {
+fn claims_headers_use_chrome_and_rows_paint_only_the_id_shade() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
     let id = id_of(env.json(&sci, &["add", "A task"]));
@@ -28220,7 +28297,7 @@ fn claims_headers_use_chrome_without_painting_claims() {
         "{text:?}"
     );
     let row = lines.next().unwrap();
-    assert!(row.starts_with(&id) && !row.contains('\x1b'), "{row:?}");
+    assert!(row.starts_with(&format!("{SCI_ID}{id}\x1b[0m")), "{row:?}");
     assert_eq!(
         env.json(&sci, &["claims"]),
         env.json(&sci, &["--headers", "claims"])

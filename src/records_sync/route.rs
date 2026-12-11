@@ -82,30 +82,29 @@ fn config_file(path: &Path) -> Result<Option<String>> {
 }
 
 fn installed() -> Result<Option<&'static Route>> {
-    static ROUTE: OnceLock<std::result::Result<Option<Route>, String>> = OnceLock::new();
-    let cached = ROUTE.get_or_init(|| {
-        let read = || {
-            let home = HostConfig::path()?;
-            let marker = home.with_file_name(MARKER);
-            let descriptor = home.with_file_name(DESCRIPTOR);
-            match (config_file(&marker)?, config_file(&descriptor)?) {
-                (None, None) => Ok(None),
-                (Some(version), Some(file)) if version.trim() == "1" => {
-                    Route::parse(&descriptor, &file).map(Some)
-                }
-                _ => Err(Error::Config(format!(
-                    "records route enrollment needs a valid {} and {}",
-                    marker.display(),
-                    descriptor.display(),
-                ))),
-            }
-        };
-        read().map_err(|error| error.to_string())
-    });
-    cached
-        .as_ref()
-        .map(Option::as_ref)
-        .map_err(|message| Error::Config(message.clone()))
+    // Only a successful read is cached: `Error` is not `Clone`, and re-wrapping a
+    // cached message would turn an I/O failure into a config error.
+    static ROUTE: OnceLock<Option<Route>> = OnceLock::new();
+    if let Some(route) = ROUTE.get() {
+        return Ok(route.as_ref());
+    }
+    let home = HostConfig::path()?;
+    let marker = home.with_file_name(MARKER);
+    let descriptor = home.with_file_name(DESCRIPTOR);
+    let route = match (config_file(&marker)?, config_file(&descriptor)?) {
+        (None, None) => None,
+        (Some(version), Some(file)) if version.trim() == "1" => {
+            Some(Route::parse(&descriptor, &file)?)
+        }
+        _ => {
+            return Err(Error::Config(format!(
+                "records route enrollment needs a valid {} and {}",
+                marker.display(),
+                descriptor.display(),
+            )));
+        }
+    };
+    Ok(ROUTE.get_or_init(|| route).as_ref())
 }
 
 impl Route {

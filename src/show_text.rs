@@ -122,29 +122,24 @@ pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String
     let link_width = width;
     let width = width.map(|width| width.min(MEASURE));
     let project = color(o, &o.task.id.to_string());
+    // Action explanations stay in JSON: the links, parked and decisions sections carry
+    // the blockers a person acts on.
     let mut sections = vec![overview(o, painter, width)];
+    if let Some(links) = links(o, painter, link_width) {
+        sections.push(links);
+    }
     if let Some(park) = &o.park {
         sections.push(parked(park, project, painter, width));
     }
     if let Some(escalation) = &o.escalation {
         sections.push(escalated(escalation, project, painter, width));
     }
-    if !o.decisions.is_empty() {
-        sections.push(decisions(&o.decisions, painter, width));
-    }
-    if let Some(actions) = o.actions.as_ref().filter(|actions| !actions.is_empty()) {
-        sections.push(format!(
-            "{}{}",
-            present::rule("actions", painter, width.unwrap_or(MEASURE)),
-            action_lines(actions, painter, width)
-        ));
-    }
     sections.push(description(&o.task.body, painter, width));
-    if let Some(links) = links(o, painter, link_width) {
-        sections.push(links);
-    }
     if !o.inventory.is_empty() {
         sections.push(references(&o.inventory, painter, width));
+    }
+    if !o.decisions.is_empty() {
+        sections.push(decisions(&o.decisions, painter, width));
     }
     if !o.files.is_empty() {
         sections.push(files(o, painter, width));
@@ -242,21 +237,11 @@ fn overview(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
     let mut rendered = present::rule("overview", painter, width.unwrap_or(MEASURE));
     let project = color(o, &o.task.id.to_string());
     let title = present::heading(&o.task.title, project);
-    let id = present::id(&format!("({})", o.task.id), project);
-    rendered.push_str(&block(
-        "",
-        0,
-        &spans(&[title, Span::plain(" "), id]),
-        0,
-        painter,
-        width,
-    ));
-    // The tldr reads under the title, dimmed; `long_title` is kept for the record only.
+    rendered.push_str(&block("", 0, &spans(&[title]), 0, painter, width));
+    // The tldr reads under the title in the project's lighter id shade (dim without a
+    // project colour); `long_title` is kept for the record only.
     if let Some(tldr) = &o.task.tldr {
-        let tldr = Span {
-            text: tldr.clone(),
-            style: Some(Style::Chrome),
-        };
+        let tldr = present::id(tldr, project);
         rendered.push_str(&block("", 0, &spans(&[tldr]), 0, painter, width));
     }
     let rows = overview_rows(o);
@@ -281,12 +266,14 @@ fn color(o: &ShowFields, id: &str) -> Option<Rgb> {
 }
 
 /// Current contract (docs/user-guide.md, "Goals, lanes and dependencies"): one row per field with a value, in this
-/// order. Links (`parent`, `depends on`, `follows`, `wake on`, `related`, and a task `source`) are listed under `── links ──`
+/// order, starting with the task id. Links (`parent`, `depends on`, `follows`, `wake on`, `related`, and a task `source`) are listed under `── links ──`
 /// instead.
 fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
     let t = &o.task;
     let project = color(o, &t.id.to_string());
+    let id = t.id.to_string();
     let mut rows = vec![
+        ("id", vec![present::id(&id, project)]),
         ("status", vec![present::status(t.status)]),
         ("priority", vec![present::priority(t.priority)]),
     ];
@@ -1343,7 +1330,8 @@ mod tests {
     fn the_example_renders_as_the_spec_shows() {
         let expected = [
             rule("overview"),
-            "Phone sheet hides Save (sci-000001)\n".into(),
+            "Phone sheet hides Save\n".into(),
+            "id:         sci-000001\n".into(),
             "status:     doing\n".into(),
             "priority:   P1\n".into(),
             "size:       s\n".into(),
@@ -1522,12 +1510,22 @@ mod tests {
             piece: false,
             weight: None,
         }];
+        o.actions = Some(vec![ActionExplanation {
+            action: crate::output::ActionKind::PickUp,
+            actor: crate::output::ActionActor::Agent,
+            available: false,
+            reasons: Vec::new(),
+            signals: Vec::new(),
+            subject: None,
+            window: None,
+        }]);
         let text = render_fixture(&mut o, &plain(), Some(120));
+        assert!(!text.contains("── actions"), "{text}");
         let order: Vec<usize> = [
             "── overview",
+            "── links",
             "── parked",
             "── description",
-            "── links",
             "── notes",
         ]
         .iter()
@@ -1723,7 +1721,11 @@ mod tests {
 
         let text = render_fixture(&mut o, &plain(), Some(120));
         let section = text.split_once("── links ").unwrap().1;
-        let lines: Vec<_> = section.lines().skip(1).collect();
+        let lines: Vec<_> = section
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .collect();
         assert_eq!(lines.len(), 2, "{section}");
         assert!(
             lines[0].starts_with("sci-000002") && lines[0].ends_with("(unresolved)"),
@@ -2522,10 +2524,7 @@ mod tests {
             painted.contains("\x1b[1m── overview \x1b[0m"),
             "{painted:?}"
         );
-        assert!(
-            painted.contains("\x1b[2m(sci-000001)\x1b[0m"),
-            "{painted:?}"
-        );
+        assert!(painted.contains("\x1b[2msci-000001\x1b[0m"), "{painted:?}");
         assert!(painted.contains("\x1b[1mstarted\x1b[0m"), "{painted:?}");
         let stripped = {
             let mut out = String::new();
@@ -2552,12 +2551,24 @@ mod tests {
             .position(|line| line.starts_with("Phone sheet hides Save"))
             .unwrap();
         assert_eq!(lines[title + 1], "Save hides behind the keyboard", "{text}");
-        assert!(lines[title + 2].starts_with("status:"), "{text}");
+        assert!(lines[title + 2].starts_with("id:"), "{text}");
+        assert!(lines[title + 3].starts_with("status:"), "{text}");
         let colored = Painter::new(ColorMode::Always, crate::output::Format::Pretty, false);
         let painted = render(&o, &colored, Some(80));
         assert!(
             painted.contains("\x1b[2mSave hides behind the keyboard\x1b[0m"),
-            "{painted:?}"
+            "without a project colour the tldr is dim: {painted:?}"
+        );
+        let project = Rgb {
+            r: 51,
+            g: 102,
+            b: 153,
+        };
+        o.project_colors.insert("sci".into(), project);
+        let painted = render(&o, &colored, Some(80));
+        assert!(
+            painted.contains(&colored.paint(Style::Id(project), "Save hides behind the keyboard")),
+            "with a project colour the tldr takes its lighter id shade: {painted:?}"
         );
     }
 

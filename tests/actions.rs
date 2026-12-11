@@ -117,7 +117,10 @@ fn actions_show_and_list_explain_picker_holds() {
     assert!(curate.get("subject").is_none());
     assert!(action(&show, "pick_up").get("window").is_none());
     let full = env.pretty(&dir, &["show", "aa-000002"]);
-    assert!(full.contains("pick_up (agent)  held  dependency_open aa-000001"));
+    // Pretty show leaves the action explanation to JSON; the links carry the blocker.
+    assert!(!full.contains("── actions"), "{full}");
+    assert!(!full.contains("pick_up (agent)"), "{full}");
+    assert!(full.contains("aa-000001  depends on"), "{full}");
     let listed_pretty = env.pretty(&dir, &["search", "aa-000002", "--actions"]);
     assert!(listed_pretty.contains("\naa-000002\n  pick_up (agent)"));
     let summary = env.json(&dir, &["show", "aa-000002", "--summary", "--no-fetch"]);
