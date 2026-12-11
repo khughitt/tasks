@@ -12,7 +12,7 @@ user a table.
 Task objects omit unset optional fields and empty collections; treat missing optional
 keys as unset and missing task arrays as empty. `false`, `0`, and empty strings remain.
 Response containers (`tasks`, `warnings`, etc.) remain present; `next: null` still means
-nothing is eligible. `tasks doc <id> --plan|--spec|<handle>` is the exception: exact UTF-8
+nothing is eligible. `tasks doc <id> <name>` is the exception: exact UTF-8
 body bytes on stdout in every format, with warnings on stderr and no JSON wrapper.
 Summary and parked rows expose `step` only when set. `check` distinguishes
 `doc_unreachable` (an unavailable reference) from `doc_unchecked` (one summary of

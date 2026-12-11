@@ -62,7 +62,6 @@ fn external_doc_export_selects_only_requested_link_and_validates_selectors() {
     assert_eq!(out.stdout, b"# Spec\n");
     assert_eq!(docs.calls().len(), calls + 1);
     assert_eq!(env.fail(&dir, &["doc", &id, "--plan"]), "doc_not_found");
-    env.usage(&dir, &["doc", &id]);
     env.usage(&dir, &["doc", &id, "--plan", "--spec"]);
     let plain = env.json(&dir, &["add", "Plain"])["id"]
         .as_str()

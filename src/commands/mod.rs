@@ -199,16 +199,17 @@ fn dispatch(
         Command::Doc {
             id,
             plan,
-            spec: _,
-            handle,
+            spec,
+            target,
             no_fetch,
         } => doc::run(
             open_id_ctx(dir, &id, host.clone())?,
             id,
-            match handle {
-                Some(handle) => doc::DocTarget::Ref(handle),
+            match target {
+                Some(name) => doc::DocTarget::parse(name),
                 None if plan => doc::DocTarget::Plan,
-                None => doc::DocTarget::Spec,
+                None if spec => doc::DocTarget::Spec,
+                None => doc::DocTarget::List,
             },
             fetch(no_fetch),
         ),

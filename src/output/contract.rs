@@ -162,6 +162,14 @@ pub struct RawStreamOut {
     pub warnings: Vec<String>,
 }
 
+/// `doc <id>` with no target: the task's document inventory, in `show`'s row shape.
+#[derive(Serialize)]
+pub struct DocListOut {
+    pub id: String,
+    pub inventory: Vec<InventoryRow>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct DocOut {
     pub body: String,
@@ -1954,6 +1962,7 @@ pub enum Output {
     Groups(GroupsOut),
     Show(Box<ShowOut>),
     Doc(DocOut),
+    DocList(DocListOut),
     Raw(RawOut),
     #[serde(skip)]
     RawStream(RawStreamOut),
