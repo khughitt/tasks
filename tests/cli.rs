@@ -20284,8 +20284,74 @@ fn cli_vocabulary_enum_baselines_cover_every_enum_row() {
     let id = id_of(env.json(&dir, &["add", "Baseline"]));
     let i = id.as_str();
     // (path, binding) -> a real success; the value that must be replaced is the word after the binding, or the binding itself for a positional
+    let route_policy = env.home.path().join("records-route.toml");
+    std::fs::write(
+        &route_policy,
+        format!(
+            "version = 1\nhost = {:?}\nauthority_host = 'baseline'\nretired_roots = ['/nonexistent/former-records']\n[projects]\n",
+            std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim()
+        ),
+    )
+    .unwrap();
+    let route_policy = route_policy.to_str().unwrap().to_string();
+    let route_policy = route_policy.as_str();
     type Baseline<'a> = ((Vec<&'a str>, &'a str), Vec<&'a str>);
     let baselines: Vec<Baseline> = vec![
+        (
+            (vec!["list"], "--min-priority"),
+            vec!["list", "--min-priority", "1"],
+        ),
+        (
+            (vec!["list"], "--date-field"),
+            vec!["list", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["ready"], "--min-priority"),
+            vec!["ready", "--min-priority", "1"],
+        ),
+        (
+            (vec!["ready"], "--date-field"),
+            vec!["ready", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["search"], "--min-priority"),
+            vec!["search", "Baseline", "--min-priority", "1"],
+        ),
+        (
+            (vec!["search"], "--date-field"),
+            vec![
+                "search",
+                "Baseline",
+                "--since",
+                "2000-01-01",
+                "--date-field",
+                "created",
+            ],
+        ),
+        (
+            (vec!["tree"], "--min-priority"),
+            vec!["tree", "--min-priority", "1"],
+        ),
+        (
+            (vec!["tree"], "--priority"),
+            vec!["tree", "--priority", "1"],
+        ),
+        ((vec!["tree"], "--status"), vec!["tree", "--status", "todo"]),
+        (
+            (vec!["tree"], "--date-field"),
+            vec!["tree", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["records", "route"], "--operation"),
+            vec![
+                "records",
+                "route",
+                "--config",
+                route_policy,
+                "--operation",
+                "session",
+            ],
+        ),
         (
             (vec!["goals"], "--sort"),
             vec!["goals", "--sort", "activity"],
@@ -21829,7 +21895,7 @@ fn an_unreadable_registry_fails_instead_of_reading_empty() {
         String::from_utf8_lossy(&out.stdout)
     );
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(error["error"]["kind"], "io");
+    assert_eq!(error["error"]["kind"], "io", "{error}");
 }
 
 fn start_as(env: &TestEnv, dir: &std::path::Path, id: &str, session: &str) {
