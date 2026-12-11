@@ -1,12 +1,15 @@
 mod contract;
 mod goals;
+mod links;
 mod meta;
 mod project;
 mod tables;
 
 pub use contract::*;
+pub(crate) use links::{LinkRow, LinkView};
 pub use meta::defers_width_error;
 pub use project::color_of;
+pub(crate) use tables::{TreeGuides, tree_guides};
 
 use crate::error::{Error, Result};
 use crate::present;

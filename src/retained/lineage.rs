@@ -352,10 +352,10 @@ pub fn manifest_path(
         .value()
         .ok_or_else(|| invalid("record has no manifest"))?;
     let original = super::verify::current_path(project, raw)?;
-    if project.retention_lineage.is_empty() {
-        return Ok(original);
-    }
     let Some(name) = original.file_name().and_then(|v| v.to_str()) else {
+        if project.retention_lineage.is_empty() {
+            return Ok(original);
+        }
         return Err(invalid("manifest filename"));
     };
     let Some(digest) = record.sha256.value() else {
@@ -364,8 +364,8 @@ pub fn manifest_path(
     if name != format!("retained-manifest-{digest}.json") {
         return Ok(original);
     }
-    let root = basis::root(project)?;
     for e in &project.retention_lineage {
+        let root = basis::root(project)?;
         let old = TaskId::parse(&format!("{}-{}", e.from_prefix, pinned.task.id.hex))?;
         let source_dir = root.join(&e.from_subdir).join(format!("tasks/files/{old}"));
         if source_dir.join(name) != original {
@@ -406,37 +406,162 @@ pub fn manifest_path(
             sha256: digest.into(),
         };
         super::verify::artifact(project, &loc, &mut super::verify::Metrics::default())?;
-        let current = TaskId::parse(&format!("{}-{}", project.prefix, pinned.task.id.hex))?;
-        crate::attachments::check_storage(project, &current)?;
-        let path = crate::attachments::task_dir(project, &current).join(name);
-        let ledger = crate::attachments::ledger(&pinned.task);
-        let ordinary = ledger.get(name) == Some(&crate::attachments::Ledger::Attached);
-        let decl = crate::multipart::audit::declarations(&pinned.task).remove(name);
-        let bytes = if ordinary && matches!(decl, Some(crate::multipart::audit::DeclState::Live(_)))
-        {
-            return Err(invalid(
-                "moved manifest is ambiguously both ordinary and multipart",
-            ));
-        } else if ordinary {
-            super::verify::read_local(&path, crate::multipart::RECOVERY_MAX_BYTES)?
-        } else if let Some(crate::multipart::audit::DeclState::Live(declaration)) = decl {
-            if declaration.sha256 != digest {
-                return Err(invalid("moved manifest digest mismatch"));
-            }
-            let mut current_task = pinned.task.clone();
-            current_task.id = current;
-            let rebuilt = crate::multipart::audit::rebuild(project, &current_task, name, None)?;
-            crate::history::record_metadata_read(rebuilt.len());
-            rebuilt
-        } else {
-            return Err(invalid("moved manifest lacks a live attachment ledger"));
+        return current_manifest_path(project, pinned, name, digest);
+    }
+
+    let current = crate::attachments::task_dir(project, &pinned.task.id).join(name);
+    let suffix = std::path::Path::new(&pinned.basis.records_subdir)
+        .join("tasks/files")
+        .join(pinned.task.id.to_string())
+        .join(name);
+    if pinned.basis.layout != "detached"
+        || pinned.task.id.prefix != project.prefix
+        || !raw.starts_with('/')
+        || original == current
+        || !original.ends_with(suffix)
+        || original
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || !std::fs::symlink_metadata(&original)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(original);
+    }
+
+    let exact = basis::read_exact(project, &pinned.task.id, &pinned.basis)?;
+    if !detached_manifest_observed(project, &exact.task, record, &exact.basis.records_subdir)? {
+        return Ok(original);
+    }
+    let locator = ArtifactLocator::Attachment {
+        task: exact.task.id.to_string(),
+        name: name.into(),
+        basis: Some(exact.basis),
+        sha256: digest.into(),
+    };
+    super::verify::artifact(project, &locator, &mut super::verify::Metrics::default())?;
+    current_manifest_path(project, pinned, name, digest)
+}
+
+/// Bind the old absolute locator to a native observation in the same detached
+/// layout. In-tree observations still require their explicit migration binding.
+pub(super) fn detached_manifest_observed(
+    project: &Project,
+    task: &Task,
+    record: &RetentionRecord,
+    subdir: &str,
+) -> Result<bool> {
+    let Some(raw) = record.manifest.value() else {
+        return Ok(false);
+    };
+    let path = std::path::Path::new(raw);
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    let Some(sha256) = name
+        .strip_prefix("retained-manifest-")
+        .and_then(|name| name.strip_suffix(".json"))
+        .filter(|s| digest(s))
+    else {
+        return Ok(false);
+    };
+    let task_id = task.id.to_string();
+    let suffix = std::path::Path::new(subdir)
+        .join("tasks/files")
+        .join(&task_id)
+        .join(name);
+    if !path.is_absolute()
+        || !path.ends_with(suffix)
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || record
+            .sha256
+            .value()
+            .is_some_and(|expected| expected != sha256)
+    {
+        return Ok(false);
+    }
+    for operation in task.notes.iter().filter_map(|n| {
+        n.text
+            .strip_prefix("retention operation: ")
+            .and_then(|raw| decode_operation(raw).ok())
+    }) {
+        if !operation.input_bases.iter().any(|input| {
+            input.task == task_id
+                && input.basis.project == task.id.prefix
+                && input.basis.layout == "detached"
+                && input.basis.records_subdir == subdir
+                && input.basis.task_path == task_path(subdir, &task.id)
+        }) {
+            continue;
+        }
+        let ordinals = match &operation.outputs {
+            PhaseOutputs::Items(out) => &out.items,
+            PhaseOutputs::Receiver(out) => &out.items,
+            PhaseOutputs::Ready(out) => &out.items,
+            _ => continue,
         };
-        if super::verify::hash_bytes(&bytes, &mut super::verify::Metrics::default()) != digest {
+        let observed = ordinals.iter().any(|ordinal| {
+            task.notes
+                .get(*ordinal as usize - 1)
+                .and_then(|n| n.text.strip_prefix("retained: "))
+                .and_then(|raw| decode_record(raw).ok())
+                .is_some_and(|r| {
+                    r.verification == "verified"
+                        && r.identity() == record.identity()
+                        && r.manifest.value() == Some(raw)
+                        && r.sha256.value() == Some(sha256)
+                })
+        });
+        if observed
+            && super::publish::observation_artifacts(project, task, &operation)?
+                .iter()
+                .any(|artifact| {
+                    matches!(artifact, ArtifactLocator::Attachment {
+                    task: owner, name: attachment, sha256: expected, ..
+                } if owner == &task_id && attachment == name && expected == sha256)
+                })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn current_manifest_path(
+    project: &Project,
+    pinned: &basis::PinnedTask,
+    name: &str,
+    digest: &str,
+) -> Result<std::path::PathBuf> {
+    let current = TaskId::parse(&format!("{}-{}", project.prefix, pinned.task.id.hex))?;
+    crate::attachments::check_storage(project, &current)?;
+    let path = crate::attachments::task_dir(project, &current).join(name);
+    let ledger = crate::attachments::ledger(&pinned.task);
+    let ordinary = ledger.get(name) == Some(&crate::attachments::Ledger::Attached);
+    let decl = crate::multipart::audit::declarations(&pinned.task).remove(name);
+    let bytes = if ordinary && matches!(decl, Some(crate::multipart::audit::DeclState::Live(_))) {
+        return Err(invalid(
+            "moved manifest is ambiguously both ordinary and multipart",
+        ));
+    } else if ordinary {
+        super::verify::read_local(&path, crate::multipart::RECOVERY_MAX_BYTES)?
+    } else if let Some(crate::multipart::audit::DeclState::Live(declaration)) = decl {
+        if declaration.sha256 != digest {
             return Err(invalid("moved manifest digest mismatch"));
         }
-        return Ok(path);
+        let mut current_task = pinned.task.clone();
+        current_task.id = current;
+        let rebuilt = crate::multipart::audit::rebuild(project, &current_task, name, None)?;
+        crate::history::record_metadata_read(rebuilt.len());
+        rebuilt
+    } else {
+        return Err(invalid("moved manifest lacks a live attachment ledger"));
+    };
+    if super::verify::hash_bytes(&bytes, &mut super::verify::Metrics::default()) != digest {
+        return Err(invalid("moved manifest digest mismatch"));
     }
-    Ok(original)
+    Ok(path)
 }
 
 fn check_protected_storage(project: &Project, task: &Task) -> Result<()> {

@@ -21,6 +21,7 @@ mod entries;
 mod error;
 mod filter;
 mod follows;
+mod forest;
 mod format;
 mod frontmatter;
 mod git;
@@ -45,6 +46,7 @@ mod native;
 mod needs;
 mod output;
 mod palette;
+mod park_wait;
 mod periodic;
 mod pidview;
 mod pieces;
@@ -84,6 +86,7 @@ mod table;
 mod tags;
 mod time;
 mod tombstone;
+mod when;
 mod whoami;
 mod written;
 
@@ -263,6 +266,12 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             std::process::exit(1);
         }
     }
+    if format == Format::Json
+        && let Some(error) = cli.command.pretty_only_error()
+    {
+        to_stderr(&format!("{}\n", output::render_error(&error)));
+        std::process::exit(1);
+    }
     let tasks_color = match std::env::var("TASKS_COLOR") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -276,6 +285,16 @@ fn run(args: &[std::ffi::OsString], render_clock: &dyn Fn() -> ::time::OffsetDat
             std::process::exit(1);
         }
     };
+    if !matches!(
+        &cli.command,
+        cli::Command::Records {
+            action: cli::RecordsAction::Route { .. }
+        }
+    ) && let Err(error) = records_sync::route::check_enrollment()
+    {
+        to_stderr(&format!("{}\n", output::render_error(&error)));
+        std::process::exit(1);
+    }
     let host = if matches!(
         &cli.command,
         cli::Command::Attachments { .. } | cli::Command::Records { .. }

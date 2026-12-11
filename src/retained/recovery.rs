@@ -307,6 +307,7 @@ pub(crate) fn validate_boundary(
                 .ok_or_else(|| invalid("suffix manifest filename"))?;
             if original.ends_with(std::path::Path::new("tasks/files").join(task).join(name))
                 && original != crate::attachments::recorded_task_dir(project, &id).join(name)
+                && !super::lineage::detached_manifest_observed(project, current, &record, sub)?
             {
                 return Err(invalid(
                     "post-cutover source-style manifest has no supported recovery binding",
@@ -504,7 +505,16 @@ pub(crate) fn manifest_path(
         .iter()
         .find(|b| b.task == id.to_string() && b.ordinal == source.ordinal);
     let Some(binding) = binding else {
-        if original != recorded && original.ends_with(format!("tasks/files/{id}/{name}")) {
+        if original != recorded
+            && original.ends_with(format!("tasks/files/{id}/{name}"))
+            && !(pinned.basis.layout == "detached"
+                && super::lineage::detached_manifest_observed(
+                    project,
+                    &pinned.task,
+                    &record,
+                    &pinned.basis.records_subdir,
+                )?)
+        {
             return Err(invalid(
                 "migrated manifest source has no explicit recovery binding",
             ));

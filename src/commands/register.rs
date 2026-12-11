@@ -72,6 +72,7 @@ fn select<'a>(
     let mut chosen = Vec::new();
     let mut refused = Vec::new();
     for prefix in prefixes {
+        crate::records_sync::route::check_prefix(registry.canonical_prefix(prefix))?;
         if let Some(entry) = pending.registrations.iter().find(|e| &e.prefix == prefix) {
             if !chosen.contains(&entry) {
                 chosen.push(entry);

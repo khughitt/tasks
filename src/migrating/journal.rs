@@ -517,6 +517,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "task".into(),
         };
         let mut target_park = park.clone();

@@ -6,7 +6,7 @@ use crate::style::{Painter, Role, Style};
 use super::contract::{
     ActionKind, CarriedOut, Counts, DateColumn, DependencyTreeNode, DependencyTreeState,
     DroppedOut, FrontierEdgeKind, FrontierEvidence, FrontierOut, GoalWork, HaltRow, MigrateOut,
-    Output, ParkedRow, TaskSummary, TreeNode,
+    Output, ParkedRow, ProjectSection, TaskSummary, TreeLayout, TreeNode,
 };
 use super::project::count_columns;
 
@@ -297,6 +297,7 @@ fn dependency_tree_lines(
     let TreeGuides {
         branch,
         continuation,
+        ..
     } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
 
     let mut body = String::new();
@@ -641,6 +642,7 @@ fn append_actions<'a>(
 
 pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Layout) -> String {
     match out {
+        Output::RecordsRoute(out) => out.status.to_owned(),
         Output::RecordsPush(out) => {
             let mut result = format!("{} {} {}", out.status, out.reference, out.revision);
             if let Some(seconds) = out.previous_confirmation_age_seconds {
@@ -898,6 +900,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
         Output::Doc(o) => o.body.clone(),
+        Output::DocList(o) if o.inventory.is_empty() => String::new(),
+        Output::DocList(o) => crate::show_text::references(
+            &o.inventory,
+            painter,
+            layout.width.map(|width| width.min(crate::show_text::MEASURE)),
+        ),
         Output::Raw(_) | Output::RawStream(_) => unreachable!("raw bytes are written directly"),
         Output::Export(o) => {
             let mut text = format!(
@@ -951,12 +959,22 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         ),
         Output::Recent(o) => recent_lines(o, painter, layout.width),
         Output::List(o) => {
-            let mut rendered = format!(
-                "{}{}",
-                halt_line(&o.halts),
-                task_table(&o.tasks, o.date, painter, layout)
-            );
-            append_actions(&mut rendered, o.tasks.iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
+            let table = match &o.sections {
+                None => task_table(&o.tasks, o.date, painter, layout),
+                Some(sections) => {
+                    let marks = Marks::of(&o.tasks);
+                    project_sections_table(
+                        sections,
+                        &task_columns(marks, false),
+                        |index| Some(task_row(&o.tasks[index], o.date, painter, marks, false, "")),
+                        painter,
+                        layout,
+                    )
+                }
+            };
+            let mut rendered = format!("{}{table}", halt_line(&o.halts));
+            let shown = displayed(&o.tasks, o.sections.as_deref());
+            append_actions(&mut rendered, shown.into_iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
             rendered
         }
         Output::Pending(o) => {
@@ -1060,14 +1078,22 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             )
         }
         Output::Parked(o) => {
-            let mut rendered = parked_table(
-                &o.tasks,
-                painter,
-                layout,
-                None,
-                o.tasks.iter().any(|row| row.needs_review == Some(true)),
-            );
-            append_actions(&mut rendered, o.tasks.iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
+            let review = o.tasks.iter().any(|row| row.needs_review == Some(true));
+            let mut rendered = match &o.sections {
+                None => parked_table(&o.tasks, painter, layout, None, review),
+                Some(sections) => project_sections_table(
+                    sections,
+                    &parked_columns(),
+                    |index| {
+                        let row = &o.tasks[index];
+                        row.park.is_some().then(|| parked_row(row, painter, review))
+                    },
+                    painter,
+                    layout,
+                ),
+            };
+            let shown = displayed(&o.tasks, o.sections.as_deref());
+            append_actions(&mut rendered, shown.into_iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
             rendered
         }
         Output::Quiet(o) => quiet_table(&o.tasks, painter, layout),
@@ -1121,6 +1147,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let mut displayed_works: Vec<&GoalWork> = Vec::new();
             displayed_works.extend(o.closeout.iter().filter_map(|r| r.goal_work.as_ref()));
             displayed_works.extend(o.lanes.iter().filter_map(|r| r.lane.goal_work.as_ref()));
+            let mut root_goal_headings = 0;
             for node in &o.roadmap {
                 let rows = if is_grouped_root(node) {
                     &mut roadmap
@@ -1132,10 +1159,9 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     let mut rails = Vec::new();
                     tree_rows(
                         std::slice::from_ref(node),
-                        &mut rails, None,
-                        painter,
-                        marks,
-                        layout.width,
+                        &mut rails, None, false,
+                        &mut root_goal_headings,
+                        &TreeRender { painter, marks, width: layout.width, layout: TreeLayout::Ordinary },
                         rows,
                     );
                 } else if ready_ids.contains(node.summary.id.as_str()) {
@@ -1374,8 +1400,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let columns = task_columns(marks, true);
             let mut rows = Vec::new();
             let mut ungrouped = Vec::new();
+            let render = TreeRender { painter, marks, width: layout.width, layout: o.layout };
+            let mut root_goal_headings = 0;
             for node in &o.nodes {
-                let section = if is_grouped_root(node) {
+                let grouped = match o.layout {
+                    TreeLayout::Ordinary => is_grouped_root(node),
+                    TreeLayout::Filtered => node.summary.goal || node.summary.lane,
+                };
+                let section = if grouped {
                     &mut rows
                 } else {
                     &mut ungrouped
@@ -1384,9 +1416,9 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     std::slice::from_ref(node),
                     &mut Vec::new(),
                     None,
-                    painter,
-                    marks,
-                    layout.width,
+                    false,
+                    &mut root_goal_headings,
+                    &render,
                     section,
                 );
             }
@@ -1644,7 +1676,7 @@ fn lane_table(
                 prefix: if pad { "  " } else { "" }.into(),
                 title: row.lane.title.clone(),
                 role: Role::LaneHeading,
-                color: heading_hue(&row.lane, Role::LaneHeading),
+                color: heading_hue(&row.lane, Role::LaneHeading, 0),
                 rail: String::new(),
             });
             if detail {
@@ -1958,23 +1990,25 @@ fn heading_role(row: &TaskSummary) -> Option<Role> {
     (row.goal && (under_lane || root)).then_some(Role::GoalHeading)
 }
 
-/// A heading's hue: the project colour for a lane, the goal's own hue for a goal; none
-/// for an uncoloured or near-grey project, which leaves the heading bold alone.
-fn heading_hue(row: &TaskSummary, role: Role) -> Option<Rgb> {
+/// A heading's hue: the project colour for a lane, the goal hue for its `ordinal` among
+/// its headed sibling goals for a goal; none for an uncoloured or near-grey project, which
+/// leaves the heading bold alone.
+fn heading_hue(row: &TaskSummary, role: Role, ordinal: usize) -> Option<Rgb> {
     match role {
         Role::LaneHeading => crate::style::heading_color(row.project_color),
         Role::GoalHeading => row
             .project_color
-            .and_then(|project| crate::style::goal_hue(project, &row.id)),
+            .and_then(|project| crate::style::goal_hue(project, ordinal)),
     }
 }
 
-struct TreeGuides {
-    branch: String,
-    continuation: String,
+pub(crate) struct TreeGuides {
+    pub(crate) branch: String,
+    pub(crate) continuation: String,
+    pub(crate) cells: usize,
 }
 
-fn tree_guides(
+pub(crate) fn tree_guides(
     rails: &[(bool, Option<Rgb>)],
     parent_rail: Option<Rgb>,
     has_more: bool,
@@ -2003,28 +2037,48 @@ fn tree_guides(
         }
     };
     TreeGuides {
+        cells: visible_depth * 3,
         branch: format!("{guides}{}", guide(if has_more { "├─ " } else { "└─ " })),
         continuation: format!("{guides}{}", guide(if has_more { "│  " } else { "   " })),
     }
 }
 
+struct TreeRender<'a> {
+    painter: &'a Painter,
+    marks: Marks,
+    width: Option<usize>,
+    layout: TreeLayout,
+}
+
 /// `rails` holds, per ancestor depth, whether that ancestor has later siblings and the
 /// colour of the rail connecting them (its parent's): a lane's rails take the project
-/// colour, rails inside a top-level goal's subtree that goal's hue.
+/// colour, rails inside a top-level goal's subtree that goal's hue. Headed goals among
+/// `nodes` take the recipe's goal turns in display order, counted in `goal_headings`, which
+/// a caller rendering sibling roots one at a time shares across them.
 fn tree_rows(
     nodes: &[TreeNode],
     rails: &mut Vec<(bool, Option<Rgb>)>,
     parent_rail: Option<Rgb>,
-    painter: &Painter,
-    marks: Marks,
-    width: Option<usize>,
+    parent_is_lane: bool,
+    goal_headings: &mut usize,
+    render: &TreeRender<'_>,
     rows: &mut Vec<crate::table::Row>,
 ) {
+    let TreeRender {
+        painter,
+        marks,
+        width,
+        layout,
+    } = *render;
     let depth = rails.len();
     let pad = if marks.review { "  " } else { "" };
     let lead = marks.leading_type_width();
-    let branches = nodes.iter().filter(|node| !node.children.is_empty());
-    let leaves = nodes.iter().filter(|node| node.children.is_empty());
+    let branches = nodes
+        .iter()
+        .filter(|node| layout == TreeLayout::Filtered || !node.children.is_empty());
+    let leaves = nodes
+        .iter()
+        .filter(|node| layout == TreeLayout::Ordinary && node.children.is_empty());
     for (index, node) in branches.chain(leaves).enumerate() {
         let has_more = index + 1 < nodes.len();
         let summary = &node.summary;
@@ -2032,12 +2086,24 @@ fn tree_rows(
         let TreeGuides {
             branch,
             continuation,
+            ..
         } = tree_guides(rails, parent_rail, has_more, key_width, width, painter);
-        let role = heading_role(summary);
+        let role = match layout {
+            TreeLayout::Ordinary => heading_role(summary),
+            TreeLayout::Filtered if summary.lane => Some(Role::LaneHeading),
+            TreeLayout::Filtered if summary.goal && (depth == 0 || parent_is_lane) => {
+                Some(Role::GoalHeading)
+            }
+            TreeLayout::Filtered => None,
+        };
+        let ordinal = *goal_headings;
+        if role == Some(Role::GoalHeading) {
+            *goal_headings += 1;
+        }
         let own_rail = match role {
             Some(Role::GoalHeading) => summary
                 .project_color
-                .and_then(|project| crate::style::goal_hue(project, &summary.id))
+                .and_then(|project| crate::style::goal_hue(project, ordinal))
                 .or(summary.project_color),
             _ if depth == 0 => summary.project_color,
             _ => parent_rail,
@@ -2060,7 +2126,7 @@ fn tree_rows(
                     prefix: format!("{pad}{branch}"),
                     title: summary.title.clone(),
                     role,
-                    color: heading_hue(summary, role),
+                    color: heading_hue(summary, role, ordinal),
                     rail: format!("{pad}{continuation}"),
                 });
                 row
@@ -2069,8 +2135,71 @@ fn tree_rows(
         row.tree_rail = Some(format!("{pad}{continuation}"));
         rows.push(row);
         rails.push((has_more, parent_rail));
-        tree_rows(&node.children, rails, own_rail, painter, marks, width, rows);
+        tree_rows(
+            &node.children,
+            rails,
+            own_rail,
+            summary.lane,
+            &mut 0,
+            render,
+            rows,
+        );
         rails.pop();
+    }
+}
+
+/// `--by-project`: each section's heading, then its table, with one blank line between
+/// sections and every fixed column sized once across all of them so they line up. A
+/// section left without rows (`row_of` gives none) prints nothing.
+fn project_sections_table(
+    sections: &[ProjectSection],
+    columns: &[crate::table::Column],
+    row_of: impl Fn(usize) -> Option<crate::table::Row>,
+    painter: &Painter,
+    layout: &crate::table::Layout,
+) -> String {
+    let built: Vec<(&ProjectSection, Vec<crate::table::Row>)> = sections
+        .iter()
+        .map(|section| {
+            (
+                section,
+                section
+                    .rows
+                    .iter()
+                    .filter_map(|&index| row_of(index))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let slices: Vec<&[crate::table::Row]> = built.iter().map(|(_, rows)| rows.as_slice()).collect();
+    let shared = crate::table::shared_widths(columns, &slices, layout.headers);
+    let mut rendered = String::new();
+    for (position, (section, rows)) in built.iter().enumerate() {
+        if position > 0 {
+            rendered.push('\n');
+        }
+        rendered.push_str(&present::heading(&section.heading, section.color).paint(painter));
+        rendered.push('\n');
+        rendered.push_str(&crate::table::render(
+            columns,
+            rows,
+            layout,
+            Some(&shared),
+            painter,
+        ));
+    }
+    rendered
+}
+
+/// The rows in the order a listing shows them: its sections' order under `--by-project`.
+fn displayed<'a, T>(rows: &'a [T], sections: Option<&[ProjectSection]>) -> Vec<&'a T> {
+    match sections {
+        None => rows.iter().collect(),
+        Some(sections) => sections
+            .iter()
+            .flat_map(|section| section.rows.iter().map(|&index| &rows[index]))
+            .collect(),
     }
 }
 
@@ -2112,8 +2241,102 @@ fn stop_text(park: &crate::output::ParkInfo) -> String {
     )
 }
 
+pub fn format_park_wait(wait: &crate::park_wait::ParkWait) -> String {
+    use crate::park_wait::{ItemWaitState, WaitDiagnostic, WaitState};
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(cycle) = &wait.cycle {
+        let joined: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+        parts.push(format!("cycle: {}", joined.join(" -> ")));
+    }
+    let mut source_unreadable = false;
+    for diag in &wait.diagnostics {
+        if let WaitDiagnostic::SourceUnreadable { task, .. } = diag {
+            source_unreadable = true;
+            parts.push(format!("source unreadable ({task})"));
+        }
+    }
+    if !wait.tasks.is_empty() {
+        let open: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Open)
+            .map(|t| t.id.to_string())
+            .collect();
+        let unknown: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Unknown)
+            .map(|t| t.id.to_string())
+            .collect();
+        let met: Vec<String> = wait
+            .tasks
+            .iter()
+            .filter(|t| t.state == ItemWaitState::Met)
+            .map(|t| t.id.to_string())
+            .collect();
+        if open.is_empty() && unknown.is_empty() {
+            parts.push(format!("recorded dependencies met ({})", met.join(", ")));
+        } else {
+            if !open.is_empty() {
+                parts.push(format!("open: {}", open.join(", ")));
+            }
+            if !unknown.is_empty() {
+                parts.push(format!("unknown: {}", unknown.join(", ")));
+            }
+            if !met.is_empty() {
+                parts.push(format!("met: {}", met.join(", ")));
+            }
+        }
+    } else if !source_unreadable && wait.state == WaitState::Unbound {
+        parts.push("unbound (no recorded dependencies)".to_string());
+    }
+    if let Some(decision) = &wait.decision {
+        let text = match decision.state {
+            ItemWaitState::Open => format!("decision {}:{} open", decision.task, decision.decision),
+            ItemWaitState::Met => format!(
+                "decision {}:{} resolved ({})",
+                decision.task,
+                decision.decision,
+                decision
+                    .disposition
+                    .map(|outcome| outcome.as_str())
+                    .unwrap_or("resolved")
+            ),
+            ItemWaitState::Unknown => {
+                format!("decision {}:{} unknown", decision.task, decision.decision)
+            }
+        };
+        parts.push(text);
+    }
+    for diag in &wait.diagnostics {
+        match diag {
+            WaitDiagnostic::SourceUnreadable { .. } => {}
+            WaitDiagnostic::DownstreamCycle { path } => {
+                let joined: Vec<String> = path.iter().map(ToString::to_string).collect();
+                parts.push(format!("downstream cycle: {}", joined.join(" -> ")));
+            }
+            WaitDiagnostic::DownstreamUnknown { task, .. } => {
+                parts.push(format!("downstream unknown: {task}"));
+            }
+        }
+    }
+    parts.join("; ")
+}
+
 fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table::Row {
     let park = row.park.as_ref().expect("a parked row carries its park");
+    let next_cell = match &row.wait {
+        Some(wait) => {
+            let label = format_park_wait(wait);
+            if label.is_empty() {
+                park.next_step.clone()
+            } else {
+                format!("[{label}] {}", park.next_step)
+            }
+        }
+        None => park.next_step.clone(),
+    };
     crate::table::Row::new(vec![
         format!(
             "{}{}",
@@ -2128,7 +2351,7 @@ fn parked_row(row: &ParkedRow, painter: &Painter, review: bool) -> crate::table:
         stop_text(park),
         present::date(&park.at, row.project_color).paint(painter),
         present::title(&row.title, row.project_color, row.activity).paint(painter),
-        painter.paint(Style::Chrome, &park.next_step),
+        painter.paint(Style::Chrome, &next_cell),
     ])
 }
 
@@ -2239,8 +2462,8 @@ mod tests {
             complexity: None,
             process: None,
             owner: None,
-            created: "2026-09-06T00:00:00Z".into(),
-            updated: "2026-09-06T00:00:00Z".into(),
+            created: "2026-09-06".into(),
+            updated: "2026-09-06".into(),
             started: None,
             completed: None,
             tags: vec![],
@@ -2329,9 +2552,14 @@ mod tests {
             nodes,
             &mut rails,
             None,
-            painter,
-            marks,
-            layout.width,
+            false,
+            &mut 0,
+            &TreeRender {
+                painter,
+                marks,
+                width: layout.width,
+                layout: TreeLayout::Ordinary,
+            },
             &mut built,
         );
         crate::table::render(&task_columns(marks, true), &built, &layout, None, painter)
@@ -2485,6 +2713,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         let text = pretty(&out, &plain(), &crate::table::Layout::default());
         let lines: Vec<&str> = text.lines().collect();
@@ -2656,9 +2885,14 @@ mod tests {
             &[root],
             &mut rails,
             None,
-            &plain(),
-            Marks::default(),
-            None,
+            false,
+            &mut 0,
+            &TreeRender {
+                painter: &plain(),
+                marks: Marks::default(),
+                width: None,
+                layout: TreeLayout::Ordinary,
+            },
             &mut built,
         );
         let text = crate::table::render(
@@ -2767,7 +3001,7 @@ mod tests {
     fn a_quiet_park_marker_wraps_with_the_row_and_is_painted_once() {
         let mut quiet = long_row();
         quiet.park = Some(ParkInfo {
-            at: "2026-09-06T00:00:00Z".into(),
+            at: "2026-09-06".into(),
             next_step: "rerun the preflight".into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason: Some(crate::claims::Reason::Quiet),
@@ -2779,6 +3013,7 @@ mod tests {
             validity: None,
             minutes: Some(40),
             decision_id: None,
+            awaited_decision: None,
             session: "s".into(),
             owner: "o".into(),
             host: "h".into(),
@@ -2838,7 +3073,7 @@ mod tests {
         let mut parked = ParkedRow::resolved(long_row(), crate::model::Phase::Implementing);
         let quiet = reason == Some(crate::claims::Reason::Quiet);
         parked.park = Some(ParkInfo {
-            at: "2026-09-06T00:00:00Z".into(),
+            at: "2026-09-06".into(),
             next_step: next_step.into(),
             waiting_on: crate::claims::WaitingOn::User,
             reason,
@@ -2851,6 +3086,7 @@ mod tests {
             validity: None,
             minutes: quiet.then_some(39),
             decision_id: None,
+            awaited_decision: None,
             session: "s".into(),
             owner: "o".into(),
             host: "h".into(),
@@ -3112,6 +3348,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         let list_text = pretty(&list_out, &plain(), &headed);
         let list_hdr: Vec<&str> = list_text
@@ -3131,6 +3368,7 @@ mod tests {
         assert_eq!(
             pretty(
                 &Output::Tree(crate::output::TreeOut {
+                    layout: TreeLayout::Ordinary,
                     nodes: vec![],
                     warnings: vec![],
                 }),
@@ -3140,6 +3378,7 @@ mod tests {
             ""
         );
         let tree_out = Output::Tree(crate::output::TreeOut {
+            layout: TreeLayout::Ordinary,
             nodes: vec![TreeNode {
                 summary: leaf.clone(),
                 children: vec![],
@@ -3508,6 +3747,7 @@ mod tests {
             }
         };
         let d3_tree = Output::Tree(crate::output::TreeOut {
+            layout: TreeLayout::Ordinary,
             nodes: vec![colored_node(
                 "xx-000010",
                 true,
@@ -3665,6 +3905,7 @@ mod tests {
     fn tree_text(nodes: Vec<TreeNode>, painter: &Painter, width: Option<usize>) -> String {
         pretty(
             &Output::Tree(crate::output::TreeOut {
+                layout: TreeLayout::Ordinary,
                 nodes,
                 warnings: vec![],
             }),
@@ -3859,7 +4100,7 @@ mod tests {
         let painter = Painter::new(ColorMode::Always, Format::Pretty, false).with_tree_scale(scale);
         let text = tree_text(headed_forest(Some(proj)), &painter, None);
         let (_, leaf) = line_with(&text, "xx-00000e");
-        let hue = crate::style::goal_hue(proj, "xx-00000b").unwrap();
+        let hue = crate::style::goal_hue(proj, 0).unwrap();
         let lane_rail = scale.color(Some(proj), 1);
         let goal_rail = scale.color(Some(hue), 2);
         let expected = format!(
@@ -3883,6 +4124,68 @@ mod tests {
             )),
             "{lane:?}"
         );
+    }
+
+    /// Top-level goals alternate hues among the headed goals sharing one parent (a lane, or
+    /// the roots), in display order; the lane keeps the project colour.
+    #[test]
+    fn sibling_goal_headings_alternate_hues() {
+        let proj = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let text = tree_text(headed_forest(Some(proj)), &painter, None);
+        let bold = |color: crate::palette::Rgb, title: &str| {
+            format!("\x1b[1;38;2;{};{};{}m{title}", color.r, color.g, color.b)
+        };
+        let first = crate::style::goal_hue(proj, 0).unwrap();
+        let second = crate::style::goal_hue(proj, 1).unwrap();
+        assert_ne!(first, second);
+        for (title, hue) in [
+            ("Tag semantics", first),
+            ("Agent-friendly", second),
+            ("Root goal", first),
+        ] {
+            let (_, heading) = line_with(&text, title);
+            assert!(heading.contains(&bold(hue, title)), "{title}: {heading:?}");
+        }
+    }
+
+    /// Root goals are siblings too: each root is rendered on its own, but the turn counts
+    /// across all of them in display order.
+    #[test]
+    fn root_goal_headings_alternate_hues() {
+        let proj = crate::palette::Rgb::parse_hex("#4e9af1").unwrap();
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let mut forest = headed_forest(Some(proj));
+        let leaf = hnode(
+            "xx-000014",
+            "Leaf E",
+            Kind::Leaf,
+            Some("xx-000013"),
+            None,
+            Some(proj),
+            vec![],
+        );
+        forest.push(hnode(
+            "xx-000013",
+            "Second root",
+            Kind::Goal,
+            None,
+            None,
+            Some(proj),
+            vec![leaf],
+        ));
+        let text = tree_text(forest, &painter, None);
+        for (title, ordinal) in [("Root goal", 0), ("Second root", 1)] {
+            let hue = crate::style::goal_hue(proj, ordinal).unwrap();
+            let (_, heading) = line_with(&text, title);
+            assert!(
+                heading.contains(&format!(
+                    "\x1b[1;38;2;{};{};{}m{title}",
+                    hue.r, hue.g, hue.b
+                )),
+                "{title}: {heading:?}"
+            );
+        }
     }
 
     #[test]
@@ -3928,7 +4231,7 @@ mod tests {
         let report = FrontierOut {
             root,
             host: "observing-host".into(),
-            observed_at: "2026-12-01T00:00:00Z".into(),
+            observed_at: "2026-12-01".into(),
             actions: vec![],
             waits,
             edges: vec![],
@@ -4359,5 +4662,69 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
         // Unwrapped (piped) output keeps one line per node.
         let piped = pretty(&tree, &plain(), &crate::table::Layout::default());
         assert_eq!(piped.lines().count(), 4, "{piped}");
+    }
+
+    #[test]
+    fn parked_row_renders_wait_beside_next_step() {
+        use crate::entries::ResolutionOutcome;
+        use crate::model::TaskId;
+        use crate::park_wait::{ItemWaitState, ParkWait, WaitDecision, WaitState, WaitTaskRow};
+
+        let mut row = ParkedRow::unresolved(
+            "aa-000001",
+            &crate::claims::Park {
+                owner: "o".into(),
+                session: "s:1".into(),
+                host: "h".into(),
+                worktree: "/w".into(),
+                at: "2026-12-07".into(),
+                next_step: "Resume integration".into(),
+                waiting_on: crate::claims::WaitingOn::Agent,
+                reason: Some(crate::claims::Reason::Dependency),
+                needs: None,
+                conditions: None,
+                pins: Vec::new(),
+                minutes: None,
+                decision_id: None,
+                awaited_decision: None,
+                title: "Wait task".into(),
+            },
+            None,
+        );
+        row.wait = Some(ParkWait {
+            state: WaitState::Met,
+            tasks: vec![WaitTaskRow {
+                id: TaskId::parse("aa-000002").unwrap(),
+                state: ItemWaitState::Met,
+                diagnostic: None,
+            }],
+            decision: Some(WaitDecision {
+                task: TaskId::parse("bb-000003").unwrap(),
+                decision: "11111111-1111-4111-8111-111111111111".into(),
+                state: ItemWaitState::Met,
+                disposition: Some(ResolutionOutcome::Decline),
+                diagnostic: None,
+            }),
+            cycle: None,
+            diagnostics: Vec::new(),
+        });
+        let rendered = parked_table(
+            &[row],
+            &plain(),
+            &crate::table::Layout::default(),
+            None,
+            false,
+        );
+        assert!(
+            rendered.contains("recorded dependencies met (aa-000002)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "decision bb-000003:11111111-1111-4111-8111-111111111111 resolved (decline)"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Resume integration"), "{rendered}");
     }
 }

@@ -1,15 +1,24 @@
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
+use super::list::{SelectionFields, SelectionOrder, projected_tree_order, select_tasks};
+use crate::claims::ClaimSnapshot;
+use crate::cli::FilterArgs;
 use crate::error::{Error, Result};
+use crate::filter::TaskFilter;
+use crate::forest::{exact_forest, parent_keys};
+use crate::hierarchy::HierarchyView;
 use crate::membership::Membership;
 use crate::model::{Task, TaskId};
 use crate::output::{
     ActionExplanation, DependencyTreeNode, DependencyTreeOut, DependencyTreeState, Format,
-    GoalWork, Output, TreeEdge, TreeNode, TreeOut,
+    GoalWork, Output, TaskSummary, TreeEdge, TreeLayout, TreeNode, TreeOut,
 };
 use crate::palette::Rgb;
 use crate::registry::Registry;
-use std::collections::{HashMap, HashSet};
+use crate::review::Deps;
+use crate::when::TimeMode;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use time::OffsetDateTime;
 
 pub(super) fn prerequisites(
     mut ctx: ReadCtx,
@@ -200,12 +209,41 @@ pub(super) fn populate_tree_goal_work(
 /// (docs/task-model.md). With an id the scope is a single project -- the one its prefix names,
 /// resolved by `open_id_read_ctx`, since `--all-projects` and an id are a clap conflict --
 /// so that project's scan is checked for it.
-pub fn run(mut ctx: ReadCtx, id: Option<String>, all: bool, format: Format) -> Result<Output> {
+pub fn run(
+    ctx: ReadCtx,
+    id: Option<String>,
+    all: bool,
+    format: Format,
+    args: FilterArgs,
+    statuses: &[String],
+) -> Result<Output> {
+    tree_at(
+        ctx,
+        id,
+        all,
+        format,
+        args,
+        statuses,
+        OffsetDateTime::now_utc(),
+    )
+}
+
+pub(super) fn tree_at(
+    mut ctx: ReadCtx,
+    id: Option<String>,
+    all: bool,
+    format: Format,
+    args: FilterArgs,
+    statuses: &[String],
+    now: OffsetDateTime,
+) -> Result<Output> {
+    let filter = TaskFilter::parse(&args, statuses, &ctx.registry, &ctx.shorthand, now)?;
+    let pool = filter.validate_time_mode(TimeMode::List)?;
+    let filtered = !filter.is_empty();
     let root = id
         .as_deref()
         .map(|id| super::parse_id(&ctx.registry, &ctx.shorthand, id))
         .transpose()?;
-    let now = crate::time::parse(&crate::time::now())?;
     let mut nodes = Vec::new();
     let mut captured = Vec::new();
     let mut opened = Vec::new();
@@ -232,31 +270,105 @@ pub fn run(mut ctx: ReadCtx, id: Option<String>, all: bool, format: Format) -> R
     };
     // Activity sees cross-project edges, while each forest keeps its project ordering.
     let activity = crate::activity::ActivityIndex::of_scan(&captured, &registry, now);
-    for (prefix, range) in projects {
-        let tasks = &captured[range];
-        if let Some(root) = &root {
-            let canonical_root = registry.canonical_id(root);
-            let canonical_prefix = registry.canonical_prefix(&prefix);
-            if canonical_root.prefix != canonical_prefix || hierarchy.get(&canonical_root).is_none()
-            {
-                return Err(Error::TaskNotFound(root.to_string()));
+    if filtered {
+        let subtree = root
+            .as_ref()
+            .map(|root| {
+                if hierarchy.get(root).is_none() {
+                    return Err(Error::TaskNotFound(root.to_string()));
+                }
+                let mut ids: HashSet<_> = hierarchy
+                    .descendants(root)
+                    .into_iter()
+                    .map(|task| registry.canonical_id(&task.id))
+                    .collect();
+                ids.insert(root.clone());
+                Ok(ids)
+            })
+            .transpose()?;
+        let evidence = projects
+            .iter()
+            .map(|(_, range)| super::list::review_deps(&mut ctx, &captured[range.clone()]))
+            .collect::<Result<Vec<_>>>()?;
+        let claims = ClaimSnapshot::default();
+        let mut selected: BTreeMap<String, Vec<SelectedRow<'_>>> = BTreeMap::new();
+        for ((_, range), deps) in projects.into_iter().zip(&evidence) {
+            let candidates = captured[range].iter().filter(|task| {
+                (all || pool.includes(task.status, !statuses.is_empty() || task.status.is_open()))
+                    && subtree
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&registry.canonical_id(&task.id)))
+            });
+            let fields = SelectionFields {
+                hierarchy: &hierarchy,
+                deps,
+                claims: &claims,
+                registry: &registry,
+                now,
+            };
+            let mut supplied = BTreeMap::<_, Vec<_>>::new();
+            for task in select_tasks(
+                &fields,
+                candidates,
+                &filter,
+                None,
+                SelectionOrder::Ready,
+                None,
+                |_| Ok(()),
+            )? {
+                supplied
+                    .entry(registry.canonical_id(&task.id).prefix)
+                    .or_default()
+                    .push((task, deps));
+            }
+            for (prefix, rows) in supplied {
+                let section = selected.entry(prefix).or_default();
+                if section.is_empty() {
+                    *section = rows;
+                } else {
+                    *section = merge_selected(std::mem::take(section), rows, &registry);
+                }
             }
         }
-        let deps = super::list::review_deps(&mut ctx, tasks)?;
-        nodes.extend(crate::hierarchy::forest(
-            tasks,
-            &hierarchy,
-            &deps,
-            root.as_ref(),
-            all,
-            crate::hierarchy::Shelved::UnderShownParent,
-            None,
-            &registry,
-            now,
-        ));
+        for rows in selected.into_values() {
+            nodes.extend(filtered_nodes(
+                &rows,
+                &hierarchy,
+                &registry,
+                now,
+                membership.as_mut(),
+            )?);
+        }
+    } else {
+        for (prefix, range) in projects {
+            let tasks = &captured[range];
+            if let Some(root) = &root {
+                let canonical_root = registry.canonical_id(root);
+                let canonical_prefix = registry.canonical_prefix(&prefix);
+                if canonical_root.prefix != canonical_prefix
+                    || hierarchy.get(&canonical_root).is_none()
+                {
+                    return Err(Error::TaskNotFound(root.to_string()));
+                }
+            }
+            let deps = super::list::review_deps(&mut ctx, tasks)?;
+            nodes.extend(crate::hierarchy::forest(
+                tasks,
+                &hierarchy,
+                &deps,
+                root.as_ref(),
+                all,
+                crate::hierarchy::Shelved::UnderShownParent,
+                None,
+                &registry,
+                now,
+            ));
+        }
     }
     if let Some(membership) = &mut membership {
-        populate_tree_goal_work(&mut nodes, &hierarchy, &registry, membership)?;
+        if !filtered {
+            populate_tree_goal_work(&mut nodes, &hierarchy, &registry, membership)?;
+        }
         for warning in membership.take_warnings() {
             if !ctx.warnings.contains(&warning) {
                 ctx.warnings.push(warning);
@@ -265,10 +377,78 @@ pub fn run(mut ctx: ReadCtx, id: Option<String>, all: bool, format: Format) -> R
     }
     let colors = ctx.project_colors();
     let mut out = Output::Tree(TreeOut {
+        layout: if filtered {
+            TreeLayout::Filtered
+        } else {
+            TreeLayout::Ordinary
+        },
         nodes,
         warnings: ctx.warnings,
     });
     out.paint_projects(&colors);
     out.paint_activity(&activity);
     Ok(out)
+}
+
+type SelectedRow<'a> = (&'a Task, &'a Deps);
+
+/// A displaced ID can join a canonical partition from a different supplying checkout.
+fn merge_selected<'a>(
+    a: Vec<SelectedRow<'a>>,
+    b: Vec<SelectedRow<'a>>,
+    registry: &Registry,
+) -> Vec<SelectedRow<'a>> {
+    let mut merged = Vec::with_capacity(a.len() + b.len());
+    let mut a = a.into_iter().peekable();
+    let mut b = b.into_iter().peekable();
+    while let (Some(left), Some(right)) = (a.peek(), b.peek()) {
+        let next = if projected_tree_order(left.0, right.0, registry).is_gt() {
+            b.next()
+        } else {
+            a.next()
+        };
+        merged.extend(next);
+    }
+    merged.extend(a);
+    merged.extend(b);
+    merged
+}
+
+fn filtered_nodes(
+    rows: &[SelectedRow<'_>],
+    hierarchy: &HierarchyView<'_>,
+    registry: &Registry,
+    now: OffsetDateTime,
+    mut membership: Option<&mut Membership<'_>>,
+) -> Result<Vec<TreeNode>> {
+    let keys = parent_keys(rows.iter().map(|&(task, _)| task), registry)?;
+    let forest = exact_forest(&keys);
+    let mut summarize = |rank: usize| -> Result<TaskSummary> {
+        let (task, deps) = rows[rank];
+        let mut summary = TaskSummary::of(task, hierarchy, deps, None, registry, now);
+        if let Some(membership) = &mut membership {
+            summary.goal_work = GoalWork::of(task, summary.child_count, membership)?;
+        }
+        Ok(summary)
+    };
+
+    fn build(
+        rank: usize,
+        children: &[Vec<usize>],
+        summarize: &mut impl FnMut(usize) -> Result<TaskSummary>,
+    ) -> Result<TreeNode> {
+        Ok(TreeNode {
+            summary: summarize(rank)?,
+            children: children[rank]
+                .iter()
+                .map(|&rank| build(rank, children, summarize))
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    forest
+        .roots
+        .iter()
+        .map(|&rank| build(rank, &forest.children, &mut summarize))
+        .collect()
 }

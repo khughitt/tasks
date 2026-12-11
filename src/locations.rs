@@ -247,49 +247,191 @@ pub fn storage_state(root: &std::path::Path) -> std::io::Result<StorageState> {
 }
 
 /// Absolute, with the longest existing ancestor canonicalized and the rest appended
-/// lexically. `..` after a missing component cannot be resolved and is refused.
+/// lexically. `..` after a missing component cannot be resolved and is refused. A
+/// dangling symlink stays as written, also when its target cannot be resolved.
 pub fn normalize(path: &Path, base: &Path) -> std::result::Result<PathBuf, String> {
-    use std::path::Component;
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
+    Ok(normalize_with(path, base, |_| true, false)?
+        .expect("the unguarded path cannot be refused")
+        .path)
+}
+
+/// Normalize a configured boundary without accepting a dangling symlink in it.
+pub(crate) fn normalize_without_dangling_links(
+    path: &Path,
+    base: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let resolved =
+        normalize_with(path, base, |_| true, true)?.expect("the unguarded path cannot be refused");
+    if resolved.path != resolved.target {
+        return Err(format!(
+            "{}: path passes through a dangling symlink",
+            path.display()
+        ));
+    }
+    Ok(resolved.path)
+}
+
+/// Check each component against the caller's boundary, including the components
+/// of every symlink target and the remaining input appended to a dangling link's
+/// target. A refused component has no normalized result. A link target that cannot
+/// be resolved is an error rather than a dangling link.
+pub(crate) fn normalize_guarded(
+    path: &Path,
+    base: &Path,
+    allowed: impl FnMut(&Path) -> bool,
+) -> std::result::Result<Option<PathBuf>, String> {
+    Ok(normalize_with(path, base, allowed, true)?.map(|resolved| resolved.path))
+}
+
+fn normalize_with(
+    path: &Path,
+    base: &Path,
+    mut allowed: impl FnMut(&Path) -> bool,
+    strict: bool,
+) -> std::result::Result<Option<Resolved>, String> {
+    const MAX_SYMLINKS: u8 = 40;
+    let mut walk = Walk {
+        symlinks_left: MAX_SYMLINKS,
+        allowed: &mut allowed,
+        strict,
     };
-    let mut out = PathBuf::from("/");
-    let mut missing = false;
-    for component in absolute.components() {
-        match component {
-            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
-            Component::ParentDir if missing => {
-                return Err(format!(
-                    "{}: `..` follows a component that does not exist",
-                    path.display()
-                ));
-            }
-            // `out` is canonical while nothing is missing, so its lexical parent is real.
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(name) => {
-                out.push(name);
-                if !missing {
-                    match out.canonicalize() {
-                        Ok(real) => out = real,
+    match walk.components(path, base)? {
+        Step::Refused => Ok(None),
+        Step::Resolved(resolved) => Ok(Some(resolved)),
+        Step::Unresolvable { reason, via } => {
+            let via = via
+                .iter()
+                .rev()
+                .map(|(link, target)| format!("{} -> {}", link.display(), target.display()))
+                .collect::<Vec<_>>();
+            Err(if via.is_empty() {
+                format!("{}: {reason}", path.display())
+            } else {
+                format!(
+                    "{}: {reason} (via symlink {})",
+                    path.display(),
+                    via.join(", ")
+                )
+            })
+        }
+    }
+}
+
+struct Walk<'a, F> {
+    symlinks_left: u8,
+    allowed: &'a mut F,
+    strict: bool,
+}
+
+struct Resolved {
+    /// The normalized result: canonical up to the first missing component.
+    path: PathBuf,
+    missing: bool,
+    /// Where `path` would lead once its dangling links resolve; equal to `path`
+    /// unless a dangling link was kept as written.
+    target: PathBuf,
+}
+
+enum Step {
+    Refused,
+    Resolved(Resolved),
+    /// `..` follows a missing component; `via` lists the links followed, innermost first.
+    Unresolvable {
+        reason: &'static str,
+        via: Vec<(PathBuf, PathBuf)>,
+    },
+}
+
+impl<F: FnMut(&Path) -> bool> Walk<'_, F> {
+    fn components(&mut self, path: &Path, base: &Path) -> std::result::Result<Step, String> {
+        use std::{fs, io::ErrorKind, path::Component};
+
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            base.join(path)
+        };
+        let mut out = PathBuf::from("/");
+        // The dangling link's target, extended with every later input component.
+        let mut shadow: Option<PathBuf> = None;
+        let mut missing = false;
+        for component in absolute.components() {
+            match component {
+                Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+                Component::ParentDir if missing => {
+                    return Ok(Step::Unresolvable {
+                        reason: "`..` follows a component that does not exist",
+                        via: Vec::new(),
+                    });
+                }
+                // `out` is canonical while nothing is missing, so its lexical parent is real.
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(name) => {
+                    out.push(name);
+                    if !(self.allowed)(&out) {
+                        return Ok(Step::Refused);
+                    }
+                    if let Some(shadow) = shadow.as_mut() {
+                        shadow.push(name);
+                        if !(self.allowed)(shadow) {
+                            return Ok(Step::Refused);
+                        }
+                    }
+                    if missing {
+                        continue;
+                    }
+                    let metadata = match fs::symlink_metadata(&out) {
+                        Ok(metadata) => metadata,
                         Err(e)
                             if matches!(
                                 e.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                                ErrorKind::NotFound | ErrorKind::NotADirectory
                             ) =>
                         {
-                            missing = true
+                            missing = true;
+                            continue;
                         }
                         Err(e) => return Err(format!("{}: {e}", out.display())),
+                    };
+                    if !metadata.is_symlink() {
+                        continue;
+                    }
+                    self.symlinks_left = self
+                        .symlinks_left
+                        .checked_sub(1)
+                        .ok_or_else(|| format!("{}: too many symbolic links", out.display()))?;
+                    let target =
+                        fs::read_link(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+                    let parent = out.parent().expect("a symlink component is below the root");
+                    match self.components(&target, parent)? {
+                        Step::Refused => return Ok(Step::Refused),
+                        Step::Unresolvable { reason, mut via } => {
+                            if self.strict {
+                                via.push((out, target));
+                                return Ok(Step::Unresolvable { reason, via });
+                            }
+                            // The link itself is the first unresolved part of the input.
+                            missing = true;
+                        }
+                        Step::Resolved(resolved) if resolved.missing => {
+                            // Keep the link as written; check what it would reach.
+                            missing = true;
+                            shadow = Some(resolved.target);
+                        }
+                        Step::Resolved(resolved) => out = resolved.path,
                     }
                 }
             }
         }
+        let target = shadow.unwrap_or_else(|| out.clone());
+        Ok(Step::Resolved(Resolved {
+            path: out,
+            missing,
+            target,
+        }))
     }
-    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -690,6 +832,26 @@ mod tests {
             Answer::Resolved(m) => m,
             other => panic!("expected a match, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn normalize_keeps_a_dangling_link_whose_target_climbs_out_of_a_missing_part() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        let link = root.join("x");
+        std::os::unix::fs::symlink("missing/../real", &link).unwrap();
+        assert_eq!(
+            normalize(&link.join("y"), Path::new("/")).unwrap(),
+            link.join("y"),
+            "an unresolvable link target leaves the link path, as before"
+        );
+        let error = normalize_guarded(&link.join("y"), Path::new("/"), |_| true).unwrap_err();
+        assert!(
+            error.contains(&*link.join("y").to_string_lossy()),
+            "{error}"
+        );
+        assert!(error.contains("missing/../real"), "{error}");
     }
 
     #[test]

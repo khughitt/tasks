@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 /// which reads the registry on every walk hit, would refuse.
 pub fn run(path: Option<PathBuf>, dir: Option<&Path>) -> Result<Output> {
     let start = super::start_dir(dir)?;
-    let path = crate::repo::canonical_start(&match path {
+    let target = match path {
         Some(path) => start.join(path),
         None => start,
-    })?;
+    };
+    crate::records_sync::route::check_checkout(&target)?;
+    let path = crate::repo::canonical_start(&target)?;
     let dir = if path.is_dir() {
         path
     } else {

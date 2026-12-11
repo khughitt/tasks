@@ -21,6 +21,9 @@ pub enum Error {
     SummaryTooLarge,
     #[error("show --summary requires JSON; use tasks --json show ID --summary")]
     ShowSummaryRequiresJson,
+    /// A pretty-only display switch under resolved JSON output.
+    #[error("{0}")]
+    RequiresPretty(String),
     #[error(
         "show summary exceeds 12288 bytes with required detail; rerun the same JSON show without --summary and capture stdout to a file"
     )]
@@ -31,6 +34,8 @@ pub enum Error {
     NoProjectNext { dir: PathBuf, next: String },
     #[error("{0}")]
     Config(String),
+    #[error("Records are on Titan. Start the project session there.")]
+    RecordsOnTitan,
     #[error("{0}")]
     IdentityInvalid(String),
     #[error("{0}")]
@@ -332,6 +337,7 @@ impl Error {
             Error::CheckoutMissing(detail) => Error::CheckoutMissing(detail + suffix),
             Error::WorktreeOrphaned(detail) => Error::WorktreeOrphaned(detail + suffix),
             Error::Io(detail) => Error::Io(detail + suffix),
+            Error::RequiresPretty(detail) => Error::RequiresPretty(detail + suffix),
             Error::EmptyGitMarker { marker, detail } => Error::EmptyGitMarker {
                 marker,
                 detail: detail + suffix,
@@ -346,6 +352,7 @@ impl Error {
                 detail: detail + suffix,
             },
             error @ (Error::NoProject(_)
+            | Error::RecordsOnTitan
             | Error::SummaryRequiresJson
             | Error::SummaryTooLarge
             | Error::ShowSummaryRequiresJson
@@ -376,9 +383,11 @@ impl Error {
             Error::SummaryRequiresJson => "summary_requires_json",
             Error::SummaryTooLarge => "summary_too_large",
             Error::ShowSummaryRequiresJson => "show_summary_requires_json",
+            Error::RequiresPretty(_) => "requires_pretty",
             Error::ShowSummaryTooLarge => "show_summary_too_large",
             Error::NoProject(_) | Error::NoProjectNext { .. } => "no_project",
             Error::Config(_) => "config",
+            Error::RecordsOnTitan => "records_on_titan",
             Error::IdentityInvalid(_) => "identity_invalid",
             Error::IdentityPrefixMismatch(_) => "identity_prefix_mismatch",
             Error::IdentityCommitted(_) => "identity_committed",

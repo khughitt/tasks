@@ -2250,6 +2250,7 @@ fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
             "friction",
             "gap",
             "idea",
+            "needs-curation",
             "positive",
             "question",
             "quick-add"
@@ -5001,13 +5002,13 @@ fn show_resolves_local_and_foreign_dependencies() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
         text.contains(&format!(
-            "\x1b[2m{aid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
+            "\x1b[2m{aid}\x1b[0m  \x1b[2mdepends on\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Local dep"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{fid}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
+            "\x1b[2m{fid}\x1b[0m  \x1b[2mdepends on\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Foreign dep"
         )),
         "{text:?}"
     );
@@ -5522,12 +5523,12 @@ fn completion_follows_the_named_project_scope() {
             5,
             &["tasks", "list", "--project", "fam", "--parent", ""]
         ),
-        [foreign.as_str()],
+        [foreign.as_str(), "none"],
         "list --parent follows the same scope"
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--parent", ""]),
-        [local.as_str()],
+        [local.as_str(), "none"],
         "and the default is still local"
     );
     assert!(
@@ -8680,13 +8681,13 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{one}\x1b[0m  todo     \x1b[38;2;215;95;215mP1\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  One"
+            "\x1b[2m{one}\x1b[0m  \x1b[2mchild\x1b[0m  todo     \x1b[38;2;215;95;215mP1\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  One"
         )),
         "{text:?}"
     );
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  \x1b[2mchild\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "{text:?}"
     );
@@ -8695,14 +8696,14 @@ fn show_reports_parent_and_children_and_list_filters_by_parent() {
     let text = colored(&goal);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{two}\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
+            "\x1b[2m{two}\x1b[0m  \x1b[2mchild\x1b[0m  \x1b[31mblocked\x1b[0m  \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Two"
         )),
         "footer statuses use the same role as tables: {text:?}"
     );
     let text = colored(&one);
     assert!(
         text.contains(&format!(
-            "\x1b[2m{goal}\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
+            "\x1b[2m{goal}\x1b[0m  \x1b[2mparent\x1b[0m  todo     \x1b[38;2;163;88;159mP2\x1b[0m  -  -  -  \x1b[38;2;0;215;255m{today}\x1b[0m  Goal"
         )),
         "{text:?}"
     );
@@ -15805,7 +15806,7 @@ fn filtered_completion_routes_filters_and_tree() {
             );
         }
     }
-    for fragment in ["", foreign.split_once('-').unwrap().1, "zzz-"] {
+    for fragment in [foreign.split_once('-').unwrap().1, "zzz-"] {
         assert!(
             env.complete_values(
                 env.home.path(),
@@ -15818,6 +15819,34 @@ fn filtered_completion_routes_filters_and_tree() {
         assert!(
             env.complete_values(env.home.path(), "bash", 2, &["tasks", "tree", fragment])
                 .is_empty()
+        );
+    }
+}
+
+#[test]
+fn parent_none_completion_is_filter_only() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let nowhere = env.home.path();
+    for command in [vec!["list"], vec!["search", "root"], vec!["ready"]] {
+        for fragment in ["", "n"] {
+            let mut words = vec!["tasks"];
+            words.extend(command.iter().copied());
+            words.extend(["--parent", fragment]);
+            assert_eq!(
+                env.complete_values(nowhere, "bash", words.len() - 1, &words),
+                ["none"]
+            );
+        }
+    }
+    for words in [
+        vec!["tasks", "list", "--under", ""],
+        vec!["tasks", "tree", ""],
+    ] {
+        assert!(
+            !env.complete_values(&sci, "bash", words.len() - 1, &words)
+                .iter()
+                .any(|value| value == "none")
         );
     }
 }
@@ -15928,7 +15957,7 @@ fn completion_scopes_ids_to_what_each_argument_accepts() {
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--parent", ""]),
-        [local.as_str()]
+        [local.as_str(), "none"]
     );
     let mut wide = env.complete(
         &sci,
@@ -15937,7 +15966,7 @@ fn completion_scopes_ids_to_what_each_argument_accepts() {
         &["tasks", "list", "--all-projects", "--parent", ""],
     );
     wide.sort();
-    let mut both = [foreign.clone(), local.clone()];
+    let mut both = [foreign.clone(), local.clone(), "none".to_string()];
     both.sort();
     assert_eq!(
         wide, both,
@@ -16821,6 +16850,86 @@ fn sampled_ids(v: &serde_json::Value) -> Vec<String> {
         .iter()
         .map(|row| row["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+#[test]
+fn sample_prioritizes_flagged_tasks_until_a_keep_clears_the_flag() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let ordinary = old_task(&env, &dir, "Ordinary candidate", &[]);
+    let flagged = id_of(env.json(&dir, &["add", "Check premise"]));
+    let reason = "curation requested: check whether the premise still holds";
+    env.json(&dir, &["note", &flagged, reason]);
+    env.json(&dir, &["edit", &flagged, "--tag", "needs-curation"]);
+
+    let sample = |limit| sampled_ids(&env.json(&dir, &["sample", "-n", limit, "--seed", "7"]));
+    assert_eq!(sample("1"), std::slice::from_ref(&flagged));
+    assert_eq!(sample("2"), [flagged.clone(), ordinary.clone()]);
+
+    let second = id_of(env.json(&dir, &["add", "Second check", "--tag", "needs-curation"]));
+    let both = sample("3");
+    assert_eq!(both[2], ordinary);
+    assert!(both[..2].contains(&flagged) && both[..2].contains(&second));
+    assert_eq!(sample("1"), both[..1]);
+    assert_eq!(sample("3"), both);
+
+    // Revalidate the unchanged task, then record the sampled keep by clearing its tag.
+    let reviewed = env.json(&dir, &["show", &flagged]);
+    let rechecked = env.json(&dir, &["show", &flagged]);
+    assert_eq!(reviewed["task_revision"], rechecked["task_revision"]);
+    assert!(rechecked.get("claim").is_none());
+    assert_eq!(rechecked["task"]["status"], "todo");
+    env.json(&dir, &["edit", &flagged, "--rm-tag", "needs-curation"]);
+    let kept = env.json(&dir, &["show", &flagged]);
+    assert!(kept["task"]["tags"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        kept["task"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["text"] == reason)
+    );
+    assert_eq!(sample("3"), [second, ordinary]);
+}
+
+#[test]
+fn sample_flag_does_not_bypass_other_eligibility_checks() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let ordinary = old_task(&env, &dir, "Ordinary candidate", &[]);
+    let flagged = |title| id_of(env.json(&dir, &["add", title, "--tag", "needs-curation"]));
+    let deferred = flagged("Deferred");
+    env.json(&dir, &["edit", &deferred, "--defer", "2099-01-02"]);
+    let dropped = flagged("Dropped");
+    env.json(&dir, &["drop", &dropped, "Retired"]);
+    let legacy = flagged("Legacy proposal");
+    env.json(&dir, &["note", &legacy, "curate: stale; proposal: drop"]);
+    let named = flagged("Named decision");
+    env.json(
+        &dir,
+        &[
+            "decision", "open", &named, "--kind", "question", "--origin", "workflow", "--text",
+            "Proceed?",
+        ],
+    );
+    let claimed = flagged("Claimed");
+    write_claim(&env, "sci", &claimed, "other-session", true);
+
+    let result = env.json(&dir, &["sample", "-n", "10", "--seed", "7"]);
+    assert_eq!(sampled_ids(&result), [ordinary]);
+    let warnings = result["warnings"].to_string();
+    assert!(
+        warnings.contains(&format!("{legacy} pending: drop")),
+        "{result}"
+    );
+    assert!(
+        warnings.contains(&format!("{named} pending: [question] Proceed?")),
+        "{result}"
+    );
+    assert!(
+        warnings.contains(&claimed) && warnings.contains("other-session"),
+        "{result}"
+    );
 }
 
 #[test]
@@ -23563,6 +23672,170 @@ fn list_parent_filter_keeps_its_errors() {
 }
 
 #[test]
+fn list_parent_none_routing_scope_and_under_conflict() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let fam = env.init("fam");
+    let goal = id_of(env.json(&sci, &["add", "Root goal"]));
+    let root = id_of(env.json(&sci, &["add", "Root action"]));
+    let child = id_of(env.json(&sci, &["add", "Root child", "--parent", &goal]));
+    let foreign = id_of(env.json(&fam, &["add", "Root elsewhere"]));
+    env.json(&sci, &["group", "set", "both", "sci", "fam"]);
+
+    let mut roots = vec![goal.clone(), root.clone()];
+    roots.sort();
+    assert_eq!(
+        search_ids(&env.json(&sci, &["list", "--parent", "none"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(&sci, &["search", "Root", "--parent", "none"])),
+        roots
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["ready", "--parent", "none"])),
+        [root]
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--parent", &goal])),
+        [child]
+    );
+
+    let nowhere = env.home.path();
+    let error = error_of(&env, nowhere, &["list", "--parent", "none"]);
+    assert_eq!(error["error"]["kind"], "no_project");
+    let detail = error["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains("--all-projects") && detail.contains("--project <prefix>"));
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--project", "sci"])),
+        roots
+    );
+    roots.push(foreign);
+    roots.sort();
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--all-projects"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(nowhere, &["list", "--parent", "none", "--group", "both"])),
+        roots
+    );
+    assert_eq!(
+        search_ids(&env.json(
+            nowhere,
+            &[
+                "search",
+                "Root",
+                "--parent",
+                "none",
+                "--projects",
+                "sci,fam"
+            ]
+        )),
+        roots
+    );
+    assert_eq!(env.fail(&sci, &["list", "--parent", "NONE"]), "invalid_id");
+    for (cwd, args) in [
+        (
+            sci.as_path(),
+            vec!["list", "--parent", "none", "--under", "zz-abcdef"],
+        ),
+        (
+            nowhere,
+            vec![
+                "list",
+                "--project",
+                "sci",
+                "--parent",
+                "none",
+                "--under",
+                "zz-abcdef",
+            ],
+        ),
+        (
+            nowhere,
+            vec![
+                "search",
+                "Root",
+                "--projects",
+                "sci,fam",
+                "--parent",
+                "none",
+                "--under",
+                "zz-abcdef",
+            ],
+        ),
+    ] {
+        let error = error_of(&env, cwd, &args);
+        assert_eq!(error["error"]["kind"], "validation");
+        assert!(
+            error["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("--parent none cannot be combined with --under")
+        );
+    }
+}
+
+#[test]
+fn list_parent_none_selects_unparented_in_special_modes() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let goal = id_of(env.json(&sci, &["add", "Goal"]));
+    let root = id_of(env.json(&sci, &["add", "Root to park"]));
+    let child = id_of(env.json(&sci, &["add", "Child to park", "--parent", &goal]));
+    let worktree = sci.to_str().unwrap();
+    for id in [root.as_str(), child.as_str(), "sci-ffffff"] {
+        write_park(&env, "sci", id, "agent-a", "agent", worktree);
+    }
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--parked", "--parent", "none"])),
+        std::slice::from_ref(&root)
+    );
+
+    for id in [&root, &child] {
+        env.json(
+            &sci,
+            &[
+                "decision", "open", id, "--kind", "question", "--origin", "workflow", "--text",
+                "Proceed?",
+            ],
+        );
+    }
+    let pending = env.json(&sci, &["list", "--pending", "--parent", "none"]);
+    let items = pending["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{pending}");
+    assert_eq!(items[0]["task"]["id"], root);
+
+    let periodic = id_of(env.json(&sci, &["add", "Root recurrence", "--every", "7d"]));
+    env.json(
+        &sci,
+        &[
+            "add",
+            "Child recurrence",
+            "--parent",
+            &goal,
+            "--every",
+            "7d",
+        ],
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--periodic", "--parent", "none"])),
+        [periodic]
+    );
+
+    let deferred = id_of(env.json(&sci, &["add", "Root deferred", "--defer", "30d"]));
+    env.json(
+        &sci,
+        &["add", "Child deferred", "--parent", &goal, "--defer", "30d"],
+    );
+    assert_eq!(
+        list_ids(&env.json(&sci, &["list", "--deferred", "--parent", "none"])),
+        [deferred]
+    );
+}
+
+#[test]
 fn filtered_read_routes_by_full_id() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
@@ -23746,7 +24019,9 @@ fn filtered_read_lookup_order_and_errors() {
     let sci = env.init("sci");
     let fam = env.init("fam");
     let goal = id_of(env.json(&fam, &["add", "Goal"]));
-    std::fs::write(sci.join("tasks/.config.toml"), "broken = [").unwrap();
+    let config = sci.join("tasks/.config.toml");
+    std::fs::write(&config, "broken = [").unwrap();
+    let config_prefix = format!("{}:", config.display());
     let registry = env.home.path().join(".config/tasks/projects.toml");
     for corrupt_registry in [false, true] {
         if corrupt_registry {
@@ -23763,7 +24038,7 @@ fn filtered_read_lookup_order_and_errors() {
                 out["error"]["detail"]
                     .as_str()
                     .unwrap()
-                    .starts_with("tasks/.config.toml:"),
+                    .starts_with(&config_prefix),
                 "{out}"
             );
         }
@@ -32114,4 +32389,1666 @@ fn fenced_start_validates_handoff_and_reports_only_confirmed_publication() {
     let failed = run(&third, &binding(&third));
     assert!(failed.status.success());
     assert_eq!(receipt(&failed.stdout)["outcome"], "unknown");
+}
+
+fn query_record(
+    dir: &std::path::Path,
+    id: &str,
+    title: &str,
+    status: &str,
+    priority: u8,
+    (created, updated): (&str, &str),
+    fields: &str,
+) {
+    let depends = if fields.lines().any(|line| line.starts_with("depends:")) {
+        ""
+    } else {
+        "depends: []\n"
+    };
+    let tags = if fields.lines().any(|line| line.starts_with("tags:")) {
+        ""
+    } else {
+        "tags: []\n"
+    };
+    std::fs::write(
+        dir.join("tasks").join(format!("{id}.md")),
+        format!(
+            "---\nid: {id}\ntitle: {title}\nstatus: {status}\npriority: {priority}\n\
+             created: {created}T00:00:00Z\nupdated: {updated}T00:00:00Z\n{depends}{tags}{fields}---\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn tree_ids(v: &serde_json::Value) -> Vec<&str> {
+    let mut ids = Vec::new();
+    if let Some(nodes) = v.as_array() {
+        for node in nodes {
+            ids.push(node["id"].as_str().unwrap());
+            ids.extend(tree_ids(&node["children"]));
+        }
+    }
+    ids
+}
+
+#[test]
+fn query_filters_exclude_any_named_tag() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let day = "2026-12-08";
+    let parent = "sci-000001";
+    let child = "sci-000002";
+    let untagged = "sci-000004";
+    for (id, title, priority, fields) in [
+        (parent, "Widget parent", 0, "tags: [cli, feedback]\n"),
+        (
+            child,
+            "Widget child",
+            1,
+            "tags: [cli]\nparent: sci-000001\n",
+        ),
+        (
+            "sci-000003",
+            "Widget archived child",
+            0,
+            "tags: [cli, archived]\nparent: sci-000001\n",
+        ),
+        (untagged, "Other work", 2, ""),
+    ] {
+        query_record(&dir, id, title, "todo", priority, (day, day), fields);
+    }
+
+    let excluded = ["--exclude-tag", "feedback", "--exclude-tag", "archived"];
+    let select = |args: &[&str]| env.json(&dir, &[args, &excluded].concat());
+    assert_eq!(list_ids(&select(&["list"])), [child, untagged]);
+    assert_eq!(list_ids(&select(&["list", "--tag", "cli"])), [child]);
+    assert!(list_ids(&select(&["list", "--tag", "feedback"])).is_empty());
+    assert_eq!(list_ids(&select(&["search", "widget", "-n", "1"])), [child]);
+    assert_eq!(list_ids(&select(&["ready"])), [child, untagged]);
+
+    let forest = select(&["tree"]);
+    assert_eq!(tree_ids(&forest["nodes"]), [child, untagged]);
+    let rooted = select(&["tree", parent]);
+    assert_eq!(tree_ids(&rooted["nodes"]), [child]);
+    assert_eq!(rooted["nodes"][0]["parent"], parent);
+
+    for mode in [&["--deps"][..], &["--deps", "--frontier"][..]] {
+        let args = [&["tree", parent][..], mode, &excluded].concat();
+        let error = env.usage(&dir, &args);
+        assert!(
+            error.contains("--exclude-tag") && error.contains("--deps"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn query_filters_intersect_before_limit_and_keep_warnings_from_all_matches() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let day = "2026-12-07";
+    for (id, title, priority, updated, fields) in [
+        ("sci-000010", "Widget parent", 3, day, ""),
+        ("sci-000011", "Widget child", 1, day, "parent: sci-000010\n"),
+        (
+            "sci-000012",
+            "Widget late match",
+            1,
+            day,
+            "depends: [foreign-000001]\n",
+        ),
+        ("sci-000013", "Widget low priority", 4, day, ""),
+        ("sci-000014", "Not the query", 0, day, ""),
+        ("sci-000015", "Widget before window", 0, "2026-12-04", ""),
+    ] {
+        query_record(
+            &dir,
+            id,
+            title,
+            "todo",
+            priority,
+            ("2026-12-04", updated),
+            fields,
+        );
+    }
+
+    let filters = [
+        "--min-priority",
+        "1",
+        "--priority",
+        "1",
+        "--priority",
+        "4",
+        "--since",
+        day,
+        "--until",
+        day,
+        "--status",
+        "todo",
+    ];
+    let seek = |prefix: &[&str], suffix: &[&str]| {
+        let args = [prefix, &filters, suffix].concat();
+        env.json(&dir, &args)
+    };
+    let first = seek(&["search", "widget"], &["-n", "1"]);
+    assert_eq!(list_ids(&first), ["sci-000011"]);
+    assert!(
+        warnings_of(&first)
+            .iter()
+            .any(|warning| warning.contains("sci-000012") && warning.contains("foreign-000001")),
+        "{first}"
+    );
+    assert_eq!(
+        list_ids(&seek(&["search", "widget"], &["--reverse", "-n", "1"])),
+        ["sci-000012"]
+    );
+    assert!(
+        list_ids(&env.json(&dir, &["list", "--min-priority", "1", "--priority", "3"],)).is_empty()
+    );
+
+    let flat = seek(&["list"], &[]);
+    let forest = seek(&["tree"], &[]);
+    assert_eq!(list_ids(&flat), ["sci-000011", "sci-000012"]);
+    assert_eq!(tree_ids(&forest["nodes"]), ["sci-000011", "sci-000012"]);
+    assert_eq!(forest["nodes"][0]["parent"], "sci-000010");
+    assert_eq!(
+        forest.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["nodes", "warnings"]
+    );
+    let rooted = seek(&["tree", "sci-000010"], &[]);
+    assert_eq!(tree_ids(&rooted["nodes"]), ["sci-000011"]);
+    assert!(tree_ids(&seek(&["tree", "sci-000013"], &[])["nodes"]).is_empty());
+}
+
+#[test]
+fn query_filters_closure_fields_widen_the_default_pool_and_exclude_missing_stamps() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let day = "2026-12-07";
+    let in_window = "completed: 2026-12-07T00:00:00Z\n";
+    for (id, status, fields) in [
+        ("sci-000001", "done", in_window),
+        ("sci-000002", "dropped", "closed: 2026-12-07T00:00:00Z\n"),
+        ("sci-000003", "done", ""),
+        ("sci-000004", "dropped", ""),
+        ("sci-000005", "todo", ""),
+        ("sci-000006", "done", "completed: 2026-12-06T00:00:00Z\n"),
+    ] {
+        query_record(&dir, id, id, status, 2, ("2026-12-05", day), fields);
+    }
+    let closed = ["--date-field", "closed", "--since", day, "--until", day];
+    let completed = ["--date-field", "completed", "--since", day, "--until", day];
+    let find = |command: &[&str], window: &[&str], statuses: &[&str]| {
+        env.json(&dir, &[command, window, statuses].concat())
+    };
+    assert_eq!(
+        list_ids(&find(&["list"], &closed, &[])),
+        ["sci-000001", "sci-000002"]
+    );
+    assert_eq!(
+        list_ids(&find(
+            &["search", "sci"],
+            &completed,
+            &["--status", "todo", "--status", "done"]
+        )),
+        ["sci-000001"]
+    );
+    assert_eq!(
+        list_ids(&find(
+            &["list"],
+            &closed,
+            &["--status", "todo", "--status", "dropped"]
+        )),
+        ["sci-000002"]
+    );
+    assert_eq!(
+        tree_ids(&find(&["tree"], &closed, &[])["nodes"]),
+        ["sci-000001", "sci-000002"]
+    );
+    assert_eq!(
+        tree_ids(&find(&["tree"], &closed, &["--all", "--status", "dropped"])["nodes"]),
+        ["sci-000002"]
+    );
+    for (window, status) in [
+        (&closed, "todo"),
+        (&closed, "moved"),
+        (&completed, "dropped"),
+    ] {
+        let args = [&["list"][..], window, &["--status", status]].concat();
+        assert_eq!(env.fail(&dir, &args), "validation");
+    }
+
+    env.json(&dir, &["edit", "sci-000001", "--status", "todo"]);
+    let reopened = env.json(&dir, &["show", "sci-000001"]);
+    assert!(reopened["task"]["completed"].is_null());
+    assert!(reopened["task"]["closed"].is_null());
+    assert_eq!(list_ids(&find(&["list"], &closed, &[])), ["sci-000002"]);
+}
+
+#[test]
+fn query_filters_enforce_time_and_priority_within_each_special_pool() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let old = ("2000-01-01", "2000-01-02");
+    for (id, priority, stamps, fields) in [
+        ("sci-000001", 1, old, ""),
+        ("sci-000002", 3, old, ""),
+        ("sci-000003", 1, ("2000-01-03", "2000-01-03"), ""),
+        ("sci-000004", 1, old, "defer: 2099-01-01\n"),
+    ] {
+        query_record(&dir, id, id, "todo", priority, stamps, fields);
+    }
+
+    let bounded = ["--min-priority", "1", "--until", "2000-01-02"];
+    assert_eq!(
+        list_ids(&env.json(&dir, &[&["ready"][..], &bounded].concat())),
+        ["sci-000001"]
+    );
+    assert_eq!(
+        list_ids(&env.json(&dir, &[&["list", "--deferred"][..], &bounded].concat())),
+        ["sci-000004"]
+    );
+
+    for id in ["sci-000001", "sci-000002", "sci-000003", "sci-ffffff"] {
+        write_park(&env, "sci", id, "agent-a", "agent", dir.to_str().unwrap());
+    }
+    assert_eq!(
+        list_ids(&env.json(&dir, &[&["list", "--parked"][..], &bounded].concat())),
+        ["sci-000001"],
+        "park timestamps fall outside this window, but the selected task's updated time matches"
+    );
+    let flat = env.json(&dir, &[&["list"][..], &bounded].concat());
+    assert_eq!(
+        flat.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["tasks", "warnings"]
+    );
+    let unbounded = env.json(&dir, &["list", "--parked", "--since", "unbounded"]);
+    assert_eq!(
+        unbounded.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["tasks", "warnings"]
+    );
+    let all = env.json(&dir, &["list", "--parked"]);
+    assert_eq!(list_ids(&unbounded), list_ids(&all));
+    assert!(list_ids(&all).iter().any(|id| id == "sci-ffffff"));
+
+    for (id, prompt) in [
+        ("sci-000001", "First decision?"),
+        ("sci-000001", "Second decision?"),
+        ("sci-000002", "Lower priority decision?"),
+        ("sci-000003", "Later task decision?"),
+    ] {
+        env.json(
+            &dir,
+            &[
+                "decision", "open", id, "--kind", "question", "--origin", "workflow", "--text",
+                prompt,
+            ],
+        );
+    }
+    let all_pending = env.json(&dir, &["list", "--pending"]);
+    let matching: Vec<_> = all_pending["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["task"]["id"] == "sci-000001")
+        .map(|item| &item["decision"]["id"])
+        .collect();
+    assert_eq!(matching.len(), 2);
+    let pending = env.json(
+        &dir,
+        &[
+            "list",
+            "--pending",
+            "--min-priority",
+            "1",
+            "--date-field",
+            "created",
+            "--until",
+            "2000-01-02",
+        ],
+    );
+    assert_eq!(
+        pending.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["coverage", "items", "observed_at", "warnings"]
+    );
+    let pending_ids: Vec<_> = pending["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            assert_eq!(item["task"]["id"], "sci-000001");
+            &item["decision"]["id"]
+        })
+        .collect();
+    assert_eq!(pending_ids, matching);
+
+    for mode in ["--parked", "--pending", "--deferred"] {
+        assert_eq!(
+            env.fail(
+                &dir,
+                &[
+                    "list",
+                    mode,
+                    "--since",
+                    "2000-01-01",
+                    "--date-field",
+                    "closed"
+                ]
+            ),
+            "validation"
+        );
+    }
+}
+
+#[test]
+fn query_filters_ready_closure_windows_include_only_due_unblocked_recurrences() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let completed = "completed: 2000-01-01T00:00:00Z\nlast_done: 2000-01-01T00:00:00Z\n";
+    for (id, status, priority, fields) in [
+        ("sci-000001", "done", 1, format!("every: 1d\n{completed}")),
+        (
+            "sci-000002",
+            "done",
+            1,
+            format!("every: 1d\ndepends: [sci-000004]\n{completed}"),
+        ),
+        ("sci-000003", "done", 3, format!("every: 1d\n{completed}")),
+        ("sci-000004", "todo", 1, String::new()),
+        (
+            "sci-000005",
+            "done",
+            1,
+            "completed: 2000-01-01T00:00:00Z\n".to_string(),
+        ),
+    ] {
+        query_record(
+            &dir,
+            id,
+            id,
+            status,
+            priority,
+            ("1999-12-31", "2000-01-02"),
+            &fields,
+        );
+    }
+    for field in ["closed", "completed"] {
+        let selection = [
+            "--date-field",
+            field,
+            "--until",
+            "2000-01-01",
+            "--min-priority",
+            "1",
+        ];
+        assert_eq!(
+            list_ids(&env.json(&dir, &[&["ready"][..], &selection].concat())),
+            ["sci-000001"]
+        );
+        assert_eq!(
+            search_ids(&env.json(&dir, &[&["list", "--periodic"][..], &selection].concat())),
+            ["sci-000001", "sci-000002"]
+        );
+    }
+    assert_eq!(
+        env.fail(
+            &dir,
+            &[
+                "list",
+                "--periodic",
+                "--date-field",
+                "completed",
+                "--since",
+                "7d",
+                "--status",
+                "todo"
+            ]
+        ),
+        "validation"
+    );
+    assert!(
+        env.usage(&dir, &["ready", "--status", "done"])
+            .contains("--status")
+    );
+}
+
+#[test]
+fn query_filters_validate_inputs_and_modes_before_scanning() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    query_record(
+        &dir,
+        "sci-000001",
+        "Calendar task",
+        "todo",
+        1,
+        ("2026-12-07", "2026-12-08"),
+        "",
+    );
+
+    assert_eq!(
+        list_ids(&env.json(
+            &dir,
+            &[
+                "list",
+                "--since",
+                "2026-12-07T19:00:00-05:00",
+                "--until",
+                "2026-12-08T00:00:00.000000001Z",
+            ]
+        )),
+        ["sci-000001"]
+    );
+    assert_eq!(
+        list_ids(&env.json(
+            &dir,
+            &[
+                "search",
+                "Calendar",
+                "--since",
+                "2026-12-07",
+                "--until",
+                "2026-12-07",
+                "--date-field",
+                "created",
+                "--sort",
+                "priority",
+            ]
+        )),
+        ["sci-000001"]
+    );
+    assert!(list_ids(&env.json(&dir, &["list", "--until", "2026-12-08T00:00:00Z"])).is_empty());
+    let fresh = id_of(env.json(&dir, &["add", "Just entered"]));
+    assert_eq!(
+        list_ids(&env.json(&dir, &["search", "Just entered", "--since", "2h"])),
+        [fresh.as_str()]
+    );
+    assert!(
+        list_ids(&env.json(
+            &dir,
+            &["search", "Just entered", "--since", "7d", "--until", "2h"]
+        ))
+        .is_empty()
+    );
+    assert_eq!(
+        env.json(&dir, &["tree", "--since", "unbounded"]),
+        env.json(&dir, &["tree"])
+    );
+
+    std::fs::write(dir.join("tasks/sci-000002.md"), "invalid record").unwrap();
+    for args in [
+        &["list", "--since", "7d", "--until", "10d"][..],
+        &["list", "--date-field", "created"],
+        &[
+            "search",
+            "Calendar",
+            "--since",
+            "unbounded",
+            "--date-field",
+            "updated",
+        ],
+        &["tree", "--since", "now", "--until", "now"],
+        &[
+            "tree",
+            "--since",
+            "2026-12-09",
+            "--date-field",
+            "completed",
+            "--status",
+            "todo",
+        ],
+    ] {
+        assert_eq!(env.fail(&dir, args), "validation", "{args:?}");
+    }
+    for value in [
+        "0h",
+        "0d",
+        "2026-12-08T00:00:00.0000000001Z",
+        "2026-12-08T00:00:00.Z",
+    ] {
+        assert!(
+            env.usage(&dir, &["list", "--since", value])
+                .contains("--since")
+        );
+    }
+    for (flag, value) in [
+        ("--since", "2h"),
+        ("--until", "unbounded"),
+        ("--date-field", "created"),
+        ("--min-priority", "1"),
+        ("--priority", "1"),
+        ("--status", "todo"),
+    ] {
+        for mode in [&["--deps"][..], &["--deps", "--frontier"]] {
+            let args = [&["tree", "sci-000001"][..], mode, &[flag, value]].concat();
+            let error = env.cmd(&dir).args(&args).output().unwrap();
+            assert!(
+                matches!(error.status.code(), Some(1 | 2)),
+                "{args:?}: {error:?}"
+            );
+            let detail = String::from_utf8_lossy(&error.stderr);
+            assert!(
+                detail.contains(flag) && detail.contains("--deps"),
+                "{detail}"
+            );
+            assert!(!detail.contains("invalid record"), "{detail}");
+        }
+    }
+    assert!(
+        env.usage(&dir, &["tree", "--parent", "none"])
+            .contains("--parent")
+    );
+    assert!(
+        env.usage(&dir, &["ready", "--min-priority", "5"])
+            .contains("--min-priority")
+    );
+    assert!(
+        env.usage(
+            &dir,
+            &["list", "--min-priority", "1", "--min-priority", "2"]
+        )
+        .contains("--min-priority")
+    );
+}
+
+#[test]
+fn query_filters_help_documents_closure_fallback_and_missing_timestamps() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    for command in ["list", "search", "ready", "tree"] {
+        let out = env.cmd(&dir).args([command, "--help"]).output().unwrap();
+        assert!(out.status.success());
+        let help = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "--min-priority",
+            "--since",
+            "--until",
+            "--date-field",
+            "stored `completed` on `done` tasks",
+            "missing the applicable timestamp",
+            "reopened",
+        ] {
+            assert!(
+                help.contains(phrase),
+                "{command}: expected {phrase:?} in {help}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tree_filtered_min_priority_matches_spec_9_5_fixture() {
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let beta = env.init("beta");
+    for (dir, id, title, parent, size, priority, (created, updated)) in [
+        (
+            &alpha,
+            "alpha-000010",
+            "Excluded lane",
+            None,
+            None,
+            4,
+            (1, 1),
+        ),
+        (
+            &alpha,
+            "alpha-000020",
+            "Hoisted goal",
+            Some("alpha-000010"),
+            None,
+            2,
+            (2, 4),
+        ),
+        (
+            &alpha,
+            "alpha-000021",
+            "Ranked leaf",
+            Some("alpha-000020"),
+            Some("xs"),
+            1,
+            (3, 5),
+        ),
+        (
+            &alpha,
+            "alpha-000022",
+            "Ranked branch",
+            Some("alpha-000020"),
+            None,
+            2,
+            (3, 3),
+        ),
+        (
+            &alpha,
+            "alpha-000023",
+            "Nested leaf",
+            Some("alpha-000022"),
+            Some("s"),
+            3,
+            (2, 2),
+        ),
+        (
+            &alpha,
+            "alpha-000001",
+            "Ungrouped leaf",
+            None,
+            Some("s"),
+            1,
+            (4, 5),
+        ),
+        (&beta, "beta-000010", "Beta goal", None, None, 2, (1, 4)),
+        (
+            &beta,
+            "beta-000011",
+            "Excluded middle",
+            Some("beta-000010"),
+            None,
+            4,
+            (1, 1),
+        ),
+        (
+            &beta,
+            "beta-000012",
+            "Hoisted leaf",
+            Some("beta-000011"),
+            Some("xs"),
+            1,
+            (2, 4),
+        ),
+        (
+            &beta,
+            "beta-000013",
+            "Second hoisted leaf",
+            Some("beta-000011"),
+            Some("m"),
+            3,
+            (3, 3),
+        ),
+    ] {
+        let mut fields = String::new();
+        if let Some(parent) = parent {
+            fields.push_str(&format!("parent: {parent}\n"));
+        }
+        if let Some(size) = size {
+            fields.push_str(&format!("size: {size}\n"));
+        }
+        if id == "alpha-000010" {
+            fields.push_str("lane: true\n");
+        }
+        if priority <= 3 {
+            fields.push_str("tags: [cli]\n");
+        }
+        query_record(
+            dir,
+            id,
+            title,
+            "todo",
+            priority,
+            (
+                &format!("2026-12-{created:02}"),
+                &format!("2026-12-{updated:02}"),
+            ),
+            &fields,
+        );
+    }
+
+    let args = ["tree", "--all-projects", "--min-priority", "3"];
+    let filtered = env.json(&alpha, &args);
+    let ids = tree_ids(&filtered["nodes"]);
+    assert_eq!(
+        ids,
+        [
+            "alpha-000001",
+            "alpha-000020",
+            "alpha-000021",
+            "alpha-000022",
+            "alpha-000023",
+            "beta-000012",
+            "beta-000010",
+            "beta-000013",
+        ]
+    );
+    assert_eq!(filtered["nodes"][1]["parent"], "alpha-000010");
+    assert_eq!(filtered["nodes"][2]["parent"], "beta-000011");
+    let mut exact_membership = ids;
+    exact_membership.sort_unstable();
+    assert_eq!(
+        exact_membership,
+        search_ids(&env.json(&alpha, &["list", "--all-projects", "--tag", "cli"],))
+    );
+
+    let rendered = env.pretty(&alpha, &args);
+    let position = |line: &str| {
+        rendered
+            .find(line)
+            .unwrap_or_else(|| panic!("{line}: {rendered}"))
+    };
+    assert!(!rendered.contains("alpha-000010"), "{rendered}");
+    assert!(!rendered.contains("beta-000011"), "{rendered}");
+    assert!(
+        position("Hoisted goal") < position("alpha-000020"),
+        "{rendered}"
+    );
+    assert!(
+        position("├─ alpha-000021") < position("└─ alpha-000022"),
+        "{rendered}"
+    );
+    assert!(
+        position("alpha-000023") < position("beta-000010"),
+        "{rendered}"
+    );
+    let ungrouped = position("Ungrouped tasks:");
+    for id in ["alpha-000001", "beta-000012", "beta-000013"] {
+        assert!(ungrouped < position(id), "{rendered}");
+    }
+
+    let ordinary = env.pretty(&alpha, &["tree"]);
+    assert!(ordinary.contains("alpha-000010"), "{ordinary}");
+    assert!(
+        ordinary.find("alpha-000022").unwrap() < ordinary.find("alpha-000021").unwrap(),
+        "{ordinary}"
+    );
+    let disabled = env.pretty(&alpha, &["tree", "--until", "unbounded"]);
+    assert_eq!(disabled, ordinary);
+}
+
+fn query_predecessor(env: &TestEnv, zeta: &std::path::Path) {
+    alias_registry(env, "zetanext", "zeta");
+    let predecessor =
+        "prefix = \"alpha\"\nsuccessor_alias = \"zetanext\"\nsuffixes = [\"000001\"]\n";
+    for (path, table) in [
+        (
+            env.home.path().join(".config/tasks/projects.toml"),
+            "predecessors.zeta",
+        ),
+        (zeta.join("tasks/.config.toml"), "predecessor"),
+    ] {
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, format!("{original}\n[{table}]\n{predecessor}")).unwrap();
+    }
+}
+
+#[test]
+fn query_filters_validate_canonical_duplicates_only_in_the_projected_selection() {
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let zeta = env.init("zeta");
+    query_predecessor(&env, &zeta);
+    let stamps = ("2026-12-01", "2026-12-01");
+    query_record(
+        &alpha,
+        "alpha-000001",
+        "Matching current",
+        "todo",
+        1,
+        stamps,
+        "",
+    );
+    query_record(
+        &zeta,
+        "zeta-000001",
+        "Matching displaced",
+        "todo",
+        2,
+        stamps,
+        "",
+    );
+
+    let error = error_of(
+        &env,
+        &alpha,
+        &["tree", "--all-projects", "--min-priority", "2"],
+    );
+    assert_eq!(error["error"]["kind"], "validation");
+    assert_eq!(
+        error["error"]["detail"],
+        "duplicate canonical task ID alpha-000001 in forest selection"
+    );
+    let one = env.json(&alpha, &["tree", "--all-projects", "--min-priority", "1"]);
+    assert_eq!(tree_ids(&one["nodes"]), ["alpha-000001"]);
+
+    let ordinary = env.json(&alpha, &["tree", "--all-projects"]);
+    assert_eq!(
+        tree_ids(&ordinary["nodes"]),
+        ["alpha-000001", "zeta-000001"]
+    );
+    let list = env.json(&alpha, &["list", "--all-projects", "--min-priority", "2"]);
+    assert_eq!(list_ids(&list), ["alpha-000001", "zeta-000001"]);
+    let searched = env.json(
+        &alpha,
+        &[
+            "search",
+            "Matching",
+            "--all-projects",
+            "--min-priority",
+            "2",
+        ],
+    );
+    assert_eq!(list_ids(&searched), list_ids(&list));
+    let limited = env.json(
+        &alpha,
+        &[
+            "search",
+            "Matching",
+            "--all-projects",
+            "--min-priority",
+            "2",
+            "-n",
+            "1",
+        ],
+    );
+    assert_eq!(list_ids(&limited), ["alpha-000001"]);
+}
+
+#[test]
+fn query_filters_tree_ties_use_canonical_ids_and_keep_stored_fields() {
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let zeta = env.init("zeta");
+    query_predecessor(&env, &zeta);
+    let stamps = ("2026-12-01", "2026-12-01");
+    query_record(&alpha, "alpha-000010", "Parent", "todo", 1, stamps, "");
+    let fields = "parent: alpha-000010\nsize: s\n";
+    query_record(
+        &alpha,
+        "alpha-000002",
+        "Current child",
+        "todo",
+        1,
+        stamps,
+        fields,
+    );
+    query_record(
+        &zeta,
+        "zeta-000001",
+        "Displaced child",
+        "todo",
+        1,
+        stamps,
+        fields,
+    );
+
+    let ordinary = env.json(&alpha, &["tree", "--all-projects"]);
+    assert_eq!(
+        tree_ids(&ordinary["nodes"]),
+        ["alpha-000010", "alpha-000002", "zeta-000001"]
+    );
+    let args = ["tree", "--all-projects", "--min-priority", "1"];
+    let selected = env.json(&alpha, &args);
+    assert_eq!(
+        tree_ids(&selected["nodes"]),
+        ["alpha-000010", "zeta-000001", "alpha-000002"]
+    );
+    let first = &selected["nodes"][0]["children"][0];
+    assert_eq!(first["id"], "zeta-000001");
+    assert_eq!(first["parent"], "alpha-000010");
+    assert_eq!(first["created"], "2026-12-01T00:00:00Z");
+    let rendered = env.pretty(&alpha, &args);
+    assert!(
+        rendered.find("├─ zeta-000001").unwrap() < rendered.find("└─ alpha-000002").unwrap(),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn query_filters_tree_pretty_uses_the_matching_copy_for_goal_work() {
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let zeta = env.init("zeta");
+    query_predecessor(&env, &zeta);
+    let stamps = ("2026-12-01", "2026-12-01");
+    query_record(
+        &alpha,
+        "alpha-000001",
+        "Excluded leaf",
+        "todo",
+        3,
+        stamps,
+        "",
+    );
+    query_record(
+        &alpha,
+        "alpha-000002",
+        "Closed piece",
+        "done",
+        4,
+        stamps,
+        "",
+    );
+    query_record(
+        &zeta,
+        "zeta-000001",
+        "Selected goal",
+        "todo",
+        1,
+        stamps,
+        "depends: [alpha-000002]\npieces: [alpha-000002]\n",
+    );
+
+    let rendered = env.pretty(&alpha, &["tree", "--all-projects", "--min-priority", "1"]);
+    let row = rendered
+        .lines()
+        .find(|line| line.contains("zeta-000001"))
+        .unwrap();
+    assert!(row.contains("1/1"), "{rendered}");
+    assert!(!rendered.contains("Excluded leaf"), "{rendered}");
+}
+
+#[test]
+fn query_filters_leave_recent_zero_day_and_forward_deferral_intact() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let old = "sci-000001";
+    query_record(
+        &dir,
+        old,
+        "Old work",
+        "todo",
+        2,
+        ("2000-01-01", "2000-01-01"),
+        "",
+    );
+    assert!(!list_ids(&env.json(&dir, &["recent"])).contains(&old.to_string()));
+    assert_eq!(
+        list_ids(&env.json(&dir, &["recent", "--since", "0d"])),
+        [old]
+    );
+
+    let offset = time::Duration::days(2);
+    let before = time::OffsetDateTime::now_utc().date() + offset;
+    let deferred = id_of(env.json(&dir, &["add", "Deferred", "--defer", "2d"]));
+    let after = time::OffsetDateTime::now_utc().date() + offset;
+    let stored = env.json(&dir, &["show", &deferred]);
+    assert!(
+        [before, after]
+            .into_iter()
+            .any(|day| stored["task"]["defer"] == day.to_string()),
+        "{stored}"
+    );
+    let recurring = id_of(env.json(&dir, &["add", "Recurring", "--every", "7d"]));
+    assert_eq!(
+        env.json(&dir, &["show", &recurring])["periodic"]["every"],
+        "7d"
+    );
+}
+
+fn links_forest_fixture(env: &mut TestEnv, ready: bool) -> std::path::PathBuf {
+    let dir = env.init("demo");
+    let stamps = ("2026-12-07", "2026-12-08");
+    let focal_links = if ready {
+        "depends: [demo-000020]\nrelated: [demo-000020, demo-000021, demo-000099]\n"
+    } else {
+        "depends: [demo-000020, demo-000099]\nrelated: [demo-000020, demo-000021]\n"
+    };
+    query_record(
+        &dir,
+        "demo-000010",
+        "Focal work",
+        "todo",
+        1,
+        stamps,
+        &format!("parent: demo-000001\nwake_on: [demo-000020]\n{focal_links}"),
+    );
+    for (id, title, status, fields) in [
+        ("demo-000001", "Release", "doing", ""),
+        (
+            "demo-000020",
+            "Prepare input",
+            "done",
+            "parent: demo-000001\n",
+        ),
+        ("demo-000021", "Check docs", "done", "parent: demo-000001\n"),
+    ] {
+        query_record(&dir, id, title, status, 2, stamps, fields);
+    }
+    if !ready {
+        query_record(
+            &dir,
+            "demo-000030",
+            "Write notes",
+            "todo",
+            2,
+            stamps,
+            "parent: demo-000010\n",
+        );
+    }
+    dir
+}
+
+fn links_forest_section(text: &str) -> &str {
+    let (_, after_rule) = text.split_once("── links ").expect("links heading");
+    let (_, body) = after_rule.split_once('\n').expect("links rows");
+    body.split("\n── ").next().unwrap()
+}
+
+fn links_forest_assert_rows(section: &str, expected_ids: &[&str]) {
+    let ids: Vec<_> = section
+        .split_whitespace()
+        .filter(|word| word.starts_with("demo-"))
+        .collect();
+    assert_eq!(ids, expected_ids, "{section}");
+    let row = |id: &str| {
+        section
+            .lines()
+            .find(|line| line.contains(id))
+            .unwrap_or_else(|| panic!("{id}: {section}"))
+            .trim_start()
+    };
+    assert!(row("demo-000001").starts_with("demo-000001"), "{section}");
+    let first = row("demo-000020");
+    assert!(first.starts_with("├─ demo-000020"), "{section}");
+    assert!(first.contains("depends on, wake on"), "{section}");
+    assert!(!first.contains("related"), "{section}");
+    assert!(
+        row("demo-000021").starts_with("└─ demo-000021"),
+        "{section}"
+    );
+    assert!(row("demo-000099").starts_with("demo-000099"), "{section}");
+    assert!(section.contains("(unresolved)"), "{section}");
+}
+
+#[test]
+fn links_forest_show_and_summary_keep_the_public_relationships() {
+    let mut env = TestEnv::new();
+    let dir = links_forest_fixture(&mut env, false);
+    let shown = env.json(&dir, &["show", "demo-000010"]);
+    let summary = env.json(&dir, &["show", "demo-000010", "--summary"]);
+    let row = |id, title, status| serde_json::json!({"id": id, "title": title, "status": status, "updated": "2026-12-08T00:00:00Z"});
+    let resolved = |id, title| {
+        let mut item = row(id, title, "done");
+        item["resolved"] = serde_json::json!(true);
+        item
+    };
+    let first = resolved("demo-000020", "Prepare input");
+    let second = resolved("demo-000021", "Check docs");
+    for output in [&shown, &summary] {
+        assert_eq!(output["parent"], row("demo-000001", "Release", "doing"));
+        assert_eq!(
+            output["depends_on"],
+            serde_json::json!([first, {"id": "demo-000099", "resolved": false}])
+        );
+        assert_eq!(output["related_to"], serde_json::json!([first, second]));
+        assert_eq!(output["wake_targets"], serde_json::json!([first]));
+        assert_eq!(
+            output["children"],
+            serde_json::json!([row("demo-000030", "Write notes", "todo")])
+        );
+        assert_eq!(
+            warnings_of(output),
+            ["dependency demo-000099 is unreachable"]
+        );
+        assert!(output.get("links").is_none(), "{output}");
+    }
+    assert_eq!(summary["summary"]["complete"], true);
+
+    let pretty = env.pretty(&dir, &["show", "demo-000010"]);
+    let section = links_forest_section(&pretty);
+    links_forest_assert_rows(
+        section,
+        &[
+            "demo-000001",
+            "demo-000020",
+            "demo-000021",
+            "demo-000099",
+            "demo-000030",
+        ],
+    );
+    assert!(
+        section.lines().any(|line| line.starts_with("demo-000030")),
+        "{section}"
+    );
+}
+
+#[test]
+fn links_forest_next_embeds_the_same_relationships_for_a_ready_task() {
+    let mut env = TestEnv::new();
+    // A child would make the focal record a goal. Put the unresolved link in related
+    // instead of depends so the focal record stays in next's actionable pool.
+    let dir = links_forest_fixture(&mut env, true);
+    let shown = env.json(&dir, &["show", "demo-000010"]);
+    let args = ["next", "--under", "demo-000001"];
+    let next = env.json(&dir, &args);
+    let fields = &next["next"];
+    assert_eq!(fields["task"]["id"], "demo-000010", "{next}");
+    for key in ["parent", "depends_on", "wake_targets", "related_to"] {
+        assert_eq!(fields[key], shown[key], "{key}: {next}");
+    }
+    for key in ["children", "links", "warnings"] {
+        assert!(fields.get(key).is_none(), "{key}: {next}");
+    }
+    assert_eq!(
+        warnings_of(&next),
+        ["related task demo-000099 is unreachable"]
+    );
+
+    let pretty = env.pretty(&dir, &args);
+    let section = links_forest_section(&pretty);
+    links_forest_assert_rows(
+        section,
+        &["demo-000001", "demo-000020", "demo-000021", "demo-000099"],
+    );
+}
+
+/// Each line of a pretty listing as the task id it shows (the first of `ids` found on
+/// it), `""` for a blank line, or its trimmed text (a section heading, a header row).
+fn by_project_layout(text: &str, ids: &[&str]) -> Vec<String> {
+    text.trim_end_matches('\n')
+        .lines()
+        .map(|line| {
+            ids.iter()
+                .find(|id| line.contains(**id))
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| line.trim().to_string())
+        })
+        .collect()
+}
+
+/// Two projects, `alpha` registered after `beta`; five `cli` tasks whose priorities fix
+/// one global order a0 (P0), b1 (P1), a2 (P2), b3 (P3), a4 (P4), plus one untagged task.
+struct ByProjectFixture {
+    env: TestEnv,
+    alpha: std::path::PathBuf,
+    beta: std::path::PathBuf,
+    nowhere: tempfile::TempDir,
+    a0: String,
+    b1: String,
+    a2: String,
+    b3: String,
+    a4: String,
+}
+
+impl ByProjectFixture {
+    fn new() -> Self {
+        let mut env = TestEnv::new();
+        let beta = env.init("beta");
+        let alpha = env.init("alpha");
+        let add = |env: &TestEnv, dir: &std::path::Path, title: &str, p: &str| {
+            id_of(env.json(dir, &["add", title, "-p", p, "--tag", "cli"]))
+        };
+        let a0 = add(&env, &alpha, "Alpha match zero", "0");
+        let b1 = add(&env, &beta, "Beta match one", "1");
+        let a2 = add(&env, &alpha, "Alpha match two", "2");
+        let b3 = add(&env, &beta, "Beta match three", "3");
+        let a4 = add(&env, &alpha, "Alpha match four", "4");
+        env.json(&alpha, &["add", "Untagged", "-p", "0"]);
+        Self {
+            env,
+            alpha,
+            beta,
+            nowhere: tempfile::tempdir().unwrap(),
+            a0,
+            b1,
+            a2,
+            b3,
+            a4,
+        }
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        vec![&self.a0, &self.b1, &self.a2, &self.b3, &self.a4]
+    }
+
+    fn layout(&self, args: &[&str]) -> Vec<String> {
+        let text = self.env.pretty(self.nowhere.path(), args);
+        by_project_layout(&text, &self.ids())
+    }
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+#[test]
+fn list_and_search_by_project_conflicts_and_json_refusal() {
+    let f = ByProjectFixture::new();
+    let nowhere = f.nowhere.path();
+    f.env
+        .usage(nowhere, &["--pretty", "list", "--pending", "--by-project"]);
+    f.env.usage(
+        nowhere,
+        &["--pretty", "search", "q", "--pending", "--by-project"],
+    );
+
+    let detail = "--by-project requires --pretty (or TASKS_FORMAT=pretty); JSON output stays flat";
+    let outside = tempfile::tempdir().unwrap();
+    let refusals: [(&[&str], Option<&str>); 6] = [
+        (&["list", "--by-project"], None),
+        (&["search", "q", "--by-project"], None),
+        (&["--json", "list", "--by-project"], None),
+        (&["--json", "search", "q", "--by-project"], None),
+        (&["list", "--by-project"], Some("json")),
+        (&["search", "q", "--by-project"], Some("json")),
+    ];
+    for (args, format) in refusals {
+        let mut cmd = f.env.cmd(outside.path());
+        if let Some(format) = format {
+            cmd.env("TASKS_FORMAT", format);
+        }
+        let out = cmd.args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {format:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(err_kind(&out), "requires_pretty", "{args:?}");
+        assert_eq!(err_detail(&out), detail, "{args:?}");
+    }
+
+    let out = f
+        .env
+        .cmd(nowhere)
+        .env("TASKS_FORMAT", "pretty")
+        .args(["list", "--tag", "cli", "--all-projects", "--by-project"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        by_project_layout(&text, &f.ids()),
+        strings(&["alpha", &f.a0, &f.a2, &f.a4, "", "beta", &f.b1, &f.b3]),
+        "{text}"
+    );
+}
+
+#[test]
+fn list_and_search_by_project_orders_sections_az_limits_globally_and_keeps_az_on_reverse() {
+    let f = ByProjectFixture::new();
+    let grouped = strings(&["alpha", &f.a0, &f.a2, &f.a4, "", "beta", &f.b1, &f.b3]);
+    let list = ["list", "--tag", "cli", "--all-projects", "--by-project"];
+    assert_eq!(f.layout(&list), grouped);
+    // The flat listing keeps its global order.
+    assert_eq!(
+        f.layout(&["list", "--tag", "cli", "--all-projects"]),
+        strings(&[&f.a0, &f.b1, &f.a2, &f.b3, &f.a4])
+    );
+    // -n cuts the global order before grouping.
+    let mut limited = list.to_vec();
+    limited.extend(["-n", "3"]);
+    assert_eq!(
+        f.layout(&limited),
+        strings(&["alpha", &f.a0, &f.a2, "", "beta", &f.b1])
+    );
+    // --reverse reverses rows inside each section, never the sections.
+    let mut reversed = list.to_vec();
+    reversed.push("--reverse");
+    assert_eq!(
+        f.layout(&reversed),
+        strings(&["alpha", &f.a4, &f.a2, &f.a0, "", "beta", &f.b3, &f.b1])
+    );
+    // search shares the switch; --projects order does not change section order.
+    assert_eq!(
+        f.layout(&["search", "match", "--all-projects", "--by-project"]),
+        grouped
+    );
+    assert_eq!(
+        f.layout(&[
+            "search",
+            "match",
+            "--projects",
+            "beta,alpha",
+            "--by-project"
+        ]),
+        grouped
+    );
+    f.env
+        .json(&f.beta, &["group", "set", "both", "beta", "alpha"]);
+    assert_eq!(
+        f.layout(&["list", "--tag", "cli", "--group", "both", "--by-project"]),
+        grouped
+    );
+    // One project in scope still names its section.
+    let single = f
+        .env
+        .pretty(&f.alpha, &["list", "--tag", "cli", "--by-project"]);
+    assert_eq!(
+        by_project_layout(&single, &f.ids()),
+        strings(&["alpha", &f.a0, &f.a2, &f.a4])
+    );
+
+    // Headers repeat in each section.
+    let mut headed = list.to_vec();
+    headed.push("--headers");
+    let layout = f.layout(&headed);
+    assert_eq!(layout.len(), 10, "{layout:?}");
+    assert_eq!(layout[0], "alpha");
+    assert!(layout[1].starts_with("id"), "{layout:?}");
+    assert_eq!(layout[5], "");
+    assert_eq!(layout[6], "beta");
+    assert!(layout[7].starts_with("id"), "{layout:?}");
+    let mut unheaded = list.to_vec();
+    unheaded.push("--no-headers");
+    assert_eq!(f.layout(&unheaded), grouped);
+    let out = f
+        .env
+        .cmd(f.nowhere.path())
+        .env("TASKS_HEADERS", "true")
+        .args(["--pretty"])
+        .args(list)
+        .output()
+        .unwrap();
+    assert_eq!(
+        by_project_layout(&String::from_utf8_lossy(&out.stdout), &f.ids()),
+        layout
+    );
+
+    // Fixed columns line up across sections: a doing row in alpha widens the status
+    // column, and alpha's ids are already one cell wider than beta's, so widths sized per
+    // section would start alpha's titles two cells right of beta's.
+    f.env.json(&f.alpha, &["start", &f.a2]);
+    let text = f.env.pretty(f.nowhere.path(), &list);
+    let title_starts: Vec<usize> = text
+        .lines()
+        .filter(|line| line.contains(" match "))
+        .map(|line| line.find("Alpha").or_else(|| line.find("Beta")).unwrap())
+        .collect();
+    assert_eq!(title_starts.len(), 5, "{text}");
+    assert!(
+        title_starts.windows(2).all(|pair| pair[0] == pair[1]),
+        "titles misaligned across sections:\n{text}"
+    );
+
+    // --actions blocks follow the sections, in displayed order.
+    let mut acting = list.to_vec();
+    acting.push("--actions");
+    let text = f.env.pretty(f.nowhere.path(), &acting);
+    let blocks: Vec<&str> = text
+        .lines()
+        .filter(|line| f.ids().contains(&line.trim()))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        blocks,
+        vec![f.a0.as_str(), &f.a2, &f.a4, &f.b1, &f.b3],
+        "{text}"
+    );
+}
+
+#[test]
+fn list_by_project_groups_periodic_and_deferred_and_keeps_warnings() {
+    let mut env = TestEnv::new();
+    let beta = env.init("beta");
+    let alpha = env.init("alpha");
+    let nowhere = tempfile::tempdir().unwrap();
+    let ap = id_of(env.json(&alpha, &["add", "Alpha cadence", "--every", "7d"]));
+    let bp = id_of(env.json(&beta, &["add", "Beta cadence", "--every", "7d"]));
+    let ad = id_of(env.json(&alpha, &["add", "Alpha later", "--defer", "20d"]));
+    let bd = id_of(env.json(&beta, &["add", "Beta later", "--defer", "10d"]));
+    let ids = [ap.as_str(), &bp, &ad, &bd];
+    let periodic = env.pretty(
+        nowhere.path(),
+        &["list", "--periodic", "--all-projects", "--by-project"],
+    );
+    assert_eq!(
+        by_project_layout(&periodic, &ids),
+        strings(&["alpha", &ap, "", "beta", &bp]),
+        "{periodic}"
+    );
+    let deferred = env.pretty(
+        nowhere.path(),
+        &["list", "--deferred", "--all-projects", "--by-project"],
+    );
+    assert_eq!(
+        by_project_layout(&deferred, &ids),
+        strings(&["alpha", &ad, "", "beta", &bd]),
+        "{deferred}"
+    );
+    // -n applies in the deferred order (soonest first) before grouping.
+    let first = env.pretty(
+        nowhere.path(),
+        &[
+            "list",
+            "--deferred",
+            "--all-projects",
+            "--by-project",
+            "-n",
+            "1",
+        ],
+    );
+    assert_eq!(
+        by_project_layout(&first, &ids),
+        strings(&["beta", &bd]),
+        "{first}"
+    );
+
+    // Warnings are those of the flat listing.
+    std::fs::remove_file(alpha.join(format!("tasks/{ad}.md"))).unwrap_or(());
+    env.json(&beta, &["dep", &bd, "--on", &bp]);
+    std::fs::remove_file(beta.join(format!("tasks/{bp}.md"))).unwrap();
+    let stderr = |args: &[&str]| {
+        let out = env.cmd(nowhere.path()).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let flat = stderr(&["--pretty", "list", "--all-projects"]);
+    assert!(flat.contains("unreachable"), "{flat}");
+    assert_eq!(
+        stderr(&["--pretty", "list", "--all-projects", "--by-project"]),
+        flat
+    );
+}
+
+fn park_entry(key: &str, at: &str) -> String {
+    format!(
+        "[parks.\"{key}\"]\nowner = \"someone\"\nsession = \"s\"\nhost = \"h\"\n\
+         worktree = \"/gone\"\nat = \"{at}\"\nnext_step = \"resume it\"\n\
+         waiting_on = \"agent\"\ntitle = \"Ghost {key}\"\n"
+    )
+}
+
+fn append_parks(env: &TestEnv, prefix: &str, entries: &[String]) {
+    let path = env.claim_store(prefix);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    for entry in entries {
+        text.push_str(entry);
+    }
+    std::fs::write(&path, text).unwrap();
+}
+
+fn git_project(env: &TestEnv, root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("README.md"), format!("{name}\n")).unwrap();
+    git(&dir, &["add", "README.md"]);
+    git(&dir, &["commit", "-qm", "seed"]);
+    env.json(&dir, &["init", "--prefix", name]);
+    let config = dir.join("tasks/.config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[git]\ncommit = true\n");
+    std::fs::write(&config, text).unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "init tasks"]);
+    dir
+}
+
+#[test]
+fn list_parked_by_project_limits_before_grouping_and_handles_displaced_and_malformed_keys() {
+    let env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    // `prd` retires for `suc`, then the two-step handoff reclaims the name: `prd -> prd1`,
+    // `suc -> prd`. An old `prd-<hex>` id now belongs to `prd1`, not to the live `prd`.
+    let prd = git_project(&env, &root, "prd");
+    let suc = git_project(&env, &root, "suc");
+    let old = id_of(env.json(&prd, &["add", "Displaced predecessor task"]));
+    let old_hex = old.split_once('-').unwrap().1.to_string();
+    env.json(&prd, &["start", &old]);
+    env.json(&prd, &["done", &old, "Done before retirement"]);
+    env.json(
+        &prd,
+        &["retire", "--successor", "suc", "--reason", "Replaced"],
+    );
+    git(&prd, &["add", "-A"]);
+    git(&prd, &["commit", "-qm", "retire prd"]);
+    env.json(&prd, &["rename", "prd", "prd1"]);
+    env.json(&prd, &["commit", "-m", "rename prd -> prd1"]);
+    env.json(&suc, &["rename", "suc", "prd"]);
+    git(&prd, &["add", "-A"]);
+    git(&prd, &["commit", "-qm", "handoff predecessor config"]);
+    env.json(&suc, &["commit", "-m", "rename suc -> prd"]);
+    let live = id_of(env.json(&suc, &["add", "Live successor task"]));
+    let other = git_project(&env, &root, "aaa");
+    let first = id_of(env.json(&other, &["add", "First project task"]));
+
+    // Most recently parked first: aaa (newest), the displaced key, the live prd task, the
+    // malformed key (oldest).
+    let displaced_key = format!("prd-{old_hex}");
+    append_parks(&env, "aaa", &[park_entry(&first, "2026-01-05T00:00:00Z")]);
+    append_parks(
+        &env,
+        "prd",
+        &[
+            park_entry(&displaced_key, "2026-01-04T00:00:00Z"),
+            park_entry(&live, "2026-01-03T00:00:00Z"),
+            park_entry("not an id", "2026-01-02T00:00:00Z"),
+        ],
+    );
+    // The displaced task's record is gone, so its park stays unresolved under its raw key.
+    std::fs::remove_file(prd.join(format!("tasks/prd1-{old_hex}.md"))).unwrap();
+
+    let nowhere = tempfile::tempdir().unwrap();
+    let ids = [first.as_str(), &displaced_key, &live, "not an id"];
+    let out = env
+        .cmd(nowhere.path())
+        .args([
+            "--pretty",
+            "list",
+            "--parked",
+            "--all-projects",
+            "--by-project",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        by_project_layout(&text, &ids),
+        strings(&[
+            "aaa",
+            &first,
+            "",
+            "prd",
+            &live,
+            "",
+            "prd1",
+            &displaced_key,
+            "",
+            "unresolved (invalid id)",
+            "not an id",
+        ]),
+        "{text}"
+    );
+    assert!(
+        stderr.contains("\"not an id\" is not a task id"),
+        "{stderr}"
+    );
+    // One set of fixed widths across every section: each title starts at one column.
+    let titles: Vec<usize> = text
+        .lines()
+        .filter(|line| line.contains("resume it"))
+        .map(|line| {
+            ["First project", "Live successor", "Ghost "]
+                .iter()
+                .find_map(|title| line.find(title))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(titles.len(), 4, "{text}");
+    assert!(titles.windows(2).all(|pair| pair[0] == pair[1]), "{text}");
+
+    // -n keeps the newest parks before grouping.
+    let limited = env.pretty(
+        nowhere.path(),
+        &[
+            "list",
+            "--parked",
+            "--all-projects",
+            "--by-project",
+            "-n",
+            "2",
+        ],
+    );
+    assert_eq!(
+        by_project_layout(&limited, &ids),
+        strings(&["aaa", &first, "", "prd1", &displaced_key]),
+        "{limited}"
+    );
+}
+
+#[test]
+fn list_display_flags_emit_empty_output_on_zero_matches() {
+    let f = ByProjectFixture::new();
+    for extra in [&[][..], &["--headers"][..]] {
+        for base in [
+            &["list", "--tag", "absent", "--all-projects", "--by-project"][..],
+            &[
+                "search",
+                "nothing-like-this",
+                "--all-projects",
+                "--by-project",
+            ][..],
+            &["list", "--parked", "--all-projects", "--by-project"][..],
+        ] {
+            let mut args = base.to_vec();
+            args.extend_from_slice(extra);
+            let mut flat = args.clone();
+            flat.retain(|arg| *arg != "--by-project");
+            // Nothing but the final newline the flat listing prints: no section heading,
+            // no column header.
+            assert_eq!(f.env.pretty(f.nowhere.path(), &flat), "\n", "{flat:?}");
+            assert_eq!(f.env.pretty(f.nowhere.path(), &args), "\n", "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn list_and_parked_json_unchanged() {
+    let f = ByProjectFixture::new();
+    let nowhere = f.nowhere.path();
+    let list = f
+        .env
+        .json(nowhere, &["list", "--tag", "cli", "--all-projects"]);
+    let keys: Vec<&str> = list
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["tasks", "warnings"], "{list}");
+    let order: Vec<&str> = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, f.ids(), "JSON keeps the global order");
+    let search = f.env.json(nowhere, &["search", "match", "--all-projects"]);
+    assert_eq!(search["tasks"], list["tasks"]);
+    f.env.json(&f.alpha, &["start", &f.a0]);
+    f.env.json(&f.alpha, &["park", &f.a0, "resume"]);
+    let parked = f.env.json(nowhere, &["list", "--parked", "--all-projects"]);
+    let keys: Vec<&str> = parked
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["tasks", "warnings"], "{parked}");
+    assert_eq!(parked["tasks"][0]["id"], f.a0.as_str());
 }

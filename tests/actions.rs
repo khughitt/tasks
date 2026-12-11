@@ -149,6 +149,30 @@ fn actions_show_and_list_explain_picker_holds() {
 }
 
 #[test]
+fn curate_action_ignores_age_for_flagged_tasks_in_show_and_list() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let id = id_of(env.json(&dir, &["add", "Check premise", "--tag", "needs-curation"]));
+    let show = env.json(&dir, &["show", &id]);
+    let curate = action(&show, "curate");
+    assert_eq!(curate["available"], true, "{curate}");
+    assert_eq!(curate["reasons"], json!([]));
+    assert_eq!(curate["window"], json!({"older_than_days": 7}));
+
+    env.json(&dir, &["edit", &id, "--defer", "2099-01-02"]);
+    let list = env.json(&dir, &["list", "--actions"]);
+    let held = action(&list["tasks"][0], "curate");
+    assert_eq!(held["available"], false);
+    let codes: Vec<_> = held["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reason| reason["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["deferred"]);
+}
+
+#[test]
 fn actions_preserve_independent_park_and_dependency_evidence() {
     let mut env = TestEnv::new();
     let dir = env.init("aa");

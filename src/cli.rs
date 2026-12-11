@@ -50,6 +50,79 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The key the pretty goals table leaves out: sort orders, columns and attention flags,
+/// in clap's header and literal styles, each flag painted as the table paints it.
+fn goals_after_help() -> String {
+    use clap::builder::styling::{AnsiColor, Style, Styles};
+    let styles = Styles::default();
+    let header = |text: &str| {
+        format!(
+            "{}{text}{}",
+            styles.get_header().render(),
+            styles.get_header().render_reset()
+        )
+    };
+    let literal = |text: &str, width: usize| {
+        let style = styles.get_literal();
+        format!(
+            "{}{text}{}{}",
+            style.render(),
+            style.render_reset(),
+            " ".repeat(width.saturating_sub(text.chars().count()))
+        )
+    };
+    let flag = |text: &str, style: Style, width: usize| {
+        format!(
+            "{}{text}{}{}",
+            style.render(),
+            style.render_reset(),
+            " ".repeat(width - text.len())
+        )
+    };
+    let stall_days = crate::goals::STALL_AFTER.whole_days();
+    let closed_days = crate::goals::CLOSED_WINDOW.whole_days();
+    let yellow = Style::new().fg_color(Some(AnsiColor::Yellow.into()));
+    let red = Style::new().fg_color(Some(AnsiColor::Red.into()));
+    let urgent = red.bold();
+    format!(
+        "{sort} (--reverse flips every key; closed goals stay last)
+  {project}project A–Z, then newest activity first (default)
+  {activity}newest activity first
+  {priority}priority P0 first, then newest activity first
+  Open ties: larger work total, then id; closed ties: id. --closed adds the goals
+  closed in the last {closed_days} days, ordered and dated by closure.
+
+{columns}
+  {work}done/total committed descendants and declared pieces
+  {ideas}+N uncommitted ideas among them
+  {deps}satisfied/total prerequisites outside the goal
+  {unres}?N prerequisites no record answers
+  {active}newest update on the goal or any member (closed rows: closure date)
+  Counter columns appear only when some row has a value; narrow terminals move
+  columns into labelled lines under each row.
+
+{attention}
+  {stalled}doing work with no update for {stall_days} days, nothing held, no named wait
+  {blocked}blocked members, or a paused lane around them
+  {you}parked waiting on you, or awaiting your decision
+  Parks and claims are this host's evidence; other hosts' are not seen.",
+        sort = header("Sort orders"),
+        project = literal("project", 10),
+        activity = literal("activity", 10),
+        priority = literal("priority", 10),
+        columns = header("Columns"),
+        work = literal("work", 8),
+        ideas = literal("ideas", 8),
+        deps = literal("deps", 8),
+        unres = literal("unres", 8),
+        active = literal("active", 8),
+        attention = header("Attention"),
+        stalled = flag("N stalled (id, Nd)", yellow, 21),
+        blocked = flag("N blocked (id)", red, 21),
+        you = flag("N you (id)", urgent, 21),
+    )
+}
+
 fn parse_task_revision(value: &str) -> Result<String, String> {
     if value.len() == 64
         && value
@@ -295,6 +368,10 @@ pub struct ParkArgs {
     /// Source citation for a relayed inline-open decision; requires explicit --by.
     #[arg(long, value_name = "SOURCE")]
     pub source: Option<String>,
+    /// With --waiting-on agent --reason dependency: watch one open decision on a foreign task,
+    /// formatted as `<task-id>:<decision-uuid>`.
+    #[arg(long, value_name = "TARGET")]
+    pub on_decision: Option<String>,
 }
 
 /// `blockers`: the scope it counts dependents in, and how many ranked rows to show.
@@ -347,6 +424,10 @@ pub struct ListArgs {
     /// Reverse the chosen order.
     #[arg(long)]
     pub reverse: bool,
+    /// Group rows into sections by project, A-Z by prefix, after the order and -n apply
+    /// (--pretty only).
+    #[arg(long, conflicts_with = "pending")]
+    pub by_project: bool,
     /// Only parked tasks, most recently parked first.
     #[arg(long, conflicts_with_all = ["sort", "reverse"])]
     pub parked: bool,
@@ -374,10 +455,34 @@ pub struct ListArgs {
     pub scope: ScopeArgs,
 }
 
+impl ListArgs {
+    /// The pretty-only display switches given, in canonical order.
+    pub fn active_pretty_flags(&self) -> Vec<&'static str> {
+        [("--by-project", self.by_project)]
+            .into_iter()
+            .filter_map(|(flag, on)| on.then_some(flag))
+            .collect()
+    }
+
+    /// The refusal for pretty-only display switches under JSON output, naming each one.
+    pub fn pretty_only_error(&self) -> Option<crate::error::Error> {
+        let flags = self.active_pretty_flags();
+        let (last, rest) = flags.split_last()?;
+        let (named, verb) = if rest.is_empty() {
+            (last.to_string(), "requires")
+        } else {
+            (format!("{} and {last}", rest.join(", ")), "require")
+        };
+        Some(crate::error::Error::RequiresPretty(format!(
+            "{named} {verb} --pretty (or TASKS_FORMAT=pretty); JSON output stays flat"
+        )))
+    }
+}
+
 /// Selection over record fields, shared by `list` and `ready`. Repeats of one flag widen
 /// (any of them); different flags narrow (all of them); `--tag` is all-of.
 #[derive(Args, Debug, Default, Clone)]
-pub struct FilterArgs {
+pub struct PriorityFilterArgs {
     /// Only tasks of this priority (repeatable). Repeats of one filter widen; different
     /// filters narrow.
     #[arg(
@@ -389,6 +494,49 @@ pub struct FilterArgs {
         add = ValueSet
     )]
     pub priorities: Vec<u8>,
+    /// Include priorities P0 through N (P0 is highest); intersects with --priority.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(0..=4),
+        add = ArgValueCandidates::new(crate::complete::priorities),
+        add = ValueSet
+    )]
+    pub min_priority: Option<u8>,
+}
+
+#[derive(Args, Debug, Default, Clone)]
+pub struct TimeFilterArgs {
+    /// Inclusive lower time bound. Accepts a UTC date YYYY-MM-DD, RFC3339 with explicit offset
+    /// and up to nine fractional digits, a positive rolling duration (<n>h, <n>d, <n>w), now,
+    /// or unbounded.
+    #[arg(long, value_name = "TIME", value_parser = crate::when::parse_when)]
+    pub since: Option<crate::when::WhenExpr>,
+    /// Upper time bound. Exclusive for instants, rolling durations and now. Includes the
+    /// entire named UTC day for YYYY-MM-DD. Use unbounded to disable it.
+    #[arg(long, value_name = "TIME", value_parser = crate::when::parse_when)]
+    pub until: Option<crate::when::WhenExpr>,
+    /// Timestamp tested by an active time bound (default: updated).
+    ///
+    /// `closed` uses stored `closed`, falling back to stored `completed` on `done` tasks.
+    /// `completed` uses stored `completed` on `done` tasks. Records missing the applicable timestamp
+    /// fall outside every window. Reopened tasks have both closure timestamps cleared.
+    #[arg(
+        long,
+        value_name = "FIELD",
+        add = ArgValueCandidates::new(crate::complete::date_fields),
+        add = ValueSet,
+        value_parser = ValueSet
+    )]
+    pub date_field: Option<String>,
+}
+
+#[derive(Args, Debug, Default, Clone)]
+pub struct FilterArgs {
+    #[command(flatten)]
+    pub priority: PriorityFilterArgs,
+    #[command(flatten)]
+    pub time: TimeFilterArgs,
     /// Only tasks of this size (repeatable); `none` selects unsized tasks.
     #[arg(
         long = "size",
@@ -429,6 +577,9 @@ pub struct FilterArgs {
     /// Filter by tag (repeatable); a task must carry every one.
     #[arg(long = "tag", value_name = "TAG")]
     pub tags: Vec<String>,
+    /// Exclude tasks carrying any named tag (repeatable).
+    #[arg(long = "exclude-tag", value_name = "TAG")]
+    pub(crate) excluded_tags: Vec<String>,
     /// Filter by need (repeatable); a task must need every one.
     #[arg(long = "need", value_name = "NEED")]
     pub needs: Vec<String>,
@@ -439,8 +590,9 @@ pub struct FilterArgs {
     /// never interpreted, so it answers "what came from here" for any origin.
     #[arg(long)]
     pub source: Option<String>,
-    /// Only direct children of this task. Its ID selects the project unless an explicit scope is set.
-    #[arg(long, value_name = "REF", add = ArgValueCompleter::new(crate::complete::scoped))]
+    /// Only direct children of this task, or use `none` for unparented tasks.
+    /// An ID selects the project unless an explicit scope is set.
+    #[arg(long, value_name = "REF", add = ArgValueCompleter::new(crate::complete::parent_filter))]
     pub parent: Option<String>,
     /// Only descendants of this task, at any depth (`--parent` is direct children only).
     /// Its ID selects the project unless an explicit scope is set.
@@ -912,6 +1064,9 @@ pub enum Command {
         fields: FieldArgs,
     },
     /// Show one task with resolved links and dependencies.
+    #[command(
+        after_help = "Pretty output places linked tasks under their direct parent when that parent is also linked."
+    )]
     Show {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,
@@ -927,13 +1082,17 @@ pub enum Command {
         #[arg(long)]
         summary: bool,
     },
-    /// Print a linked plan or spec body, or a referenced document.
-    #[command(group(clap::ArgGroup::new("doc_kind").args(["plan", "spec", "handle"]).required(true)))]
+    /// List a task's documents, or print one: its spec, plan, a reference or an attachment.
+    #[command(
+        group(clap::ArgGroup::new("doc_kind").args(["plan", "spec", "target"])),
+        after_help = "With no target, lists the task's document inventory as `show` does. A bare name\nreads `spec`, `plan`, a reference handle or an attachment; a name that matches two\ndifferent documents is refused as ambiguous. `ref:<handle>`, `files:<name>`, --spec and\n--plan each select one kind.\n\nExamples:\n  tasks doc mm30-c9b4a8\n  tasks doc mm30-c9b4a8 declaration.md\n  tasks doc mm30-d900bf spec"
+    )]
     Doc {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,
-        /// The reference handle to read.
-        handle: Option<String>,
+        /// The document to print: spec, plan, a reference handle, an attachment name,
+        /// `ref:<handle>` or `files:<name>`. Omit it to list the task's documents.
+        target: Option<String>,
         #[arg(long)]
         plan: bool,
         #[arg(long)]
@@ -980,7 +1139,7 @@ pub enum Command {
     },
     /// List tasks (open by default).
     #[command(
-        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs"
+        after_help = "Examples:\n  tasks list --sort updated\n  tasks list -n 5 --sort updated\n  tasks list --status todo --tag cli\n  tasks list -p 0 -p 1 --size s --size xs\n  tasks list --min-priority 2 --since 2h\n  tasks --pretty list --all-projects --by-project"
     )]
     List {
         #[command(flatten)]
@@ -988,7 +1147,7 @@ pub enum Command {
     },
     /// List tasks whose title or body contains a phrase; takes every list option.
     #[command(
-        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree"
+        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
     )]
     Search {
         /// The phrase to find; quote several words to search for them together.
@@ -1009,6 +1168,9 @@ pub enum Command {
         list: ListArgs,
     },
     /// Actionable tasks: todo or due recurrences with all dependencies closed.
+    #[command(
+        after_help = "Examples:\n  tasks ready --min-priority 1 --since 2h\n  tasks ready --date-field completed --until 7d"
+    )]
     Ready {
         #[command(flatten)]
         filter: FilterArgs,
@@ -1381,6 +1543,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         origin_session: Option<String>,
     },
     /// The task hierarchy as nested nodes (open work only unless --all).
+    #[command(
+        after_help = "Examples:\n  tasks tree --min-priority 2 --since 2h\n  tasks tree sci-4f2a9c --status done"
+    )]
     Tree {
         /// One forest per project in scope, so a registry-wide scope and an id conflict.
         #[arg(
@@ -1391,11 +1556,27 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[arg(long)]
         all: bool,
         /// Follow children and prerequisites across projects from the given task.
-        #[arg(long, requires = "id")]
+        #[arg(long, requires = "id", conflicts_with_all = ["statuses", "priorities", "min_priority", "since", "until", "date_field", "excluded_tags"])]
         deps: bool,
         /// List the next actions and waits for open work under the root.
         #[arg(long, requires_all = ["id", "deps"], conflicts_with = "all")]
         frontier: bool,
+        /// Select this status (repeatable); an explicit status can select closed tasks.
+        #[arg(
+            long = "status",
+            value_name = "STATUS",
+            add = ArgValueCandidates::new(crate::complete::statuses),
+            add = ValueSet,
+            value_parser = ValueSet
+        )]
+        statuses: Vec<String>,
+        #[command(flatten)]
+        priority: PriorityFilterArgs,
+        #[command(flatten)]
+        time: TimeFilterArgs,
+        /// Exclude tasks carrying any named tag (repeatable).
+        #[arg(long = "exclude-tag", value_name = "TAG")]
+        excluded_tags: Vec<String>,
         #[command(flatten)]
         scope: ScopeArgs,
     },
@@ -1405,6 +1586,7 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
     Quiet(Box<QuietArgs>),
     /// The goals you asked for across projects: progress, recent activity, and what needs
     /// attention.
+    #[command(after_help = goals_after_help())]
     Goals {
         /// Order: project (prefix, then newest activity), activity, or priority.
         /// Closed goals use closure date; ties use total (open only), then id.
@@ -1660,6 +1842,18 @@ pub enum DecisionAction {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum RecordsAction {
+    /// Check whether a records operation can run locally.
+    Route {
+        /// Read the routing descriptor.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        /// Select the operation to guard.
+        #[arg(long, value_enum)]
+        operation: crate::records_sync::route::Operation,
+        /// Check the exact destination of a maintenance operation.
+        #[arg(long, value_name = "PATH")]
+        destination: Option<PathBuf>,
+    },
     /// Publish a verified committed records revision.
     Push {
         /// Read the host-local publisher configuration.
@@ -1687,6 +1881,15 @@ pub enum RecordsAction {
 }
 
 impl Command {
+    /// The refusal `list` and `search` give, before any scan, when a pretty-only display
+    /// switch meets JSON output.
+    pub fn pretty_only_error(&self) -> Option<crate::error::Error> {
+        match self {
+            Command::List { list } | Command::Search { list, .. } => list.pretty_only_error(),
+            _ => None,
+        }
+    }
+
     /// The verb a record commit names for this command, or `None` for a command that never
     /// writes a record (docs/project-operations.md). `init`, `rename`, `retire`, `unretire` and
     /// `unregister` keep their own procedures and commit nothing.

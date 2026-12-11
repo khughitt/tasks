@@ -78,6 +78,25 @@ other hosts derive and lazily repair the same handoff on read under lock without
 overwriting a newer park linked to a different decision. An accepted `drop`
 clears local claims and parks. Existing pre-Stage-B unlinked user request parks
 continue to appear in `list --pending` and drain normally on `start`/`done`.
+
+Parking with `--reason dependency` validates live wait bindings before any record or
+claim-store write: every direct `depends` edge must resolve, at least one direct edge
+must be open unless `--waiting-on agent` supplies `--on-decision <task>:<uuid>`
+targeting an open named decision on an open foreign task (normalized through aliases
+and stored on the park entry as `awaited_decision = { task, decision }`), and open
+dependency edges must not form a cycle returning to the parked task. Refusals leave
+prior parks, claims, notes, and `related` links untouched. Accepted dependency parks
+record open direct prerequisites (`; open deps: ...`) and any watched decision
+(`; on decision <task>:<uuid>`) in the stamped stop note; re-parking without
+`--on-decision` clears `awaited_decision`. Read commands (`prime`, `list --parked`,
+`ready`, `next`, `lanes`, `show`, `list --actions`, `search --actions`, `tree --deps --frontier`)
+reconcile dependency waits host-locally and strictly read-only from the parked task's
+recorded checkout authority and registered foreign authorities (existing same-task
+linked user-park repair stays isolated to `decision_id`). An open or unknown
+`awaited_decision` holds agent pickers (`ready`, `next`, `lanes`) and surfaces as
+`park_wait` in action `reasons`; non-dependency parks omit `wait` unless open edges
+form a cycle returning to the parked task.
+
 A capability park can escalate complexity. A quiet
 park requires `--minutes` and declares the conditions its queued run needs with
 repeatable `--require` (valid only with `--reason quiet`): `idle`, `unattended` or
@@ -206,6 +225,14 @@ Do not release a worker based on silence, timeout or a shared PID; establish
 worker-specific completion before forced controller takeover.
 
 ## Failure and recovery
+
+In a single-authority records deployment, the client connects to the authority
+to start the harness. Claim liveness belongs to that harness process. A lost
+connection can leave it alive and a write committed. On reconnect, inspect
+the exact task and claim on the authority before retrying the write or taking
+over. During cutover preserve old claim files as evidence and recreate each
+needed park only after its host, worktree, quiet conditions, pin, and decision
+link have been revalidated.
 
 `stale_copy` means another checkout has a newer record or conflicting bytes at
 the same stamp. A parked worktree with no live or unverifiable foreign claim

@@ -67,6 +67,7 @@ fn kind(arg: &Arg) -> (String, Vec<String>) {
         "N" => "int",
         "DIR" | "PATH" => "path",
         "WHEN" => "when",
+        "TIME" => "time",
         "AGE" => "age",
         _ => "string",
     };

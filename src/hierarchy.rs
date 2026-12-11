@@ -1429,6 +1429,7 @@ pub(crate) mod tests {
             registry: &registry,
             deps: &deps,
             dependency: &dep_fn,
+            decision_watch_held: &|_| false,
             halts: &halts,
             cutoff: None,
             without: &without,
@@ -1489,6 +1490,8 @@ pub(crate) mod tests {
             None,
             false,
             crate::output::Format::Pretty,
+            crate::cli::FilterArgs::default(),
+            &[],
         )
         .unwrap();
         let painter = crate::style::Painter::new(
@@ -1640,6 +1643,7 @@ pub(crate) mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "Parked".into(),
         };
         let claims = crate::claims::ClaimSnapshot::from_parts(
@@ -1678,6 +1682,7 @@ pub(crate) mod tests {
             &[],
             &registry,
             &ctx.shorthand,
+            time::OffsetDateTime::now_utc(),
         )
         .unwrap();
         under_filter.resolve_under(&view, &registry).unwrap();
@@ -1704,6 +1709,7 @@ pub(crate) mod tests {
             &snapshots,
             &crate::filter::TaskFilter::default(),
             now,
+            None,
         )
         .unwrap();
         let ready_ids: Vec<String> = picked.tasks.iter().map(|t| t.id.to_string()).collect();
@@ -1738,6 +1744,7 @@ pub(crate) mod tests {
             &claims,
             &under_filter,
             now,
+            None,
         )
         .unwrap();
         assert_eq!(cands.tasks.len(), 1);

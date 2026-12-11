@@ -42,7 +42,7 @@ fn show_dependents_local_open_and_closed_in_ready_order() {
     assert!(pretty.status.success());
     let text = String::from_utf8(pretty.stdout).unwrap();
     let block = text.split_once("── links ").unwrap().1;
-    assert!(block.contains(&format!("dependent  {open}")), "{block}");
+    assert!(block.contains(&format!("{open}  dependent")), "{block}");
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn show_dependents_foreign_only_with_all_projects() {
         let pretty = e.pretty(&aa, &args);
         let rows: Vec<_> = pretty.lines().filter(|line| line.contains(&hub)).collect();
         assert_eq!(rows.len(), 1, "{pretty}");
-        assert!(rows[0].starts_with(role), "{pretty}");
+        assert!(rows[0].starts_with(&format!("{hub}  {role}")), "{pretty}");
     }
 
     let plain = e.json(&aa, &["show", &q]);

@@ -162,6 +162,14 @@ pub struct RawStreamOut {
     pub warnings: Vec<String>,
 }
 
+/// `doc <id>` with no target: the task's document inventory, in `show`'s row shape.
+#[derive(Serialize)]
+pub struct DocListOut {
+    pub id: String,
+    pub inventory: Vec<InventoryRow>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct DocOut {
     pub body: String,
@@ -497,6 +505,8 @@ impl LinkWeight {
 #[derive(Serialize)]
 pub struct DepInfo {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) canonical_parent: Option<TaskId>,
     /// The single-hop lookup identity, including for an unresolved stored spelling.
     #[serde(skip)]
     pub canonical_id: String,
@@ -519,6 +529,8 @@ pub struct DepInfo {
 #[derive(Serialize)]
 pub struct Related {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) canonical_parent: Option<TaskId>,
     pub title: String,
     /// Typed, but serde still emits the same lowercase strings as before.
     pub status: Status,
@@ -815,6 +827,8 @@ pub struct CurateWindow {
 /// Everything `show` says about one task, without the warnings, so `next` can embed it.
 #[derive(Serialize)]
 pub struct ShowFields {
+    #[serde(skip)]
+    pub(crate) links: super::links::LinkView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub task: Task,
@@ -1091,6 +1105,8 @@ pub struct ParkInfo {
     pub minutes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaited_decision: Option<crate::claims::AwaitedDecision>,
     pub session: String,
     pub owner: String,
     pub host: String,
@@ -1354,6 +1370,8 @@ pub struct ParkedRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub park: Option<ParkInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<crate::park_wait::ParkWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation: Option<crate::claims::Escalation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<crate::model::Phase>,
@@ -1365,6 +1383,22 @@ pub struct ParkedRow {
 pub struct ParkedOut {
     pub tasks: Vec<ParkedRow>,
     pub warnings: Vec<String>,
+    /// `--by-project`: the pretty view's sections; JSON stays the flat `tasks`.
+    #[serde(skip)]
+    pub sections: Option<Vec<ProjectSection>>,
+}
+
+/// One section of a pretty listing grouped by project (`--by-project`): its heading and
+/// the positions of its rows in the listing's own order.
+pub struct ProjectSection {
+    pub heading: String,
+    pub color: Option<crate::palette::Rgb>,
+    pub rows: Vec<usize>,
+}
+
+impl ProjectSection {
+    /// The heading of the trailing section of park keys that are not task ids.
+    pub const UNRESOLVED: &'static str = "unresolved (invalid id)";
 }
 
 #[derive(Serialize)]
@@ -1376,10 +1410,6 @@ pub struct QuietOut {
 /// `tasks goals` (docs/user-guide.md).
 #[derive(Serialize)]
 pub struct GoalsOut {
-    #[serde(skip)]
-    pub include_closed: bool,
-    #[serde(skip)]
-    pub order: crate::goals::GoalOrder,
     pub observed_at: String,
     pub park_evidence: ParkEvidence,
     pub goals: Vec<crate::goals::GoalRow>,
@@ -1412,6 +1442,9 @@ pub struct ListOut {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub date: DateColumn,
+    /// `--by-project`: the pretty view's sections; JSON stays the flat `tasks`.
+    #[serde(skip)]
+    pub sections: Option<Vec<ProjectSection>>,
 }
 
 #[derive(Serialize)]
@@ -1422,10 +1455,18 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum TreeLayout {
+    Ordinary,
+    Filtered,
+}
+
 #[derive(Serialize)]
 pub struct TreeOut {
     pub nodes: Vec<TreeNode>,
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub(crate) layout: TreeLayout,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -1897,6 +1938,7 @@ pub struct AttachmentEligibilityOut {
 #[serde(untagged)]
 pub enum Output {
     RecordsPush(crate::records_sync::PushReceipt),
+    RecordsRoute(crate::records_sync::route::Receipt),
     RecordsBackup(crate::records_sync::BackupReceipt),
     RetainedState(crate::retained::state::RetainedState),
     RetainedMutation(crate::retained::model::MutationResult),
@@ -1920,6 +1962,7 @@ pub enum Output {
     Groups(GroupsOut),
     Show(Box<ShowOut>),
     Doc(DocOut),
+    DocList(DocListOut),
     Raw(RawOut),
     #[serde(skip)]
     RawStream(RawStreamOut),

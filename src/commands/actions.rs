@@ -32,6 +32,7 @@ pub(super) struct Actions<'a> {
     halts: HashMap<String, Result<crate::halt::HaltSnapshot, String>>,
     holds: Option<HostHolds>,
     membership: Option<crate::membership::Membership<'a>>,
+    wait: crate::park_wait::WaitEvaluator,
     observed_at: String,
     hostname: String,
 }
@@ -50,6 +51,8 @@ struct Edge {
 
 impl<'a> Actions<'a> {
     pub(super) fn new(observation: Observation<'a>, hierarchy: &'a HierarchyView<'a>) -> Self {
+        let mut wait = crate::park_wait::WaitEvaluator::new();
+        wait.seed_scan(observation.registry, observation.projects, observation.scan);
         Self {
             observed_at: crate::time::format(observation.now),
             hostname: crate::claims::hostname(),
@@ -59,6 +62,7 @@ impl<'a> Actions<'a> {
             halts: HashMap::new(),
             holds: None,
             membership: None,
+            wait,
         }
     }
 
@@ -166,14 +170,38 @@ impl<'a> Actions<'a> {
         if task.status == Status::Moved || (!task.status.is_open() && task.every.is_none()) {
             return Vec::new();
         }
-        let reasons = self.execution_reasons(task, id, goal, park, claim);
+        let mut reasons = self.execution_reasons(task, id, goal, park, claim);
+        let mut signals = Vec::new();
+        if let Some(park) = park {
+            let authority = crate::park_wait::WaitEvaluator::authority_for(
+                self.observation.registry,
+                self.observation.projects,
+                &task.id.prefix,
+            );
+            if let Some(wait) =
+                self.wait
+                    .evaluate_park(self.observation.registry, &authority, task, park)
+            {
+                let holds_action = park.waiting_on == WaitingOn::Agent
+                    && wait
+                        .decision
+                        .as_ref()
+                        .is_some_and(|d| d.state != crate::park_wait::ItemWaitState::Met);
+                let item = evidence("park_wait", json!({"host": park.host, "wait": wait}));
+                if holds_action {
+                    reasons.push(item);
+                } else {
+                    signals.push(item);
+                }
+            }
+        }
         let mut pickup = reasons.clone();
         if !crate::query::is_candidate(task, self.observation.now)
             && !claim.is_some_and(|reason| reason.code == "already_active")
         {
             pickup.push(self.pickup_lifecycle(task));
         }
-        let mut actions = vec![explanation(ActionKind::PickUp, pickup, vec![])];
+        let mut actions = vec![explanation(ActionKind::PickUp, pickup, signals.clone())];
         if park.is_some() || claim.is_some() || task.status == Status::Doing {
             let mut resume = reasons;
             if !super::parked::resumable_lifecycle(task) {
@@ -183,7 +211,7 @@ impl<'a> Actions<'a> {
                     "task":id, "source":"park", "host":self.hostname, "observed_at":self.observed_at
                 })));
             }
-            actions.push(explanation(ActionKind::Resume, resume, vec![]));
+            actions.push(explanation(ActionKind::Resume, resume, signals));
         }
         actions
     }
@@ -536,7 +564,7 @@ impl<'a> Actions<'a> {
         let mut reasons = Vec::new();
         reasons.extend(self.deferred(task));
         reasons.extend(claim);
-        match window.recent(task) {
+        match window.excludes_for_age(task) {
             Ok(true) => reasons.push(evidence("sample_recent", json!({"updated":task.updated}))),
             Ok(false) => {}
             Err(error) => reasons.push(evidence(
@@ -684,6 +712,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         }
     }
@@ -785,6 +814,182 @@ mod tests {
             assert!(!action.available);
             assert!(reason(action, "park_invalidated").is_some());
             assert!(reason(action, "host_condition").is_none());
+        }
+    }
+
+    #[test]
+    fn park_wait_emits_reason_for_holding_decision_watch_and_signal_otherwise() {
+        let dec = "11111111-1111-4111-8111-111111111111";
+        let res = "22222222-2222-4222-8222-222222222222";
+        let open_dep = crate::history::fixture(
+            "---\nid: xx-000002\ntitle: B\nstatus: todo\npriority: 2\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: []\ntags: []\n---\n",
+            "tasks/xx-000002.md",
+        )
+        .unwrap();
+        let done_dep = crate::history::fixture(
+            "---\nid: xx-000003\ntitle: C\nstatus: done\npriority: 2\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ncompleted: 2026-11-21T00:00:00Z\ndepends: []\ntags: []\n---\n",
+            "tasks/xx-000003.md",
+        )
+        .unwrap();
+        let owner_open = crate::history::fixture(
+            &format!(
+                "---\nformat: 2\nid: xx-000004\ntitle: D\nstatus: doing\npriority: 2\nopen_decisions: [{dec}]\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: []\ntags: []\n---\n\n## Entries\n\n{dec} {{\"type\":\"decision\",\"at\":\"2026-12-07T00:00:00Z\",\"by\":\"agent\",\"subject\":{{\"scope\":null}},\"data\":{{\"kind\":\"question\",\"origin\":\"workflow\",\"text\":\"go?\"}}}}\n"
+            ),
+            "tasks/xx-000004.md",
+        )
+        .unwrap();
+        let owner_resolved = crate::history::fixture(
+            &format!(
+                "---\nformat: 2\nid: xx-000005\ntitle: E\nstatus: doing\npriority: 2\nopen_decisions: []\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: []\ntags: []\n---\n\n## Entries\n\n{dec} {{\"type\":\"decision\",\"at\":\"2026-12-07T00:00:00Z\",\"by\":\"agent\",\"subject\":{{\"scope\":null}},\"data\":{{\"kind\":\"question\",\"origin\":\"workflow\",\"text\":\"go?\"}}}}\n{res} {{\"type\":\"resolution\",\"at\":\"2026-12-07T01:00:00Z\",\"by\":\"user\",\"subject\":{{\"entry\":\"{dec}\"}},\"data\":{{\"outcome\":\"reply\",\"text\":\"yes\",\"source\":\"test\"}}}}\n"
+            ),
+            "tasks/xx-000005.md",
+        )
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+        std::fs::write(dir.path().join("tasks/.config.toml"), "prefix = \"xx\"\n").unwrap();
+        let project = Project::open(dir.path()).unwrap();
+
+        let run_case = |depends: &[&str], park_entry: Park, extra: &[Task]| {
+            let deps_yaml = if depends.is_empty() {
+                "[]".to_string()
+            } else {
+                format!("[{}]", depends.join(", "))
+            };
+            let task = crate::history::fixture(
+                &format!(
+                    "---\nid: {ID}\ntitle: A\nstatus: todo\npriority: 2\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: {deps_yaml}\ntags: []\n---\n"
+                ),
+                "tasks/xx-000001.md",
+            )
+            .unwrap();
+            let mut scan = vec![task.clone()];
+            scan.extend(extra.iter().cloned());
+            let registry = Registry::default();
+            let host = crate::config::HostConfig::default();
+            let claims = ClaimSnapshot::from_parts(
+                BTreeMap::new(),
+                BTreeMap::from([(ID.into(), park_entry)]),
+                BTreeMap::new(),
+            );
+            let hierarchy = crate::hierarchy::view_of(&scan, &["xx".into()], &registry);
+            let mut actions = Actions::new(
+                Observation {
+                    registry: &registry,
+                    host: &host,
+                    projects: std::slice::from_ref(&project),
+                    scan: &scan,
+                    claims: &claims,
+                    now: crate::time::parse("2026-12-07T02:00:00Z").unwrap(),
+                },
+                &hierarchy,
+            );
+            actions.explain_execution(&task)
+        };
+
+        let dep_park = |waiting_on, awaited| Park {
+            waiting_on,
+            reason: Some(Reason::Dependency),
+            conditions: None,
+            awaited_decision: awaited,
+            ..park(waiting_on)
+        };
+
+        // 1. Agent dep park with open direct dep and no watch -> signal, dependency_open stays in reasons
+        let acts = run_case(
+            &["xx-000002"],
+            dep_park(WaitingOn::Agent, None),
+            std::slice::from_ref(&open_dep),
+        );
+        for a in &acts {
+            assert!(reason(a, "dependency_open").is_some());
+            assert!(reason(a, "park_wait").is_none());
+            assert!(a.signals.iter().any(|s| s.code == "park_wait"));
+        }
+
+        // 2. Agent dep park with met dep and open decision watch -> reason, available == false
+        let acts = run_case(
+            &["xx-000003"],
+            dep_park(
+                WaitingOn::Agent,
+                Some(crate::claims::AwaitedDecision {
+                    task: "xx-000004".into(),
+                    decision: dec.into(),
+                }),
+            ),
+            &[done_dep.clone(), owner_open],
+        );
+        for a in &acts {
+            assert!(!a.available);
+            let pw = reason(a, "park_wait").expect("open watch holds pick_up and resume");
+            assert_eq!(pw.evidence["host"], "h");
+            assert_eq!(pw.evidence["wait"]["state"], "open");
+            assert!(a.signals.iter().all(|s| s.code != "park_wait"));
+        }
+
+        // 3. Agent dep park with met dep and resolved decision watch -> signal, available == true
+        let acts = run_case(
+            &["xx-000003"],
+            dep_park(
+                WaitingOn::Agent,
+                Some(crate::claims::AwaitedDecision {
+                    task: "xx-000005".into(),
+                    decision: dec.into(),
+                }),
+            ),
+            &[done_dep.clone(), owner_resolved],
+        );
+        for a in &acts {
+            assert!(a.available);
+            assert!(reason(a, "park_wait").is_none());
+            assert!(a.signals.iter().any(|s| s.code == "park_wait"));
+        }
+
+        // 4. User dep park -> user_handoff in reasons, park_wait in signals
+        let acts = run_case(
+            &["xx-000003"],
+            dep_park(WaitingOn::User, None),
+            std::slice::from_ref(&done_dep),
+        );
+        for a in &acts {
+            assert!(reason(a, "user_handoff").is_some());
+            assert!(reason(a, "park_wait").is_none());
+            assert!(a.signals.iter().any(|s| s.code == "park_wait"));
+        }
+
+        // 5. Non-dep park without cycle -> no park_wait; in cycle -> signal with wait.state == cycle
+        let acts = run_case(
+            &["xx-000002"],
+            Park {
+                reason: Some(Reason::Session),
+                conditions: None,
+                ..park(WaitingOn::Agent)
+            },
+            std::slice::from_ref(&open_dep),
+        );
+        for a in &acts {
+            assert!(reason(a, "park_wait").is_none());
+            assert!(a.signals.iter().all(|s| s.code != "park_wait"));
+        }
+        let cyclic_b = crate::history::fixture(
+            "---\nid: xx-000002\ntitle: B\nstatus: todo\npriority: 2\ncreated: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\ndepends: [xx-000001]\ntags: []\n---\n",
+            "tasks/xx-000002.md",
+        )
+        .unwrap();
+        let acts = run_case(
+            &["xx-000002"],
+            Park {
+                reason: Some(Reason::Session),
+                conditions: None,
+                ..park(WaitingOn::Agent)
+            },
+            std::slice::from_ref(&cyclic_b),
+        );
+        for a in &acts {
+            assert!(reason(a, "park_wait").is_none());
+            let sig = a.signals.iter().find(|s| s.code == "park_wait").unwrap();
+            assert_eq!(sig.evidence["wait"]["state"], "cycle");
         }
     }
 }

@@ -6,9 +6,9 @@ stale and duplicate ones itself, and ends in one report. It is started by hand:
     /curate --all [--project <prefix>]
     /curate --resume <sweep-task>
 
-Everything in [SKILL.md](SKILL.md) holds unless this file says otherwise: the verdicts
+The [shared rules](SKILL.md) and [maintenance procedure](maintenance.md) hold unless this file says otherwise: the verdicts
 and per-task steps (§3), and
-[Closing stale and duplicate tasks](SKILL.md#closing-stale-and-duplicate-tasks), whose
+[Closing stale and duplicate tasks](closure.md), whose
 message forms, duplicate procedure, guards, proposal placement and undo lines this
 file cites and does not restate. In every form there, `<pass>` is the sweep task's id.
 
@@ -79,7 +79,7 @@ persistent storage under the same file names
 `$WORK_ROOT/<prefix>/<sweep-id>/<YYYY-MM-DD>-curation-sweep-<sweep-id>-report.md`, with
 `<prefix>` = `.project.prefix`), recorded as retained items of the sweep task under the
 tasks skill's
-[artifact placement and retention](../tasks/SKILL.md#artifact-placement-and-retention)
+[artifact placement and retention](../tasks/retention.md#artifact-placement-and-retention)
 rules. On a host without `WORK_ROOT`, ask the user where before the snapshot.
 
 Output references: in the `docs/notes/` case only, add both to the sweep task once the
@@ -197,7 +197,7 @@ otherwise. Run one worker at a time.
 The worker brief gives:
 
 - the cluster's ledger rows, header included;
-- the paths of curate's `SKILL.md` and of this file, as this session loaded them;
+- the paths of the shared skill, maintenance and closure procedures, and this file, as this session loaded them;
 - the sweep task id, which is `<pass>` in every message form;
 - the swept root, `.project.records` and `.project.checkout`, and the rule that every
   `tasks` command is `tasks -C <swept root> ...` and every `git log` or code search runs
@@ -208,7 +208,7 @@ The worker brief gives:
   [Rows that left the pool](#rows-that-left-the-pool).
 
 The worker reads every task in the cluster (`tasks -C <swept root> show <id>`, keeping
-`task.updated` and `actions`) and the documents they link, then follows SKILL.md §3 for each with
+`task.updated` and `actions`) and the documents they link, then follows maintenance.md §3 for each with
 these five rules:
 
 1. **Closures before rewording.** Settle duplicates and stale tasks first; reword
@@ -216,19 +216,19 @@ these five rules:
 2. **Deeper evidence where owed**, as the next section says.
 3. **One verdict** from curate's set (`keep`, `refined`, `stale`, `duplicate`,
    `decision`, `decompose`), narrowed for ideas as [Ideas](#ideas) says, acted on as
-   [Closing stale and duplicate tasks](SKILL.md#closing-stale-and-duplicate-tasks) and
-   SKILL.md §3 steps 5 and 6 say.
-4. **Revalidate** before the first write exactly as SKILL.md §3 step 4 says, against the
+   [Closing stale and duplicate tasks](closure.md) and
+   maintenance.md §3 steps 5 and 6 say.
+4. **Revalidate** before the first write exactly as maintenance.md §3 step 4 says, against the
    worker's own read, and skip a task that became active, claimed or changed since that
    read, with the reason in its row. A duplicate closure revalidates every task it
    writes, not only the one it closes.
 5. **Never fold in twice.** Before a duplicate's fold-in, read the survivor's notes and
-   finish only what an earlier session of this sweep left undone. SKILL.md writes the
+   finish only what an earlier session of this sweep left undone. the closure procedure writes the
    fold-in, the origin edit and its note, the re-pointed dependents and the absorb note,
    in that order, and the drop last:
    - The survivor carries `curate: absorbed <closing-id>; <sweep-id>; ...`: the fold-in,
      origin edit and earlier re-pointing are done. Re-run the guards of
-     [Closing stale and duplicate tasks](SKILL.md#closing-stale-and-duplicate-tasks)
+     [Closing stale and duplicate tasks](closure.md)
      (including `tasks -C <swept root> show <closing-id> --all-projects` and the custody
      checks): if a guard now holds, do not drop — record the guarded proposal as that
      section says (`ledger only` when `doing`, claimed or parked). Otherwise re-point any
@@ -238,7 +238,7 @@ these five rules:
      task said: the fold-in is done; do not fold in again. Re-run those guards and
      revalidate every task the remaining steps write; if a guard holds, record the
      guarded proposal instead. Otherwise write the origin edit and its note, where
-     SKILL.md calls for one, unless the survivor already carries
+     the closure procedure calls for one, unless the survivor already carries
      `origin: <user|mixed> after absorbing <closing-id>; <sweep-id>; ...`, re-point each
      open dependent the closing task's `dependents` field still lists, then write the
      absorb note and the drop.
@@ -257,7 +257,7 @@ Scope of a worker's writes:
   `doing`, live-claimed or parked survivor holds the guard and is recorded as
   `proposed`). When the pool task is the survivor, its verdict is `keep` or `refined` and
   the out-of-pool task goes in the report's proposed closures with `not in pool` where
-  SKILL.md writes `not sampled`.
+  the closure procedure writes `not sampled`.
 - An overlap (not a duplicate) with a task outside its cluster is said in its own
   task's body only and named in that row's `evidence`; the controller carries it into
   the report.
@@ -464,11 +464,11 @@ At the report path. Its sections, in this order:
   `tasks -C <swept root> list` with every `--status`).
 - **Closed:** every closed task with its id, title, prior status, stale or duplicate,
   the evidence, the survivor where there is one, and its undo lines as
-  [Closing stale and duplicate tasks](SKILL.md#closing-stale-and-duplicate-tasks)
+  [Closing stale and duplicate tasks](closure.md)
   defines them (from the row's `undo:` record). Closures of tasks carrying the user's
   words (origin `user` or `mixed`, read as that section reads it) come first.
 - **Decisions left to the user**, grouped as curate's
-  [summary](SKILL.md#summary-to-the-human) groups them, with the guarded closures
+  [summary](maintenance.md#summary-to-the-human) groups them, with the guarded closures
   (including `not in pool`), and the relayed pending proposals.
 - **Left for a scope pass and unwritten:** the unreviewed ideas, the reviewed ideas the
   sweep judged to need a decision or scoping, and the pool tasks left unwritten because

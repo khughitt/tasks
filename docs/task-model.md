@@ -166,7 +166,7 @@ optional booleans false, and other optional values absent.
 | `open_decisions` | Format-2-only list of open decision entry UUIDv4s (`[]` when none are open); maintained in sync with `## Entries` resolutions. |
 | `id`, `title` | Immutable canonical id and nonempty single-line title. `add`, `feedback` and `edit --title` accept up to 48 display cells. Existing longer titles remain readable. The title is also the heading a lane or goal shows. |
 | `long_title` | Format-3 only: the full sentence a concise title was shortened from, kept for the record and for matching (sourced add, feedback recurrence, search). One line, no limit; pretty views never print it. |
-| `tldr` | Format-3 only: one line, at most 160 display cells, saying what the task is about; `show` prints it under the title and `goals` under the row. |
+| `tldr` | Format-3 only: one line, at most 160 display cells, saying what the task is about; `show` prints it under the title; pretty `goals` leaves it out. |
 | `status` | `idea`, `todo`, `doing`, `blocked`, `shelved`, `done`, `dropped`, `moved`. |
 | `priority` | Integer 0–4, lower is more urgent; creation default 2. |
 | `size`, `complexity`, `process` | Optional `xs/s/m/l/xl`, `low/mid/high`, `direct/planned`; absent means unassessed. |
@@ -535,7 +535,17 @@ archive descriptors. Unset optional fields and empty Task lists are omitted;
 false booleans, zero numbers and empty body remain. Response containers such as
 `tasks` and `warnings` remain arrays, and an empty `next` result is explicit null.
 Summary/park/goal rows are projections, not interchangeable full Task objects.
-`long_title` and `tldr`, when set, appear on full Task JSON and, right after
+Park objects (`ParkInfo` on `show`, `list`, `prime`, `list --parked`, `quiet`) include
+`awaited_decision: { task, decision }` when set via `park --reason dependency --on-decision`.
+Parked rows (`ParkedRow` on `prime`, `prime --summary`, `list --parked`, `quiet`) include
+an additive `wait` projection on dependency parks (and on any park whose open dependency
+edges form a return cycle): `{ state, tasks, decision?, cycle?, diagnostics? }`, where
+`state` is `cycle | unknown | open | met | unbound`, `tasks` lists live direct `depends`
+entries (`{ id, state, diagnostic? }`), `decision` reports the watched foreign decision
+(`{ task, decision, state, disposition?, diagnostic? }`), `cycle` gives the open-edge
+return path, and `diagnostics` reports `source_unreadable`, `downstream_cycle`, or
+`downstream_unknown`. `wait` is computed read-only and omitted on non-dependency parks
+outside a cycle. `long_title` and `tldr`, when set, appear on full Task JSON and, right after
 `title`, on summary rows (`list`, `ready`, `tree`, `prime`, `lanes`), park
 rows (`list --parked`, `quiet`), pending task refs (`list --pending`),
 goal rows (`goals`) and blocker rows (`blockers`); unset, they are omitted.
@@ -678,11 +688,11 @@ Several reasons can share a code when they name different evidence.
 
 | Action | Evidence evaluated |
 | --- | --- |
-| `pick_up` | The ordinary picker, including lifecycle, due recurrence, dependencies, lane pause, project halt, claim, park and resource holds |
-| `resume` | An existing handoff or active claim, with the parked candidate's execution checks |
+| `pick_up` | The ordinary picker, including lifecycle, due recurrence, dependencies, lane pause, project halt, claim, park (including `park_wait` decision-watch holds) and resource holds |
+| `resume` | An existing handoff or active claim, with the parked candidate's execution checks (including `park_wait`) |
 | `assess` | Scope queue rules for ideas and unassessed committed work |
 | `reconsider` | A shelf's wake targets and checkpoint, including a stranded shelf |
-| `curate` | Eligibility for the sample pool before its random draw |
+| `curate` | Eligibility for the sample pool before drawing flagged and ordinary tasks |
 | `answer` | One item per current proposal, user-wait marker or explicit user decision, review or approval park |
 | `close_goal` | Closeout checks for effective members and direct prerequisites |
 
@@ -699,8 +709,10 @@ duplicate park answer). `list --pending` and `search --pending` expose the
 canonical oldest-first queue of open named decisions and legacy waits with
 explicit `coverage`. These locators describe the read and carry no write
 authority. A curate item includes `window.older_than_days` even when available.
-Show and listing use seven 24-hour days. Zero disables the age filter in
-sampling. Other actions omit `subject` and `window`.
+Show and listing use seven 24-hour days. The shared `needs-curation` tag bypasses
+the age filter for both sampling and the action. Status, deferral, claim, and
+decision and proposal holds still apply. Zero disables the age filter in
+sampling for every task. Other actions omit `subject` and `window`.
 
 Named decisions replace ad hoc holds consistently across format-2 records: open
 `drop` decisions hold execution (`pick_up`, `resume`, `start`, `edit --status
@@ -712,5 +724,9 @@ unlinked parks observed on this host. An unassessed todo or blocked leaf can
 still be assessed when its suggestion or legacy proposal keeps it out of the
 sample pool. An unanswered park for a quiet host is evidence about resuming
 work. The projection reserves neither a claim nor a resource and does not change
-explicit `start` or `--force` rules. List filters control which rows are read,
+explicit `start` or `--force` rules. For parked tasks carrying a `wait` projection,
+`pick_up` and `resume` emit `code: "park_wait"` with `{ host, wait }` evidence in
+`reasons` when an `awaited_decision` watch is `open` or `unknown`, and in nonblocking
+`signals` when a dependency wait is `met`, `unbound`, `cycle`, or otherwise non-holding
+for the decision watch. List filters control which rows are read,
 independently of their actions.

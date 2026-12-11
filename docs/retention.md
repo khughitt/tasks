@@ -76,7 +76,7 @@ Verified worktrees omit content digest/manifest and carry Git/ignored-file
 observations. Verified data files have exact SHA256; directories need complete
 manifest and its digest (required structurally for scratch, checked semantically
 for evidence directories). Under `verification: "verified"`, an absent or null
-`scratch` manifest fails as `missing manifest`, while any non-absent manifest
+`scratch` manifest fails with a detail containing `missing manifest`, while any non-absent manifest
 locator not starting with `/` or `$WORK_ROOT/` (such as `files:<name>` or a
 relative path) fails as `manifest locator must start with / or $WORK_ROOT/`.
 Unknown data uses null current sha256 and a concrete action; unknown directories
@@ -86,6 +86,14 @@ locator not starting with `/` or `$WORK_ROOT/` fails as
 worktrees still omit digest/manifest. Released records use verified, owner/trigger
 none and omit digest/manifest/handoff/action; prior evidence remains in history.
 Open-owner and real handoff/disposition rules require policy checks beyond JSON.
+A refused record reports in one `retained_input` detail, joined by `; `, every
+broken rule that applies to it. Each names the field in the record's own key names,
+the rule, and for a closed set the allowed values and the value given, for example
+`verification unknown requires verification_action: non-empty text saying how
+verification will be resolved` or `state must be kept or released (got "removed")`.
+An invalid `kind` skips the path and kind-specific rules, and an invalid `state`
+skips the rules that depend on it, until the first is fixed. A wrong `version`
+stops validation and reports alone, starting `unsupported_version`.
 
 Manifest 1 is `{version:1,entries:[...]}`; members have path and type file
 (sha256), directory, or symlink (literal target). Preflight strictly requires
@@ -109,6 +117,17 @@ own owners/dispositions even when included in an enclosing manifest. Do not
 exclude metadata to fit a cap. Attachment/layout refusal keeps raw evidence and an
 incomplete accounting action; it does not authorize a guessed storage root or loss
 of the only copy.
+
+After a detached records checkout moves with its Git history and project layout
+intact, checkpoint and transfer can resolve a missing absolute generated
+manifest locator through the same task's current attachment directory. The
+pinned task must bind the exact recorded locator, generated name and SHA-256 to
+its original observation. The attachment ledger or multipart declaration and
+the pinned and current bytes must verify against that digest. The operation
+still checks every retained member and any required prior versions. Keep
+external manifest locators available at their recorded paths. A checkout with
+a prior in-tree import can relocate its destination-generated manifests the
+same way. Imported source observations still require their migration bindings.
 
 ## Bases, sources and artifact locators
 

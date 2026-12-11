@@ -58,8 +58,7 @@ Sourced `add` reuses a task whose title or long title equals either supplied
 title. Feedback recurrence compares both title fields and keeps the existing
 record's titles and tldr when it matches. `search` also matches long titles and tldrs.
 Pretty views never print it; `show` prints the tldr under the title, and `goals`
-prints it under the goal row when the terminal is at least 100 columns wide (or
-piped). Writing either key moves the record to format 3
+leaves it out (JSON keeps it). Writing either key moves the record to format 3
 ([task model](task-model.md#identity-and-physical-format)).
 
 `start` establishes a host-local work claim and records an advisory owner.
@@ -68,7 +67,22 @@ suggests `tasks ready --under <goal-id>` to find eligible work. The claim is on
 the goal you started.
 `park` records an actionable continuation and releases the active claim without
 changing status. Read [ownership](ownership.md) before takeover, release or
-automation. `block` records an explicit obstacle; dependencies alone do not
+automation. Parking with `--reason dependency` binds the park to live open `depends`
+edges and/or (for `--waiting-on agent`) a foreign open decision via
+`--on-decision <task>:<uuid>`:
+
+```sh
+tasks dep <id> --on <prereq>
+tasks park <id> "<next step>" --reason dependency
+tasks park <id> "<next step>" --reason dependency --on-decision <other-task>:<decision-uuid>
+```
+
+`prime` and `list --parked` show the reconciled wait status (`wait` in JSON; e.g.
+`recorded dependencies met`, open prerequisite ids, watched decision state, or a cycle
+path in `--pretty`) without mutating any record or claim store. While an
+`awaited_decision` is open or unknown, `ready`, `next`, and `lanes` hold the task from
+agent pickup even if its `depends` list is empty or already closed; `user` dependency
+parks stay user-held regardless of wait state. `block` records an explicit obstacle; dependencies alone do not
 change a task's status. `drop` closes abandoned work. Reopen a done or dropped
 nonrecurring task with `edit --status todo` before starting it again; a recurring
 done task can be started directly for its next occurrence. A moved record is a
@@ -143,11 +157,69 @@ kind. The log uses lifecycle timestamps and retained notes. Generated
 bookkeeping and a changed `updated` timestamp alone contribute no activity.
 Historical reopens without a recorded event have no date to display.
 
-Repeated values of one filter widen selection; different filters narrow it.
-Repeated `--tag` and `--need` require all named values. An explicit status filter
-replaces a read command's default pool. `none` selects an absent size, complexity,
-process or origin. `--under` selects a parent's descendants. Literal source,
-plan and reference strings do not change project routing.
+Repeated values of one filter generally widen selection. Different filters
+narrow it. Repeated `--tag` and `--need` require all named values. An explicit
+status filter replaces a read command's default pool. `none` selects an absent
+size, complexity, process or origin. `--under` selects a parent's descendants.
+Literal source, plan and reference strings do not change project routing.
+
+Use `--exclude-tag TAG` on `list`, `search`, `ready` and ordinary `tree` to hide
+tasks with that tag. Repeat the option to hide tasks carrying any named tag.
+Combine it with `--tag` on list, search or ready to require tags and exclude
+others in the same query.
+
+```sh
+tasks list --tag cli --exclude-tag feedback --exclude-tag archived
+tasks tree --exclude-tag feedback
+```
+
+Use `--min-priority N` on `list`, `search`, `ready` and ordinary `tree`
+to select P0 through N. A repeated `--priority` selects any of its values
+within that threshold.
+
+```sh
+tasks search parser --since 2h --min-priority 2
+tasks ready --date-field completed --until 7d
+tasks tree --min-priority 3 --since 2h
+```
+
+`--since` includes its lower bound. `--until` excludes its upper instant or
+includes the entire UTC day when given a bare date. Both accept a UTC date
+(`YYYY-MM-DD`), an RFC3339 timestamp with an explicit offset and up to nine
+fractional digits, a positive duration (`2h`, `5d`, `2w`) measured back from the
+command's invocation, `now`, or `unbounded` to disable that side.
+
+The default timestamp is `updated`. An active bound can use
+`--date-field created|updated|completed|closed`. The field leaves display and sort
+choices independent. `completed` uses stored `completed` on done tasks. `closed`
+uses stored `closed` and falls back to `completed` on done tasks. Records missing
+the applicable timestamp fall outside the window. Reopening clears both closure
+timestamps. For ordinary list, search and tree, these closure fields select the
+applicable closed statuses by default. An explicit `--status` must include at
+least one status that can carry the field. `ready` retains its actionable pool.
+`--deferred`, `--parked` and `--pending` accept `created` and `updated` on the
+task record.
+
+Filtered `tree` keeps each match under its direct parent when that parent
+also appears. Other matches appear as roots and retain their stored parent
+in JSON. A positional ID limits candidates to that task and its descendants.
+`--all` widens the eligible pool, and `--status` can select closed tasks with
+or without `--all`. Dependency and frontier views use their own selection and
+reject the record filters.
+
+`--by-project` groups pretty `list` and `search` output into one section per
+project, headed by its prefix and ordered A–Z by canonical prefix. The order,
+`--reverse` and `-n` apply to the whole selection first, so the switch never
+changes which tasks appear, and `--reverse` never reorders the sections. Fixed
+columns line up across sections. It works with `--periodic`, `--deferred` and
+`--parked`; a park key that is not a task id appears last, under
+`unresolved (invalid id)`. JSON stays flat: under JSON output the switch is
+refused with `requires_pretty` before anything is read, and `--pending` rejects it.
+
+```sh
+tasks --pretty list --all-projects --by-project -n 20
+tasks --pretty search claim --all-projects --by-project
+```
 
 `TASKS_MAX_COMPLEXITY` hides higher-rated and unassessed tasks from `ready`,
 `next` and `prime`; `--max-complexity` overrides a valid environment setting for
@@ -225,6 +297,12 @@ cross projects. Neither relation implies the other, and cycles are refused.
 `dependent` rows), open and closed. Plain `show` finds those in its own project;
 `show --all-projects` also searches every reachable registered project, such as a
 hub goal elsewhere that depends on a cross-project piece. `next` uses its own scope.
+In pretty `show` and `next`, each linked task appears once with its relationship
+labels to the right of its ID. A linked task sits under its direct parent when
+that parent is also linked. The shown task stays outside this list. On narrow
+terminals, relationship labels, weights and titles wrap under the ID with guides
+that connect siblings. Unresolved links remain visible.
+
 `goals` reports user or mixed-origin goals and their members across registered
 projects (`--project` and `--group` narrow which goals are listed; `--all-projects`
 is the default; done goals are left out unless `--closed` adds those closed in the
@@ -256,15 +334,16 @@ sets remain visible as N/N, and rows without prerequisites show a dash. JSON kee
 its existing open/total/unresolved fields. Optional counter columns appear only
 when a category exists anywhere in the displayed open and closed report.
 
-The selected sort appears before the data and the counter key follows it, including with headers
-off, and a footer notes that parks and claims are host-local evidence from the
-running host. Long titles end in `…` to fit the available space, capped at 80
+Pretty `goals` prints only the table (and, under `--closed`, the divider before
+closed rows): the sort orders, the column and counter key, the attention flags in
+their colours, and the note that parks and claims are this host's evidence are in
+`tasks goals --help` instead. Long titles end in `…` to fit the available space, capped at 80
 display cells. Attention (`stalled` in yellow, `blocked` in red, `you` in bold
 red), then secondary counters, then core metadata move into labelled row
-details as space tightens; their legend clauses remain present. `COLUMNS` overrides
-the attached terminal width and must be a positive integer. Pipes with no known
-width keep one row per goal with the title cap; JSON and `tasks show <id>` preserve
-full titles. Project colors and `--color always` do not change width budgets. The goals view uses 100 columns when stdout width is unknown.
+details as space tightens. `COLUMNS` overrides the attached terminal width and must
+be a positive integer; when stdout width is unknown (a pipe), the view uses 100
+columns. JSON and `tasks show <id>` preserve full titles. Project colors and
+`--color always` do not change width budgets.
 
 Pretty `prime` (across `closeout`, `lanes`, `roadmap`, `ready` and `doing`) and
 `tree` also reserve a left-aligned `work` column for goals of every origin,
@@ -584,7 +663,8 @@ records. Unset the variable or use `0` to disable its activation.
 Color is opt-in for pretty output and absent from JSON. Set `--color`,
 `TASKS_COLOR`, `TASKS_THEME` and optional `TASKS_PALETTE` as described in
 [configuration](configuration.md#environment-and-precedence). Pretty `show`
-wraps at the terminal width up to 100 columns; piped output is unwrapped.
+wraps prose at the terminal width up to 100 columns. The links section uses
+the available terminal width. Piped output is unwrapped.
 In multi-task views, colored titles with more recent direct or neighboring activity
 move through a shared lightness range. On the builtin dark palette, lightness is
 `0.60 + 0.30a` for activity `a` from 0 to 1. Higher activity normally makes titles
@@ -605,8 +685,10 @@ In `tree`, `prime`'s roadmap and lanes sections, and `lanes`, each lane and each
 top-level goal (a goal directly under a lane, or a root goal with no lane above it)
 gets a heading line with its title above its row; the row keeps its id, metadata
 and title suffixes. Lane headings are bold in the project colour; each top-level
-goal heading is bold in its own hue, the project colour turned in OKLCH by a step
-fixed by the goal's id, and the rails inside its subtree take that hue. A project
+goal heading is bold in a hue that alternates between neighbours, the project
+colour turned in OKLCH one way or the other
+([recipe](configuration.md#task-colour-recipes)), and the rails inside its subtree
+take that hue. A project
 with no colour, or one too close to grey, gets bold headings in the default
 foreground. On Kitty, text sizing draws each word as a single block (lanes 1.5x,
 goals 1.25x, two terminal rows each). A heading with a word that exceeds Kitty's

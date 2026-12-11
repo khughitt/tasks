@@ -11,7 +11,7 @@ use crate::lanes::{Inputs, LaneRow};
 use crate::model::{Complexity, Task, TaskId};
 use crate::needs::Without;
 use crate::output::{LanesOut, Output};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use time::OffsetDateTime;
 
 pub fn run(
@@ -29,7 +29,7 @@ pub fn run(
     let halts = super::list::halt_snapshots(&mut ctx, &all);
     let deps = super::list::review_deps(&mut ctx, &all)?;
     let lanes = rows(
-        &mut ctx, &all, &hierarchy, &deps, &claims, &halts, cutoff, &without, now,
+        &mut ctx, &all, &hierarchy, &deps, &claims, &halts, cutoff, &without, now, None,
     )?;
     let colors = ctx.project_colors();
     let mut out = Output::Lanes(LanesOut {
@@ -58,6 +58,7 @@ pub(super) fn rows<'a>(
     cutoff: Option<Complexity>,
     without: &Without,
     now: OffsetDateTime,
+    mut wait: Option<&mut crate::park_wait::WaitEvaluator>,
 ) -> Result<Vec<LaneRow>> {
     if !all
         .iter()
@@ -65,7 +66,9 @@ pub(super) fn rows<'a>(
     {
         return Ok(Vec::new());
     }
+    let mut local_wait: Option<crate::park_wait::WaitEvaluator> = None;
     let mut closed: HashMap<TaskId, Option<bool>> = HashMap::new();
+    let mut held_watches: HashSet<TaskId> = HashSet::new();
     for task in crate::lanes::dependency_readers(all, hierarchy, claims, &ctx.registry, now) {
         for dependency in &task.depends {
             if closed.contains_key(dependency) {
@@ -76,10 +79,38 @@ pub(super) fn rows<'a>(
                 super::list::known_closed(ctx, all, dependency)?,
             );
         }
+        if let Some(park) = claims.park(&task.id)
+            && park.waiting_on == crate::claims::WaitingOn::Agent
+            && park.awaited_decision.is_some()
+        {
+            let eval: &mut crate::park_wait::WaitEvaluator = match wait.as_deref_mut() {
+                Some(eval) => eval,
+                None => local_wait.get_or_insert_with(|| {
+                    let mut w = crate::park_wait::WaitEvaluator::new();
+                    w.seed_scan(&ctx.registry, ctx.scope.projects(), all);
+                    w
+                }),
+            };
+            let authority = crate::park_wait::WaitEvaluator::authority_for(
+                &ctx.registry,
+                ctx.scope.projects(),
+                &task.id.prefix,
+            );
+            if let Some(wd) = eval.decision_watch_holds(&ctx.registry, &authority, park) {
+                if wd.state == crate::park_wait::ItemWaitState::Unknown {
+                    let warning = crate::park_wait::decision_watch_unknown_warning(&task.id, &wd);
+                    if !ctx.warnings.contains(&warning) {
+                        ctx.warnings.push(warning);
+                    }
+                }
+                held_watches.insert(task.id.clone());
+            }
+        }
     }
     let (holds, mine) = load_holds(ctx, now)?;
     let vocabularies = super::list::vocabularies(&ctx.scope);
     let dependency = |id: &TaskId| closed.get(id).copied().flatten();
+    let decision_watch_held = |id: &TaskId| held_watches.contains(id);
     Ok(crate::lanes::build(&Inputs {
         all,
         hierarchy,
@@ -87,6 +118,7 @@ pub(super) fn rows<'a>(
         registry: &ctx.registry,
         deps,
         dependency: &dependency,
+        decision_watch_held: &decision_watch_held,
         halts,
         cutoff,
         without,

@@ -9,11 +9,13 @@ use crate::recipe;
 use std::ffi::OsString;
 use std::path::Path;
 
-/// Names the child test and carries `<event> <reference>` to it.
+/// Names the child test and carries `<event> <reference> <defer>` to it.
 const CHILD: &str = "TASKS_ROLLOVER_CHILD";
 const CHILD_TEST: &str = "rollover::child_renders_show_at_the_reference_instant";
-/// A date-only deferral: a calendar day already, shown as given.
-const DEFER: &str = "2026-12-02";
+/// Days from the reference's local day to the case's date-only deferral: near enough
+/// that the deferred row is shaded mid-scale rather than saturated, and computed from
+/// each case's fixed reference instant so the wall clock never moves it.
+const DEFER_AHEAD: i64 = 3;
 const MARK: &str = "=== ";
 
 fn builtin_palette_text(palette: &Palette) -> String {
@@ -37,7 +39,12 @@ fn child_renders_show_at_the_reference_instant() {
     let Some(case) = std::env::var(CHILD).ok() else {
         return;
     };
-    let (event, reference) = case.split_once(' ').expect("<event> <reference>");
+    let mut words = case.split(' ');
+    let (Some(event), Some(reference), Some(defer), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        panic!("<event> <reference> <defer>: {case}");
+    };
     let reference = crate::time::parse(reference).expect("a UTC reference instant");
     let clock = move || reference;
     let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
@@ -46,7 +53,8 @@ fn child_renders_show_at_the_reference_instant() {
         "tasks/rt-000001.md",
         format!(
             "---\nid: rt-000001\ntitle: Rollover\nstatus: todo\npriority: 2\n\
-             created: {event}\nupdated: {event}\ndefer: {DEFER}\ndepends: []\ntags: []\n---\n"
+             created: {event}\nupdated: {event}\ndefer: {defer}\ndepends: []\ntags: []\n---\n\n\
+             ## Notes\n\n- {event} (main): event note\n"
         ),
     )
     .expect("write the fixture record");
@@ -65,6 +73,24 @@ struct Calendar {
     reference: String,
     local_date: String,
     distance: u64,
+}
+
+impl Calendar {
+    /// The event's local wall-clock time in `America/New_York`, for the note header.
+    fn local_time(&self) -> &'static str {
+        match self.event.as_str() {
+            "2026-11-30T23:30:00Z" => "18:30",
+            "2026-03-08T05:30:00Z" => "00:30",
+            "2026-11-01T04:05:00Z" => "00:05",
+            other => panic!("no local time recorded for {other}"),
+        }
+    }
+
+    /// The date-only deferral `DEFER_AHEAD` days after the reference's local day.
+    fn defer(&self) -> String {
+        let today = day(&self.local_date) + ::time::Duration::days(self.distance as i64);
+        (today + ::time::Duration::days(DEFER_AHEAD)).to_string()
+    }
 }
 
 fn calendar_cases() -> Vec<Calendar> {
@@ -102,7 +128,10 @@ fn run_child(case: &Calendar, home: &Path, project: &Path) -> String {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("TASKS_PALETTE", builtin_palette_text(&Palette::builtin()))
-        .env(CHILD, format!("{} {}", case.event, case.reference));
+        .env(
+            CHILD,
+            format!("{} {} {}", case.event, case.reference, case.defer()),
+        );
     for key in ["GIT_CEILING_DIRECTORIES", "TMPDIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -183,10 +212,19 @@ fn local_days_label_and_shade_dates_through_show() {
             format!("updated:  {}", case.event),
             "the exact stamp keeps its spelling: {context}"
         );
-        assert_eq!(
-            row(plain, "deferred"),
-            format!("deferred: until {DEFER}"),
-            "a date-only value is a calendar day already: {context}"
+        let defer = case.defer();
+        // `(due)` may follow: show judges due against the wall clock, not the render clock.
+        assert!(
+            row(plain, "deferred").starts_with(&format!("deferred: until {defer}")),
+            "a date-only value is a calendar day already: {context}: {plain}"
+        );
+        assert!(
+            plain.contains(&format!(
+                "\n{} {}  main\n    event note\n",
+                case.local_date,
+                case.local_time()
+            )),
+            "a note header names one local moment: {context}: {plain}"
         );
         assert!(!plain.contains('\x1b'), "{plain:?}");
 
@@ -201,10 +239,9 @@ fn local_days_label_and_shade_dates_through_show() {
             row(painted, "updated").contains(&format!("{expected}{}\x1b[0m", case.event)),
             "the stamp is shaded by its local day: {context}: {painted:?}"
         );
-        let today = day(&case.local_date) + ::time::Duration::days(case.distance as i64);
-        let defer_distance = (day(DEFER) - today).whole_days().unsigned_abs();
         assert!(
-            row(painted, "deferred").contains(&format!("{}{DEFER}\x1b[0m", shade(defer_distance))),
+            row(painted, "deferred")
+                .contains(&format!("{}{defer}\x1b[0m", shade(DEFER_AHEAD as u64))),
             "{context}: {painted:?}"
         );
     }

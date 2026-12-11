@@ -1,12 +1,8 @@
-//! `tasks sample`: a uniform draw from the curable pool, for the curate skill.
+//! `tasks sample`: draw flagged tasks first, then draw from the rest of the curable pool.
 //!
-//! The pool is the definition of "worth a maintenance look": open but not in hand
-//! (`idea`, `todo`, `blocked`), not live-claimed, and not touched within the age window.
-//! Age and status exclusions are silent. A live-claim omission is reported with the
-//! message `ready` uses (minus its takeover hint), and a task whose latest note is a
-//! `curate:` or `scope:` note still carrying a `proposal:` for the human is reported as pending, so
-//! a reader can tell a small pool from a busy one and an unanswered proposal never
-//! re-enters the pool by age alone.
+//! The pool admits unclaimed ideas, todos and blocked tasks outside the age window.
+//! A curation flag bypasses the age window. Deferrals, claims and pending decisions
+//! still exclude a task. Each group is sampled uniformly without replacement.
 
 use super::ReadCtx;
 use crate::error::Result;
@@ -14,6 +10,10 @@ use crate::model::{Status, Task};
 use crate::output::{DateColumn, ListOut, Output, TaskSummary};
 
 pub(super) const DEFAULT_AGE_DAYS: i64 = 7;
+
+fn flagged(task: &Task) -> bool {
+    task.tags.iter().any(|tag| tag == "needs-curation")
+}
 
 pub(super) struct Window {
     pub days: i64,
@@ -29,11 +29,19 @@ impl Window {
         }
     }
 
-    pub(super) fn recent(&self, task: &Task) -> Result<bool> {
+    pub(super) fn excludes_for_age(&self, task: &Task) -> Result<bool> {
         match self.cutoff {
-            Some(cutoff) => Ok(crate::time::parse(&task.updated)? > cutoff),
+            Some(cutoff) => Ok(crate::time::parse(&task.updated)? > cutoff && !flagged(task)),
             None => Ok(false),
         }
+    }
+}
+
+fn draw(pool: &mut [&Task], take: usize, rng: &mut fastrand::Rng) {
+    // Partial Fisher–Yates. The u64 generator keeps seeds portable across word sizes.
+    for i in 0..take {
+        let j = rng.u64(i as u64..pool.len() as u64) as usize;
+        pool.swap(i, j);
     }
 }
 
@@ -55,7 +63,7 @@ pub fn sample(
         if crate::defer::is_deferred(task, now) {
             continue;
         }
-        if window.recent(task)? {
+        if window.excludes_for_age(task)? {
             continue;
         }
         if let Some(claim) = claims.held(&task.id) {
@@ -83,13 +91,16 @@ pub fn sample(
         pool.push(task);
     }
     // Scan order depends on the filesystem; a seed must not.
-    pool.sort_by(|a, b| a.id.cmp(&b.id));
+    pool.sort_by_key(|&task| (!flagged(task), &task.id));
+    let flagged_count = pool.partition_point(|task| flagged(task));
     let pool_size = pool.len();
     if pool_size < limit {
         let window = if older_than == 0 {
             "any age".to_string()
-        } else {
+        } else if flagged_count == 0 {
             format!("not updated in {older_than} days")
+        } else {
+            format!("not updated in {older_than} days or flagged needs-curation")
         };
         ctx.warnings.push(format!(
             "asked for {limit}; the pool holds {pool_size} (open, unclaimed, not pending, {window})"
@@ -100,14 +111,11 @@ pub fn sample(
         Some(seed) => fastrand::Rng::with_seed(seed),
         None => fastrand::Rng::new(),
     };
-    // Partial Fisher–Yates: the first `take` slots are a uniform draw without replacement.
-    // `u64`, not `usize`: fastrand's usize generator differs between 32- and 64-bit
-    // targets, and a seed must reproduce the same draw everywhere.
     let take = limit.min(pool_size);
-    for i in 0..take {
-        let j = rng.u64(i as u64..pool_size as u64) as usize;
-        pool.swap(i, j);
-    }
+    let (priority, ordinary) = pool.split_at_mut(flagged_count);
+    let priority_take = take.min(flagged_count);
+    draw(priority, priority_take, &mut rng);
+    draw(ordinary, take - priority_take, &mut rng);
     let drawn = &pool[..take];
 
     let deps = super::list::review_deps(&mut ctx, &all)?;
@@ -122,6 +130,7 @@ pub fn sample(
         halts: vec![],
         warnings: ctx.warnings,
         date: DateColumn::Updated,
+        sections: None,
     });
     let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);

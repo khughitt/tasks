@@ -148,6 +148,16 @@ checking enabled, all shared and local definitions count, and unknown tags on
 open tasks produce advisory `undefined_tag` warnings. Generated feedback
 origin tags keep their existing exemption.
 
+Use the shared `needs-curation` tag to queue a task for sampled maintenance.
+Before writing, check the `curate` action in `tasks show <id>`. Proceed if the
+action is available or its only reason is `sample_recent`. Leave held tasks
+alone because a new note can displace a legacy pending proposal.
+
+Record why the task needs a look with `tasks note <id> "<reason>"`, then run
+`tasks edit <id> --tag needs-curation`. Eligible flagged tasks skip the age
+filter and take priority within the existing `tasks sample` limit. Sampled
+maintenance removes the tag after a recorded verdict and keeps the reason note.
+
 ## Registry and locations
 
 The registry is `$XDG_CONFIG_HOME/tasks/projects.toml`, otherwise
@@ -242,6 +252,46 @@ them. That holds for `output.text_sizing` and for records carrying `long_title` 
 before any of them writes either. Existing project settings and the registry remain separate contracts. The
 cross-tool convention is in ops's `docs/user-preferences.md`.
 
+### Single-host records routing
+
+An enrolled host keeps `tasks/records-route.enrolled` and `tasks/records-route.toml`
+beside its Tasks host configuration. The marker contains `1`. The descriptor
+names the current host, the records authority, the former roots that must stay
+closed, and the moved checkout identities. For example:
+
+```toml
+version = 1
+host = "records-client"
+authority_host = "records-authority"
+retired_roots = ["/example/sync/records"]
+
+[projects.demo]
+checkout = "/example/sync/demo"
+common_git_dir = "/example/sync/demo/.git"
+aliases = ["olddemo"]
+```
+
+Use absolute paths. Record the checkout and Git common directory even when its
+registration has been removed. The common directory covers linked Git worktrees.
+The optional aliases cover former prefixes as well as the canonical name. Keep
+the old root in the descriptor even when it is absent. Name it directly if a
+parent alias is a dangling symlink, since the descriptor rejects that spelling.
+A distinct checkout on the same host remains accessible if its records are
+independent of the move.
+
+Install or restore the descriptor and marker together under the writer freeze.
+Only absence of both leaves the host unenrolled. Missing, invalid or misbound
+configuration refuses before any records access. On a client host a moved-route
+refusal has kind `records_on_titan`, including through `tasks where`. On the
+authority the descriptor fences retired roots.
+
+To qualify a candidate before installing it, run
+`tasks -C <checkout> records route --config <candidate> --operation session`.
+The supported operations are `session`, `test`, `commit`, and `maintenance`.
+Supply the exact `--destination` for maintenance. The command reads the
+descriptor and checkout identity, and returns `{"version":1,"status":"local"}`
+for a permitted route.
+
 ## Environment and precedence
 
 | Variable | Meaning |
@@ -260,7 +310,7 @@ cross-tool convention is in ops's `docs/user-preferences.md`.
 | `NO_COLOR` | Nonempty value (including `0`) suppresses auto and environment-selected color. |
 | `TASKS_THEME` | `terminal` (default) or `default`; chooses terminal colors or shipped palette. |
 | `TASKS_PALETTE` | Explicit `fg=#rrggbb bg=#rrggbb cyan=#rrggbb [magenta=#rrggbb]`, overriding palette discovery. |
-| `COLUMNS` | Pretty layout width when available; show wraps up to 100 columns on a terminal. |
+| `COLUMNS` | Pretty layout width when available. Show caps prose at 100 columns and uses the available width for links. |
 
 Explicit `--color always` and `--color never` take precedence. With no flag,
 nonempty `NO_COLOR` suppresses `TASKS_COLOR`, whose default is `never`.
@@ -302,8 +352,9 @@ Variables named for internal test stop points are not configuration interfaces.
 
 ### Task colour recipes
 
-Pretty output paints task dates and priorities by two recipes that tasks publishes
-for other renderers in [`task-colours.json`](task-colours.json). tasks embeds that
+Pretty output paints task dates, priorities, ID shades, lane and goal headings and
+tree rails by recipes that tasks publishes for other renderers in
+[`task-colours.json`](task-colours.json). tasks embeds that
 document and paints with its parameters, so the published data is the data in use.
 Readers refuse any `version` other than the one they implement, before reading
 further fields. A change to fields, input resolution or rendering semantics
@@ -316,9 +367,11 @@ instant (the moment of rendering, read once per run) converts the same way. The
 date's distance is the absolute difference of the two civil dates in days, whatever
 the elapsed hours: an event at 23:30 local stays at distance 0 until local midnight,
 and a 23-hour or 25-hour daylight-saving day still counts as one. A date-only value
-(a deferral) is already a calendar day. Stored stamps, JSON, filters and a field
-that shows the exact stamp keep their UTC spelling; an exact stamp is shaded by its
-local day. `calendar_cases` fixes four rollover cases in `America/New_York`.
+(a deferral) is already a calendar day. A note header in `show` pairs that local
+day with the local wall-clock time (`HH:MM`) of the same instant, so the two name
+one local moment. Stored stamps, JSON, filters and a field that shows the exact
+stamp keep their UTC spelling; an exact stamp is shaded by its local day. `calendar_cases` fixes four rollover cases in `America/New_York`; the
+rollover test also checks each event's note header there.
 
 **Palette.** The scales need foreground, background, cyan and magenta, resolved in
 this order, with `TASKS_PALETTE` and `TASKS_THEME` both validated first whichever
@@ -362,9 +415,33 @@ so equally distant past and future dates match. Without a palette dates are plai
 toward it by `priority.steps`, and P0 is also bold. Without magenta, P0 and P1 are
 bold and P2 to P4 plain. Priority labels are always printed.
 
+**ID shade.** A task ID's shade is its project colour mixed `id.toward_white`
+toward white.
+
+**Headings.** A lane heading takes its project colour. A top-level goal heading
+(a goal directly under a lane, or a root goal with no lane above it) takes its
+project colour turned in OKLCH by `heading.goal_turns[n mod len]` degrees, keeping
+lightness and reducing chroma until it fits sRGB, where `n` counts the headed goals
+before it among its siblings (the lane's children, or the roots) in display order:
+neighbours alternate, and a goal's hue can change when an earlier sibling closes or
+a filter hides it. A project colour with OKLCH chroma below `heading.min_chroma`
+(or none) gives bold headings in the default foreground.
+
+**Tree rails.** The ink is the foreground when it reaches `tree.min_contrast`
+against the background, else the readable black or white. A rail at depth `d`
+(1-based, clamped to `tree.depth_cap`) mixes from its start toward the ink by
+`(d - 1) / (tree.depth_cap - 1)`; the start is the rail colour's ID shade (or the
+ink without a colour) mixed `tree.start_mute` toward the background. A result below
+`tree.min_contrast` moves toward the black-or-white ink (20 bisection steps) until it
+passes. A lane's rails take the project colour and the rails inside a top-level
+goal's subtree take that goal's heading hue.
+
 `date_vectors` and `priority_vectors` give the expected RGB and SGR parameters at
 truecolor for dark, light and low-chroma palettes, projects with and without color,
 today, yesterday, seven days either side, the horizon either side and beyond.
+`heading_vectors` give each project's lane hue and its first four goal hues (null
+when the headings stay uncoloured); `tree_vectors` give the rail at depths 1 to 7
+for each palette and project.
 
 ## Validation and rollout
 

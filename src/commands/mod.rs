@@ -200,16 +200,17 @@ fn dispatch(
         Command::Doc {
             id,
             plan,
-            spec: _,
-            handle,
+            spec,
+            target,
             no_fetch,
         } => doc::run(
             open_id_ctx(dir, &id, host.clone())?,
             id,
-            match handle {
-                Some(handle) => doc::DocTarget::Ref(handle),
+            match target {
+                Some(name) => doc::DocTarget::parse(name),
                 None if plan => doc::DocTarget::Plan,
-                None => doc::DocTarget::Spec,
+                None if spec => doc::DocTarget::Spec,
+                None => doc::DocTarget::List,
             },
             fetch(no_fetch),
         ),
@@ -459,6 +460,7 @@ fn dispatch(
                 artifact_sha256,
                 by,
                 source,
+                on_decision,
             } = *args;
             park::run(
                 open_id_write_ctx(dir, &id, host.clone())?,
@@ -481,6 +483,7 @@ fn dispatch(
                     artifact_sha256,
                     by,
                     source,
+                    on_decision,
                 },
             )
         }
@@ -547,6 +550,10 @@ fn dispatch(
             all,
             deps,
             frontier,
+            statuses,
+            priority,
+            time,
+            excluded_tags,
             scope,
         } => {
             let ctx = open_id_read_ctx(dir, &scope, id.as_deref(), host.clone())?;
@@ -560,7 +567,19 @@ fn dispatch(
                     format,
                 )
             } else {
-                tree::run(ctx, id, all, format)
+                tree::run(
+                    ctx,
+                    id,
+                    all,
+                    format,
+                    crate::cli::FilterArgs {
+                        priority,
+                        time,
+                        excluded_tags,
+                        ..Default::default()
+                    },
+                    &statuses,
+                )
             }
         }
         Command::Tags(args) => {

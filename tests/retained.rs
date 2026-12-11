@@ -1,4 +1,6 @@
 mod common;
+use common::git;
+use common::retained::move_retained_records;
 use common::retained::{
     RetainedEnv, checkpoint, checkpoint_fixture, checkpoint_request, cross_receiver, declaration,
     host, transfer, transfer_fixture, transfer_request,
@@ -333,6 +335,170 @@ fn retained_checkpoint_unchanged() {
         0
     );
 }
+#[test]
+fn retained_relocated_manifest_checkpoint_and_transfer() {
+    for multipart in [false, true] {
+        for transfer_first in [false, true] {
+            let mut f = checkpoint_fixture();
+            let to = f.json(&["add", "Receiver"])["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            f.json(&["start", &to]);
+            let tree = f.dir.join("scratch");
+            if multipart {
+                configure_attachments(&f.records, "max_bytes = 2048\nmultipart_validators = []\n");
+                build_approx_5k_container(&tree);
+            } else {
+                std::fs::create_dir(&tree).unwrap();
+                std::fs::write(tree.join("report"), "payload").unwrap();
+            }
+            let first = checkpoint(
+                &f,
+                &checkpoint_request(&f, 71, json!([declaration(&tree, "scratch")])),
+            );
+            assert_eq!(first["outcome"], "verified");
+            let before = f.state();
+            let prior = &before["items"][0]["record"];
+            let old = std::path::Path::new(prior["manifest"].as_str().unwrap());
+            let name = old.file_name().unwrap().to_str().unwrap();
+            let physical = if multipart {
+                format!("{name}.catalog.json")
+            } else {
+                name.to_owned()
+            };
+            assert!(old.with_file_name(&physical).is_file());
+            move_retained_records(&mut f);
+            let moved = f.records.join("tasks/files").join(&f.id);
+            assert!(!old.with_file_name(&physical).exists());
+            assert!(moved.join(&physical).is_file());
+
+            if !transfer_first {
+                let second = checkpoint(&f, &checkpoint_request(&f, 72, json!([])));
+                assert_eq!(second["outcome"], "verified", "{second}");
+                let state = f.state();
+                let record = &state["items"][0]["record"];
+                assert_eq!(record["manifest"], moved.join(name).to_str().unwrap());
+                assert_eq!(record["sha256"], prior["sha256"]);
+                assert!(
+                    state["items"][0]["source"]["ordinal"].as_u64().unwrap()
+                        > before["items"][0]["source"]["ordinal"].as_u64().unwrap()
+                );
+            }
+            transfer(&f, &to, &transfer_request(&f, &to));
+            assert_eq!(f.state()["items"][0]["record"]["state"], "released");
+            let receiver = f.json(&["retained", "state", &to]);
+            let record = &receiver["items"][0]["record"];
+            assert_eq!(record["verification"], "verified");
+            assert_eq!(record["sha256"], prior["sha256"]);
+            let receiver_files = f.records.join("tasks/files").join(&to);
+            assert_eq!(
+                record["manifest"],
+                receiver_files.join(name).to_str().unwrap()
+            );
+            assert!(receiver_files.join(physical).is_file());
+        }
+    }
+}
+
+#[test]
+fn retained_relocated_manifest_rejects_unproved_evidence() {
+    for case in ["digest", "missing", "unbound", "external", "member"] {
+        let mut f = checkpoint_fixture();
+        let to = f.json(&["add", "Receiver"])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        f.json(&["start", &to]);
+        let tree = f.dir.join("scratch");
+        std::fs::create_dir(&tree).unwrap();
+        let member = tree.join("report");
+        std::fs::write(&member, "payload").unwrap();
+        let first = checkpoint(
+            &f,
+            &checkpoint_request(&f, 73, json!([declaration(&tree, "scratch")])),
+        );
+        assert_eq!(first["outcome"], "verified");
+        let mut record = f.state()["items"][0]["record"].clone();
+        let name = std::path::Path::new(record["manifest"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_os_string();
+        move_retained_records(&mut f);
+        let suffix = std::path::Path::new("tasks/files").join(&f.id).join(&name);
+        let manifest = f.records.join(&suffix);
+        match case {
+            "digest" | "missing" => {
+                if case == "digest" {
+                    std::fs::write(&manifest, b"wrong bytes").unwrap();
+                } else {
+                    std::fs::remove_file(&manifest).unwrap();
+                }
+                git(&f.records, &["add", "--", suffix.to_str().unwrap()]);
+                git(&f.records, &["commit", "-qm", "alter pinned manifest"]);
+            }
+            "unbound" => f.seed_note(&format!("detached: {}: fixture", name.to_str().unwrap())),
+            "external" => {
+                let external = f.dir.join("outside/sci").join(&suffix);
+                record["manifest"] = json!(external);
+                f.note(record);
+            }
+            "member" => std::fs::write(&member, "changed bytes").unwrap(),
+            _ => unreachable!(),
+        }
+
+        let cp = f.request("checkpoint.json", &checkpoint_request(&f, 74, json!([])));
+        let output = f
+            .cmd()
+            .args([
+                "retained",
+                "checkpoint",
+                &f.id,
+                "--request",
+                cp.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["outcome"], "accounted_unknown", "{case}: {result}");
+            if case == "member" {
+                assert!(
+                    result["actions"]
+                        .to_string()
+                        .contains("changed payload requires preserved prior bytes"),
+                    "{result}"
+                );
+            }
+        } else {
+            assert!(!matches!(case, "external" | "member"), "{case}: {output:?}");
+        }
+
+        let request = f.request("transfer.json", &transfer_request(&f, &to));
+        let output = f
+            .cmd()
+            .args([
+                "retained",
+                "transfer",
+                &f.id,
+                &to,
+                "--request",
+                request.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{case}: {output:?}");
+        assert_eq!(f.state()["items"][0]["record"]["state"], "kept", "{case}");
+        assert!(
+            f.json(&["retained", "state", &to])["items"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn retained_checkpoint_unknown() {
     let f = checkpoint_fixture();
@@ -2061,6 +2227,124 @@ fn retained_state_shared_reads() {
     }
     assert!(!blobs.is_empty());
     assert_eq!(state, f.state());
+}
+
+#[test]
+fn retained_note_refusals_name_the_field_and_rule() {
+    let f = RetainedEnv::new("in-tree");
+    let refuse = |record: serde_json::Value| -> String {
+        let out = f
+            .cmd()
+            .args(["note", &f.id, &format!("retained: {record}")])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["kind"], "retained_input", "{err}");
+        err["error"]["detail"].as_str().unwrap().to_string()
+    };
+    let scratch_unknown = json!({"version":1,"host":"h","kind":"scratch","path":"$WORK_ROOT/sci/dir","state":"kept","verification":"unknown","purpose":"Review","next_owner":format!("task:{}",f.id),"cleanup_trigger":"After review","sha256":null});
+
+    // The reported case: unknown verification without verification_action.
+    let detail = refuse(scratch_unknown.clone());
+    assert!(
+        detail.contains("verification unknown requires verification_action"),
+        "got: {detail}"
+    );
+
+    // Every broken rule is named at once: missing action and an absent (not null) sha256.
+    let mut both = scratch_unknown.clone();
+    both.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(both);
+    assert!(detail.contains("verification_action"), "got: {detail}");
+    assert!(
+        detail.contains("verification unknown on kind scratch requires sha256 null"),
+        "got: {detail}"
+    );
+
+    // An unknown kind names the field and its allowed values.
+    let mut kind = f.record();
+    kind["kind"] = json!("file");
+    let detail = refuse(kind);
+    assert!(
+        detail.contains(r#"kind must be worktree, scratch or evidence (got "file")"#),
+        "got: {detail}"
+    );
+
+    // A state outside kept/released names the field and its allowed values.
+    let mut state = f.record();
+    state["state"] = json!("removed");
+    let detail = refuse(state);
+    assert!(
+        detail.contains(r#"state must be kept or released (got "removed")"#),
+        "got: {detail}"
+    );
+
+    // Released records name each field that breaks the released rule.
+    let mut released = f.record();
+    released["state"] = json!("released");
+    released["cleanup_trigger"] = json!("none");
+    let detail = refuse(released);
+    assert!(
+        detail.contains("state released requires next_owner none"),
+        "got: {detail}"
+    );
+    assert!(
+        detail.contains("state released forbids sha256"),
+        "got: {detail}"
+    );
+
+    // Kept records name the cleanup_trigger rule.
+    let mut kept = f.record();
+    kept["cleanup_trigger"] = json!("none");
+    let detail = refuse(kept);
+    assert!(
+        detail.contains("state kept requires cleanup_trigger"),
+        "got: {detail}"
+    );
+
+    // Verified data records name the digest field and its format.
+    let mut digest = f.record();
+    digest.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(digest);
+    assert!(
+        detail.contains("verification verified on kind evidence requires sha256"),
+        "got: {detail}"
+    );
+
+    // A path that only has the required start still names the full form.
+    let mut bare = f.record();
+    bare["path"] = json!("/");
+    let detail = refuse(bare);
+    assert!(
+        detail.contains(
+            "path for kind evidence must be one line of the form /<path> or $WORK_ROOT/<path>"
+        ),
+        "got: {detail}"
+    );
+
+    // An unknown kind does not draw kind-specific rules that name it.
+    let mut unnamed = f.record();
+    unnamed["kind"] = json!("");
+    unnamed.as_object_mut().unwrap().remove("sha256");
+    let detail = refuse(unnamed);
+    assert!(!detail.contains("on kind"), "got: {detail}");
+
+    // A non-null digest under unknown verification is not called absent.
+    let mut digest_unknown = scratch_unknown.clone();
+    digest_unknown["sha256"] = json!("a".repeat(64));
+    digest_unknown["verification_action"] = json!("Rehash the directory");
+    let detail = refuse(digest_unknown);
+    assert!(detail.contains("requires sha256 null"), "got: {detail}");
+    assert!(!detail.contains("absent"), "got: {detail}");
+
+    // A worktree record names which digest field it carries.
+    let worktree = json!({"version":1,"host":"h","kind":"worktree","path":".worktrees/x","state":"kept","verification":"verified","purpose":"Review","next_owner":format!("task:{}",f.id),"cleanup_trigger":"After review","manifest":"/m.json"});
+    let detail = refuse(worktree);
+    assert!(
+        detail.contains("kind worktree forbids sha256 and manifest (found manifest)"),
+        "got: {detail}"
+    );
 }
 
 #[test]

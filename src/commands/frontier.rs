@@ -283,6 +283,8 @@ impl Rows {
         };
         let category = match code {
             "claim_unknown" => Some(Category::HostEvidence),
+            "park_wait" if reason.evidence["wait"]["decision"]["state"] == "open" => None,
+            "park_wait" => Some(Category::Structural),
             "evidence_unknown"
                 if reason.evidence["source"] != "membership"
                     && reason.evidence["source"] != "halt"
@@ -561,6 +563,18 @@ fn wait_text(reason: &ActionEvidence) -> String {
             format!("{} holds the claim on {}", field("owner"), field("host"))
         }
         "claim_unknown" => format!("Claim on {} could not be verified", field("host")),
+        "park_wait" => {
+            let decision = &reason.evidence["wait"]["decision"];
+            let task = decision["task"].as_str().unwrap_or("");
+            let uuid = decision["decision"].as_str().unwrap_or("");
+            let state = decision["state"].as_str().unwrap_or("unknown");
+            match decision["diagnostic"].as_str() {
+                Some(diag) if state == "unknown" => {
+                    format!("Waiting on decision {task}:{uuid} ({state}: {diag})")
+                }
+                _ => format!("Waiting on decision {task}:{uuid} ({state})"),
+            }
+        }
         "park_invalidated" => format!(
             "Park pin no longer holds ({}) · refresh, rebase or drop the park",
             reason.evidence["checks"]
@@ -645,6 +659,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         };
         let claims = ClaimSnapshot::from_parts(
@@ -816,5 +831,76 @@ mod tests {
         assert_eq!(gaps.as_array().unwrap().len(), 2);
         assert_eq!(gaps[0]["source"]["evidence"]["detail"], "keep me");
         assert_eq!(gaps[1]["source"]["evidence"]["detail"], "keep me too");
+    }
+
+    #[test]
+    fn decision_watch_holds_both_pools_lanes_actions_and_frontier() {
+        let id = TaskId::parse("xx-000001").unwrap();
+        let dec = "11111111-1111-4111-8111-111111111111";
+
+        let mut open_rows = Rows::default();
+        open_rows.wait(
+            &id,
+            &(vec![], vec![]),
+            ActionEvidence {
+                code: "park_wait",
+                evidence: json!({
+                    "host": "host-a",
+                    "wait": {
+                        "state": "open",
+                        "tasks": [],
+                        "decision": {
+                            "task": "bb-000002",
+                            "decision": dec,
+                            "state": "open"
+                        }
+                    }
+                }),
+            },
+        );
+        assert!(
+            open_rows.gaps.is_empty(),
+            "open watch is a known wait, not a gap"
+        );
+        let row = open_rows.waits.values().next().unwrap();
+        assert!(
+            row.text.contains("Waiting on decision bb-000002:"),
+            "{}",
+            row.text
+        );
+        assert!(row.text.contains(dec), "{}", row.text);
+        assert!(!row.text.contains("Evidence incomplete"), "{}", row.text);
+
+        let mut unknown_rows = Rows::default();
+        unknown_rows.wait(
+            &id,
+            &(vec![], vec![]),
+            ActionEvidence {
+                code: "park_wait",
+                evidence: json!({
+                    "host": "host-a",
+                    "wait": {
+                        "state": "unknown",
+                        "tasks": [],
+                        "decision": {
+                            "task": "bb-000002",
+                            "decision": dec,
+                            "state": "unknown",
+                            "diagnostic": "decision not found"
+                        }
+                    }
+                }),
+            },
+        );
+        assert_eq!(
+            unknown_rows.gaps.len(),
+            1,
+            "unknown watch is a structural gap"
+        );
+        let gap = unknown_rows.gaps.values().next().unwrap();
+        assert!(matches!(gap.category, Category::Structural));
+        let row = unknown_rows.waits.values().next().unwrap();
+        assert!(row.text.contains("bb-000002"), "{}", row.text);
+        assert!(!row.text.contains("Evidence incomplete"), "{}", row.text);
     }
 }

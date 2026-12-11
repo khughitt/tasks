@@ -1,7 +1,8 @@
 //! One selection over record fields for the read commands that filter
 //! (docs/user-guide.md). Repeats of one field widen (any of
-//! them); different fields narrow (all of them); `--tag` and `--need` are all-of. Each command
-//! keeps its own default status pool; an explicit `--status` replaces it here.
+//! them), except `--tag` and `--need` require every value and `--exclude-tag`
+//! rejects any match. Different fields narrow; each command keeps its own
+//! default status pool unless an explicit `--status` replaces it here.
 
 use std::collections::HashSet;
 
@@ -14,23 +15,43 @@ use crate::model::{Complexity, Origin, Process, Size, Status, Task, TaskId};
 use crate::output::ParkedRow;
 use crate::registry::Registry;
 use crate::shorthand::Shorthand;
+use crate::when::{PoolOverride, TimeMode, TimeWindow};
 
 /// The flag value that selects a record whose field is unset.
 pub const NONE: &str = "none";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParentFilter {
+    None,
+    Id(TaskId),
+}
+
+pub(crate) fn validate_parent_under(parent: Option<&str>, under: Option<&str>) -> Result<()> {
+    if parent == Some(NONE) && under.is_some() {
+        return Err(Error::Validation(
+            "--parent none cannot be combined with --under: descendants always have a parent"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Default)]
 pub struct TaskFilter {
     statuses: Vec<Status>,
     priorities: Vec<u8>,
+    min_priority: Option<u8>,
+    time: Option<TimeWindow>,
     sizes: Vec<Option<Size>>,
     complexities: Vec<Option<Complexity>>,
     processes: Vec<Option<Process>>,
     origins: Vec<Option<Origin>>,
     tags: Vec<String>,
+    excluded_tags: Vec<String>,
     needs: Vec<String>,
     owner: Option<String>,
     source: Option<String>,
-    parent: Option<TaskId>,
+    parent: Option<ParentFilter>,
     parallel: bool,
     needs_review: bool,
     under: Option<TaskId>,
@@ -44,6 +65,10 @@ pub struct Fields<'a> {
     pub id: TaskId,
     pub status: Status,
     pub priority: u8,
+    pub created: &'a str,
+    pub updated: &'a str,
+    pub completed: Option<&'a str>,
+    pub closed: Option<&'a str>,
     pub size: Option<Size>,
     /// The effective rating: the record's or a shared escalation's, whichever is higher.
     pub complexity: Option<Complexity>,
@@ -79,13 +104,22 @@ impl TaskFilter {
         statuses: &[String],
         registry: &Registry,
         shorthand: &Shorthand,
+        now: OffsetDateTime,
     ) -> Result<TaskFilter> {
+        validate_parent_under(args.parent.as_deref(), args.under.as_deref())?;
         Ok(TaskFilter {
             statuses: statuses
                 .iter()
                 .map(|status| Status::parse(status))
                 .collect::<Result<_>>()?,
-            priorities: args.priorities.clone(),
+            priorities: args.priority.priorities.clone(),
+            min_priority: args.priority.min_priority,
+            time: TimeWindow::resolve(
+                args.time.since,
+                args.time.until,
+                args.time.date_field.as_deref(),
+                now,
+            )?,
             sizes: args
                 .sizes
                 .iter()
@@ -107,13 +141,19 @@ impl TaskFilter {
                 .map(|value| optional(value, Origin::parse))
                 .collect::<Result<_>>()?,
             tags: args.tags.clone(),
+            excluded_tags: args.excluded_tags.clone(),
             needs: args.needs.clone(),
             owner: args.owner.clone(),
             source: args.source.clone(),
             parent: args
                 .parent
                 .as_deref()
-                .map(|id| crate::commands::parse_id(registry, shorthand, id))
+                .map(|value| {
+                    optional(value, |id| {
+                        crate::commands::parse_id(registry, shorthand, id)
+                    })
+                    .map(|id| id.map_or(ParentFilter::None, ParentFilter::Id))
+                })
                 .transpose()?,
             parallel: args.parallel,
             needs_review: args.needs_review,
@@ -129,6 +169,12 @@ impl TaskFilter {
     /// The explicit `--status` set; empty means the command's default pool applies.
     pub fn statuses(&self) -> &[Status] {
         &self.statuses
+    }
+
+    pub(crate) fn validate_time_mode(&self, mode: TimeMode) -> Result<PoolOverride> {
+        self.time.map_or(Ok(PoolOverride::Default), |time| {
+            time.validate_for_mode(mode, &self.statuses)
+        })
     }
 
     /// `--under` names a task in scope; its descendants at any depth, never itself, are
@@ -159,11 +205,14 @@ impl TaskFilter {
     pub fn is_empty(&self) -> bool {
         self.statuses.is_empty()
             && self.priorities.is_empty()
+            && self.min_priority.is_none()
+            && self.time.is_none()
             && self.sizes.is_empty()
             && self.complexities.is_empty()
             && self.processes.is_empty()
             && self.origins.is_empty()
             && self.tags.is_empty()
+            && self.excluded_tags.is_empty()
             && self.needs.is_empty()
             && self.owner.is_none()
             && self.source.is_none()
@@ -176,11 +225,27 @@ impl TaskFilter {
     pub fn matches(&self, fields: &Fields) -> bool {
         any_of(&self.statuses, &fields.status)
             && any_of(&self.priorities, &fields.priority)
+            && self
+                .min_priority
+                .is_none_or(|min_priority| fields.priority <= min_priority)
+            && self.time.is_none_or(|time| {
+                time.matches(
+                    fields.status,
+                    fields.created,
+                    fields.updated,
+                    fields.completed,
+                    fields.closed,
+                )
+            })
             && any_of(&self.sizes, &fields.size)
             && any_of(&self.complexities, &fields.complexity)
             && any_of(&self.processes, &fields.process)
             && any_of(&self.origins, &fields.origin)
             && self.tags.iter().all(|tag| fields.tags.contains(tag))
+            && !self
+                .excluded_tags
+                .iter()
+                .any(|tag| fields.tags.contains(tag))
             && self.needs.iter().all(|need| fields.needs.contains(need))
             && self
                 .owner
@@ -190,10 +255,11 @@ impl TaskFilter {
                 .source
                 .as_deref()
                 .is_none_or(|source| fields.source == Some(source))
-            && self
-                .parent
-                .as_ref()
-                .is_none_or(|parent| fields.parent.as_ref() == Some(parent))
+            && match &self.parent {
+                Some(ParentFilter::None) => fields.parent.is_none(),
+                Some(ParentFilter::Id(parent)) => fields.parent.as_ref() == Some(parent),
+                None => true,
+            }
             && (!self.parallel || fields.parallel)
             && (!self.needs_review || fields.needs_review)
             && match (&self.under, &self.subtree) {
@@ -221,6 +287,10 @@ impl<'a> Fields<'a> {
             id,
             status: task.status,
             priority: task.priority,
+            created: &task.created,
+            updated: &task.updated,
+            completed: task.completed.as_deref(),
+            closed: task.closed.as_deref(),
             size: task.size,
             complexity: crate::complexity::effective(task, claims),
             process: task.process,
@@ -244,6 +314,10 @@ impl<'a> Fields<'a> {
             id: registry.canonical_id(&TaskId::parse(&row.id).ok()?),
             status: row.status?,
             priority: row.priority?,
+            created: row.created.as_deref()?,
+            updated: row.updated.as_deref()?,
+            completed: row.completed.as_deref(),
+            closed: None,
             size: row.size,
             complexity: crate::complexity::higher(
                 row.complexity,
@@ -321,7 +395,7 @@ impl TextQuery {
     }
 }
 
-/// `--parent` must name a task in scope. `named_elsewhere` admits one that only a row
+/// A parent ID must name a task in scope. `named_elsewhere` admits one that only a row
 /// outside the scan names (a parked row read from another checkout).
 pub fn check_parent(
     filter: &TaskFilter,
@@ -329,7 +403,9 @@ pub fn check_parent(
     named_elsewhere: impl Fn(&TaskId) -> bool,
 ) -> Result<()> {
     match &filter.parent {
-        Some(parent) if !all.iter().any(|task| task.id == *parent) && !named_elsewhere(parent) => {
+        Some(ParentFilter::Id(parent))
+            if !all.iter().any(|task| task.id == *parent) && !named_elsewhere(parent) =>
+        {
             Err(Error::TaskNotFound(parent.to_string()))
         }
         _ => Ok(()),
@@ -347,6 +423,10 @@ mod tests {
             id: TaskId::parse("xx-000001").unwrap(),
             status: Status::Todo,
             priority: 2,
+            created: "2026-12-08T00:00:00Z",
+            updated: "2026-12-08T00:00:00Z",
+            completed: None,
+            closed: None,
             size: Some(Size::S),
             complexity: Some(Complexity::Mid),
             process: None,
@@ -374,6 +454,39 @@ mod tests {
         let filter = TaskFilter::default();
         assert!(filter.is_empty());
         assert!(filter.matches(&fields()));
+    }
+
+    #[test]
+    fn parent_none_matches_only_unparented_and_marks_filter_non_empty() {
+        let filter = TaskFilter {
+            parent: Some(ParentFilter::None),
+            ..TaskFilter::default()
+        };
+        assert!(!filter.is_empty());
+        assert!(filter.matches(&fields()));
+        let child = Fields {
+            parent: Some(TaskId::parse("xx-000002").unwrap()),
+            ..fields()
+        };
+        assert!(!filter.matches(&child));
+    }
+
+    #[test]
+    fn parent_none_with_under_is_rejected_at_parse() {
+        let args = FilterArgs {
+            parent: Some("none".into()),
+            under: Some("xx-000001".into()),
+            ..FilterArgs::default()
+        };
+        let err = TaskFilter::parse(
+            &args,
+            &[],
+            &Registry::default(),
+            &Shorthand::new("/".into()),
+            OffsetDateTime::now_utc(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), "validation");
     }
 
     #[test]
@@ -519,6 +632,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "T".into(),
         };
         let row = ParkedRow::unresolved("sci-ffffff", &park, None);

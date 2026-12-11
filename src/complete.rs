@@ -80,6 +80,10 @@ pub fn priorities() -> Vec<CompletionCandidate> {
     plain(["0", "1", "2", "3", "4"])
 }
 
+pub fn date_fields() -> Vec<CompletionCandidate> {
+    plain(crate::when::DateField::ALL.map(crate::when::DateField::as_str))
+}
+
 /// Every status. `edit --status`, `list --status`, `tags --status`.
 pub fn statuses() -> Vec<CompletionCandidate> {
     plain(Status::ALL.iter().map(|status| status.as_str()))
@@ -684,6 +688,18 @@ pub fn scoped(current: &OsStr) -> Vec<CompletionCandidate> {
         tasks = local_or_foreign(&registry, open_local(&line), current);
     }
     candidates(tasks, current, local_prefix(&line).as_deref())
+}
+
+/// Read filters accept scoped IDs and the literal for an unset parent.
+pub(crate) fn parent_filter(current: &OsStr) -> Vec<CompletionCandidate> {
+    let mut candidates = scoped(current);
+    if current
+        .to_str()
+        .is_some_and(|prefix| crate::filter::NONE.starts_with(prefix))
+    {
+        candidates.push(CompletionCandidate::new(crate::filter::NONE));
+    }
+    candidates
 }
 
 /// `--parent`: a parent must live in the same project as its child, and never the child

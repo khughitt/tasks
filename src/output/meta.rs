@@ -41,7 +41,9 @@ impl OutputMeta {
 impl Output {
     pub fn meta(&self) -> OutputMeta {
         match self {
-            Output::RecordsPush(_) | Output::RecordsBackup(_) => OutputMeta::plain(&[]),
+            Output::RecordsPush(_) | Output::RecordsBackup(_) | Output::RecordsRoute(_) => {
+                OutputMeta::plain(&[])
+            }
             Output::RetainedState(o) => OutputMeta::plain(&o.warnings),
             Output::RetainedMutation(o) => OutputMeta::plain(&o.warnings),
             Output::AttachmentEligibility(_) => OutputMeta::plain(&[]),
@@ -65,6 +67,7 @@ impl Output {
             Output::Projects(o) => OutputMeta::themed(&o.warnings),
             Output::Show(o) => OutputMeta::priority(&o.warnings),
             Output::Doc(o) => OutputMeta::plain(&o.warnings),
+            Output::DocList(o) => OutputMeta::plain(&o.warnings),
             Output::Raw(o) => OutputMeta::plain(&o.warnings),
             Output::RawStream(o) => OutputMeta::plain(&o.warnings),
             Output::Export(o) => OutputMeta::plain(&o.warnings),
@@ -195,6 +198,7 @@ mod tests {
             halts: vec![],
             warnings: vec![],
             date: DateColumn::Updated,
+            sections: None,
         });
         assert!(list.meta().needs_theme);
         assert!(list.meta().shows_priority);
@@ -208,6 +212,7 @@ mod tests {
         let parked = Output::Parked(ParkedOut {
             tasks: vec![],
             warnings: vec![],
+            sections: None,
         });
         assert!(parked.meta().needs_theme);
         assert!(!parked.meta().shows_priority);

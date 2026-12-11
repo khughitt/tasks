@@ -502,8 +502,11 @@ fn moved_rows_show_the_tombstone() {
 
     let pretty = env.pretty(&aa, &["show", &a]);
     let links = pretty.split_once("── links ").unwrap().1;
-    assert!(links.contains(&format!("{b}  moved ")), "{links}");
-    assert!(links.contains(&format!("{successor}  todo ")), "{links}");
+    assert!(links.contains(&format!("{b}  related  moved ")), "{links}");
+    assert!(
+        links.contains(&format!("{successor}  related  todo ")),
+        "{links}"
+    );
 }
 
 #[test]
@@ -673,13 +676,13 @@ fn pretty_links_group_retired_spellings_and_preserve_json() {
     assert!(
         links
             .lines()
-            .any(|line| line.starts_with("depends on, source") && line.contains(&canonical)),
+            .any(|line| line.starts_with(&canonical) && line.contains("depends on, source")),
         "{links}"
     );
     assert!(
-        links.lines().any(|line| line.starts_with("depends on ")
-            && line.contains("new-ffffff")
-            && line.ends_with("(unresolved)")),
+        links.lines().any(
+            |line| line.starts_with("new-ffffff  depends on") && line.ends_with("(unresolved)")
+        ),
         "{links}"
     );
 
@@ -749,24 +752,21 @@ fn pretty_links_section_lists_every_role_in_order() {
 
     assert_eq!(rows.len(), 7, "expected 7 related rows: {rows:?}");
     assert!(
-        rows[0].starts_with("parent")
-            && rows[0].contains(&p)
+        rows[0].starts_with(&format!("{p}  parent"))
             && rows[0].contains("todo")
             && rows[0].contains("Parent"),
         "row 0 mismatch: {:?}",
         rows[0]
     );
     assert!(
-        rows[1].starts_with("depends on")
-            && rows[1].contains(&dep)
+        rows[1].starts_with(&format!("{dep}  depends on"))
             && rows[1].contains("todo")
             && rows[1].contains("Dep"),
         "row 1 mismatch: {:?}",
         rows[1]
     );
     assert!(
-        rows[2].starts_with("wake on")
-            && rows[2].contains(&w)
+        rows[2].starts_with(&format!("{w}  wake on"))
             && rows[2].contains("todo")
             && rows[2].contains("W"),
         "row 2 mismatch: {:?}",
@@ -779,8 +779,7 @@ fn pretty_links_section_lists_every_role_in_order() {
         (rows[6], "related", "aa-ffffff", "?", "(unresolved)"),
     ] {
         assert!(
-            row.starts_with(role)
-                && row.contains(id)
+            row.starts_with(&format!("{id}  {role}"))
                 && row.contains(status)
                 && row.ends_with(title),
             "{row}"
@@ -887,13 +886,13 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
     assert_eq!(
         lines,
         vec![
-            format!("parent      {p}  todo     P2  -  -  -  2026-01-10  Parent"),
-            format!("depends on  {dep}  done     P2  -  -  -  2026-02-11  Dep"),
-            format!("wake on     {w}  todo     P2  -  -  -  2026-03-12  W"),
-            format!("child       {c}  todo     P2  -  -  -  2026-04-13  Child"),
-            format!("source      {s}  todo     P2  -  -  -  {today}  S"),
-            format!("related     {x}  todo     P2  -  -  -  2020-01-01  Foreign Rel"),
-            "related     bb-ffffff  ?                                 (unresolved)".to_string(),
+            format!("{p}  parent      todo     P2  -  -  -  2026-01-10  Parent"),
+            format!("{dep}  depends on  done     P2  -  -  -  2026-02-11  Dep"),
+            format!("{w}  wake on     todo     P2  -  -  -  2026-03-12  W"),
+            format!("{c}  child       todo     P2  -  -  -  2026-04-13  Child"),
+            format!("{s}  source      todo     P2  -  -  -  {today}  S"),
+            format!("{x}  related     todo     P2  -  -  -  2020-01-01  Foreign Rel"),
+            "bb-ffffff  related     ?                                 (unresolved)".to_string(),
         ],
         "{related_section}"
     );
@@ -929,7 +928,7 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
     );
     assert!(
         colored.contains(
-            "\x1b[2mbb-ffffff\x1b[0m  \x1b[2m?      \x1b[0m                           (unresolved)"
+            "\x1b[2mbb-ffffff\x1b[0m  \x1b[2mrelated\x1b[0m     \x1b[2m?      \x1b[0m                           (unresolved)"
         ),
         "unresolved row keeps chrome styling and blank 10-char date cell: {colored:?}"
     );
@@ -938,9 +937,9 @@ fn pretty_related_shows_target_updated_dates_recency_colors_and_next() {
     let next_pretty = env.pretty(&aa, &["next"]);
     assert!(
         next_pretty.contains(&format!(
-            "related     {x}  todo     P2  -  -  -  2020-01-01  Foreign Rel"
+            "{x}  related     todo     P2  -  -  -  2020-01-01  Foreign Rel"
         )) && next_pretty.contains(&format!(
-            "source      {s}  todo     P2  -  -  -  {today}  S"
+            "{s}  source      todo     P2  -  -  -  {today}  S"
         )),
         "next --pretty must share related date rendering: {next_pretty}"
     );

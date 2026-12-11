@@ -261,6 +261,7 @@ mod tests {
             pins: Vec::new(),
             minutes: None,
             decision_id: None,
+            awaited_decision: None,
             title: "task".into(),
         };
         s.journal.source_park = Some(park.clone());
