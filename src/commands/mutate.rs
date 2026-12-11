@@ -139,6 +139,9 @@ pub fn apply_fields(
     // Additive, never a replacement: a triage `--tag` must not silently drop the tags a
     // task already carries. `edit` removes with `--rm-tag` / `--no-tags`.
     for tag in &fields.tags {
+        if tag == crate::decayed::TAG {
+            return Err(reserved_decayed_tag());
+        }
         if !task.tags.contains(tag) {
             task.tags.push(tag.clone());
         }
@@ -229,6 +232,14 @@ pub fn apply_fields(
     ctx.project.validate_docs(task)?;
     ctx.warnings.extend(resolver.take_warnings());
     Ok(())
+}
+
+/// Only `tasks decay` adds the `decayed` tag: it decides what a dropped record satisfies.
+pub(crate) fn reserved_decayed_tag() -> Error {
+    Error::ReservedTag(format!(
+        "the {:?} tag is added only by `tasks decay`",
+        crate::decayed::TAG
+    ))
 }
 
 /// Records newly added or changed local records-document links (`--spec`, `--plan`, and

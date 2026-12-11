@@ -73,6 +73,10 @@ pub enum Error {
     DecisionNotFound(String),
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    ReservedTag(String),
+    #[error("{0}")]
+    ReservedNote(String),
     #[error("task {0} changed since it was read; refresh with tasks show --json")]
     TaskRevisionMismatch(String),
     #[error(
@@ -254,6 +258,8 @@ impl Error {
             Error::DecisionNotFound(detail) => Error::DecisionNotFound(detail + suffix),
             Error::ClaimFenceRefused(detail) => Error::ClaimFenceRefused(detail + suffix),
             Error::Validation(detail) => Error::Validation(detail + suffix),
+            Error::ReservedTag(detail) => Error::ReservedTag(detail + suffix),
+            Error::ReservedNote(detail) => Error::ReservedNote(detail + suffix),
             error @ (Error::TaskRevisionMismatch(_)
             | Error::TaskChildrenRevisionMismatch(_)
             | Error::TaskParentRevisionMismatch(_)) => error,
@@ -400,6 +406,8 @@ impl Error {
             Error::DecisionNotFound(_) => "decision_not_found",
             Error::ClaimFenceRefused(_) => "claim_fence_refused",
             Error::Validation(_) => "validation",
+            Error::ReservedTag(_) => "reserved_tag",
+            Error::ReservedNote(_) => "reserved_note",
             Error::TaskRevisionMismatch(_) => "task_revision_mismatch",
             Error::TaskChildrenRevisionMismatch(_) => "task_children_revision_mismatch",
             Error::TaskParentRevisionMismatch(_) => "task_parent_revision_mismatch",

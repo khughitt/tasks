@@ -2230,11 +2230,13 @@ fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
         tags,
         [
             "cross-project",
+            "decayed",
             "docs",
             "feedback",
             "friction",
             "gap",
             "idea",
+            "keep",
             "needs-curation",
             "positive",
             "question",

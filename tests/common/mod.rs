@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod decayed;
 pub mod docs;
 pub mod git_fixture;
 pub mod hooks;

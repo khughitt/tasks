@@ -306,9 +306,27 @@ fn warn_if_uncommitted_with_worktrees(ctx: &mut Ctx, task: &Task) {
 pub(super) fn validate_note_line<'a>(line: &'a str, source: &str) -> Result<&'a str> {
     let text = crate::format::normalize_note_text(line)
         .map_err(|error| Error::Validation(format!("{source}: {error}")))?;
+    refuse_reserved_note(text, source)?;
     crate::retained::publish::validate_appended_note_syntax(text)
         .map_err(|error| Error::RetainedInput(format!("{source}: {error}")))?;
     Ok(text)
+}
+
+/// Refuses a caller's note text that, as stored, would read as a decay event: a receipt
+/// (`decayed: …`), `revived`, `decay confirmed` or `reopened` (§3 of the task lifetimes
+/// design). Only the tracker's own transitions write those, through the shared appender,
+/// so the check sits at each entry point that takes text from a caller. Storage trims
+/// trailing spaces and tabs, so the test does too; the appender still validates the rest
+/// and keeps its own remedies (a multi-line message points to `tasks attach`).
+pub(super) fn refuse_reserved_note(text: &str, source: &str) -> Result<()> {
+    let stored = text.trim_end_matches([' ', '\t']);
+    if crate::decayed::is_reserved_note(stored) {
+        return Err(Error::ReservedNote(format!(
+            "{source}: {stored:?} is reserved for the tracker's decay records; \
+             reword the note"
+        )));
+    }
+    Ok(())
 }
 
 pub fn read_notes(reader: impl std::io::BufRead) -> Result<Vec<String>> {
@@ -387,6 +405,9 @@ pub fn note(
         super::check_parent_revision(&mut ctx, &task, expected)?;
     }
     let texts = read_texts()?;
+    for text in &texts {
+        refuse_reserved_note(text, "note")?;
+    }
     crate::review::apply(&mut task, review, awaiting, &mut ctx.warnings)?;
     let owner = owner_name(&ctx.project)?;
     let note_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
@@ -438,6 +459,9 @@ pub fn close(
     message: Option<String>,
     force: bool,
 ) -> Result<Output> {
+    if let Some(message) = &message {
+        refuse_reserved_note(message, "message")?;
+    }
     let mut task = load(&mut ctx, &id)?;
     transition(&mut ctx, &mut task, to, force)?;
     if let Some(message) = &message

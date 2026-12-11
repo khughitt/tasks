@@ -1,0 +1,7 @@
+//! End-to-end tests of task lifetimes: the decayed state, what it satisfies, how views
+//! explain it, and the commands that decay and revive (docs/task-model.md).
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod state;
