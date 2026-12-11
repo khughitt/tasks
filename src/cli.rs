@@ -1080,13 +1080,17 @@ pub enum Command {
         #[arg(long)]
         summary: bool,
     },
-    /// Print a linked plan or spec body, or a referenced document.
-    #[command(group(clap::ArgGroup::new("doc_kind").args(["plan", "spec", "handle"]).required(true)))]
+    /// List a task's documents, or print one: its spec, plan, a reference or an attachment.
+    #[command(
+        group(clap::ArgGroup::new("doc_kind").args(["plan", "spec", "target"])),
+        after_help = "With no target, lists the task's document inventory as `show` does. A bare name\nreads `spec`, `plan`, a reference handle or an attachment; a name that matches two\ndifferent documents is refused as ambiguous. `ref:<handle>`, `files:<name>`, --spec and\n--plan each select one kind.\n\nExamples:\n  tasks doc mm30-c9b4a8\n  tasks doc mm30-c9b4a8 declaration.md\n  tasks doc mm30-d900bf spec"
+    )]
     Doc {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,
-        /// The reference handle to read.
-        handle: Option<String>,
+        /// The document to print: spec, plan, a reference handle, an attachment name,
+        /// `ref:<handle>` or `files:<name>`. Omit it to list the task's documents.
+        target: Option<String>,
         #[arg(long)]
         plan: bool,
         #[arg(long)]

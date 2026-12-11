@@ -272,72 +272,7 @@ pub fn describe(
         }
         None => None,
     };
-    let step_found = match (&task.plan, &task.step) {
-        (Some(plan), None) if crate::format::external_doc(plan)?.is_some() => None,
-        (Some(plan), Some(step)) if crate::format::external_doc(plan)?.is_some() => {
-            resolver.set_fetch_budget(crate::doc_fetch::OPTIONAL_BUDGET);
-            match resolver.read(DocKind::Plan, plan)? {
-                DocRead::Available(doc) => Some(has_heading(&doc.body, step)),
-                DocRead::Unavailable {
-                    cause: UnavailableCause::FetchDisabled,
-                    ..
-                } => None,
-                DocRead::Unavailable { reference, cause } => {
-                    warnings.push(format!(
-                        "{}plan {reference} is unavailable: {}",
-                        if task.status.is_open() {
-                            ""
-                        } else {
-                            "historical "
-                        },
-                        cause.detail()
-                    ));
-                    if task.status.is_open() {
-                        None
-                    } else {
-                        Some(false)
-                    }
-                }
-            }
-        }
-        (Some(plan), step)
-            if !task.status.is_open()
-                && matches!(resolver.locate(plan)?, Located::Missing)
-                // Existing non-file paths and metadata errors must not become missing plans.
-                && !project.doc_path(plan).try_exists()?
-                && match project.main_checkout_root()? {
-                    Some(main) => !main.join(plan).try_exists()?,
-                    None => true,
-                } =>
-        {
-            warnings.push(format!("historical plan {plan} is unavailable"));
-            step.as_ref().map(|_| false)
-        }
-        (Some(plan), Some(step)) => match resolver.locate(plan)? {
-            Located::Here(_) | Located::Main { .. } | Located::Code(_) => {
-                Some(resolver.step_exists(plan, step)?)
-            }
-            Located::Missing => {
-                let here = project.doc_path(plan);
-                let existing = if here.try_exists()? {
-                    Some(here)
-                } else {
-                    match project.main_checkout_root()? {
-                        Some(main) if main.join(plan).try_exists()? => Some(main.join(plan)),
-                        _ => None,
-                    }
-                };
-                if let Some(path) = existing {
-                    warnings.push(format!(
-                        "plan {} is not a regular file; its step is not checked",
-                        path.display()
-                    ));
-                }
-                None
-            }
-        },
-        _ => None,
-    };
+    let step_found = step_found(&mut resolver, project, &task, warnings)?;
     let related = |task: &Task| Related {
         id: task.id.to_string(),
         canonical_parent: task
@@ -525,6 +460,82 @@ pub fn describe(
     };
     fields.links = LinkView::of(&fields, registry)?;
     Ok(fields)
+}
+
+/// Whether the plan's step heading exists: `None` when there is no step to check or the
+/// answer is unknown (an external plan not fetched), with the reason pushed to `warnings`.
+pub(crate) fn step_found(
+    resolver: &mut Resolver,
+    project: &Project,
+    task: &Task,
+    warnings: &mut Vec<String>,
+) -> Result<Option<bool>> {
+    Ok(match (&task.plan, &task.step) {
+        (Some(plan), None) if crate::format::external_doc(plan)?.is_some() => None,
+        (Some(plan), Some(step)) if crate::format::external_doc(plan)?.is_some() => {
+            resolver.set_fetch_budget(crate::doc_fetch::OPTIONAL_BUDGET);
+            match resolver.read(DocKind::Plan, plan)? {
+                DocRead::Available(doc) => Some(has_heading(&doc.body, step)),
+                DocRead::Unavailable {
+                    cause: UnavailableCause::FetchDisabled,
+                    ..
+                } => None,
+                DocRead::Unavailable { reference, cause } => {
+                    warnings.push(format!(
+                        "{}plan {reference} is unavailable: {}",
+                        if task.status.is_open() {
+                            ""
+                        } else {
+                            "historical "
+                        },
+                        cause.detail()
+                    ));
+                    if task.status.is_open() {
+                        None
+                    } else {
+                        Some(false)
+                    }
+                }
+            }
+        }
+        (Some(plan), step)
+            if !task.status.is_open()
+            && matches!(resolver.locate(plan)?, Located::Missing)
+            // Existing non-file paths and metadata errors must not become missing plans.
+            && !project.doc_path(plan).try_exists()?
+            && match project.main_checkout_root()? {
+                Some(main) => !main.join(plan).try_exists()?,
+                None => true,
+            } =>
+        {
+            warnings.push(format!("historical plan {plan} is unavailable"));
+            step.as_ref().map(|_| false)
+        }
+        (Some(plan), Some(step)) => match resolver.locate(plan)? {
+            Located::Here(_) | Located::Main { .. } | Located::Code(_) => {
+                Some(resolver.step_exists(plan, step)?)
+            }
+            Located::Missing => {
+                let here = project.doc_path(plan);
+                let existing = if here.try_exists()? {
+                    Some(here)
+                } else {
+                    match project.main_checkout_root()? {
+                        Some(main) if main.join(plan).try_exists()? => Some(main.join(plan)),
+                        _ => None,
+                    }
+                };
+                if let Some(path) = existing {
+                    warnings.push(format!(
+                        "plan {} is not a regular file; its step is not checked",
+                        path.display()
+                    ));
+                }
+                None
+            }
+        },
+        _ => None,
+    })
 }
 
 fn resolve_row(
