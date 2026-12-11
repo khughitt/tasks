@@ -9,6 +9,7 @@ pub mod check;
 pub mod claims;
 pub mod commit;
 mod context;
+mod decay;
 pub mod decision;
 pub mod dep;
 pub mod doc;
@@ -362,6 +363,11 @@ fn dispatch(
                 paint_tags,
             )
         }
+        Command::Decay { scope, lifetime } => decay::run(
+            open_read_ctx(dir, &scope, host.clone())?,
+            &start_dir(dir)?,
+            &lifetime,
+        ),
         Command::Lanes {
             without,
             max_complexity,

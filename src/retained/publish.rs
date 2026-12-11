@@ -2728,7 +2728,7 @@ mod tests {
             let dir_copy = dir.clone();
             let home_copy = home.clone();
             let path = project.task_path(&id);
-            crate::commands::retained::BEFORE_STATE_RETURN.with(|hook| {
+            crate::retained::custody::BEFORE_STATE_RETURN.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     if case == "branch" {
                         git(&home_copy, &dir_copy, &["checkout", "-B", "other"]);
@@ -3014,7 +3014,7 @@ mod tests {
                 git(&home_c, &dir_c, &["commit", "-qm", "new holder handoff"]);
             });
             if window == "before_return" {
-                crate::commands::retained::BEFORE_STATE_RETURN
+                crate::retained::custody::BEFORE_STATE_RETURN
                     .with(|h| *h.borrow_mut() = Some(action));
             } else {
                 super::super::incoming::DURING_INCOMING_RECHECK
@@ -3053,7 +3053,7 @@ mod tests {
                 git(&home_c, &dir_c, &["commit", "-qm", "ABA revert handoff"]);
             });
             if window == "before_return" {
-                crate::commands::retained::BEFORE_STATE_RETURN
+                crate::retained::custody::BEFORE_STATE_RETURN
                     .with(|h| *h.borrow_mut() = Some(action));
             } else {
                 super::super::incoming::DURING_INCOMING_RECHECK
@@ -3093,7 +3093,7 @@ mod tests {
                 git(&home_c, &dir_c, &["commit", "-qm", "unrelated commit"]);
             });
             if window == "before_return" {
-                crate::commands::retained::BEFORE_STATE_RETURN
+                crate::retained::custody::BEFORE_STATE_RETURN
                     .with(|h| *h.borrow_mut() = Some(action));
             } else {
                 super::super::incoming::DURING_INCOMING_RECHECK

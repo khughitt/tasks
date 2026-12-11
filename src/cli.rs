@@ -1475,6 +1475,14 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         #[command(flatten)]
         without: WithoutArgs,
     },
+    /// Report open tasks past their lifetime with no attention.
+    Decay {
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// This run's lifetime for a class, as <class>=<Nd|Nw> (repeatable).
+        #[arg(long, value_name = "CLASS=INTERVAL")]
+        lifetime: Vec<String>,
+    },
     /// Each open lane: its guidance, its state, and the step it could take now.
     Lanes {
         #[command(flatten)]

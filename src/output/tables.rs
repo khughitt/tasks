@@ -46,6 +46,69 @@ fn recent_lines(out: &super::RecentOut, painter: &Painter, width: Option<usize>)
     lines.join("\n")
 }
 
+/// The per-project table, the tasks the run decays (or decayed), and the trend.
+fn decay_lines(out: &crate::decay::report::DecayReport) -> String {
+    let mut lines = vec![format!(
+        "lifetimes: feedback {}, default {}, user {}",
+        out.lifetimes.feedback, out.lifetimes.default, out.lifetimes.user
+    )];
+    lines.push(String::new());
+    lines.push(format!(
+        "{:<12} {:>6} {:>6}  decay",
+        "project",
+        "open",
+        if out.applied { "decayed" } else { "decays" }
+    ));
+    for p in &out.projects {
+        let state = if p.enabled { "on" } else { "off" };
+        lines.push(format!(
+            "{:<12} {:>6} {:>6}  {state}",
+            p.prefix, p.open, p.decays
+        ));
+    }
+    lines.push(String::new());
+    if out.tasks.is_empty() {
+        lines.push("nothing to decay".into());
+    }
+    for t in &out.tasks {
+        lines.push(format!(
+            "{}  {:<7} {:<8} {}d/{}d  {}",
+            t.id,
+            t.status.as_str(),
+            t.class,
+            t.age_days,
+            t.lifetime_days,
+            t.title
+        ));
+    }
+    for h in &out.held {
+        let holder = h
+            .holder
+            .as_ref()
+            .map(|id| format!(" {id}"))
+            .unwrap_or_default();
+        lines.push(format!("{}  held by {}{holder}", h.id, h.by));
+    }
+    for e in &out.exempt {
+        lines.push(format!("{}  exempt: {}", e.id, e.reason));
+    }
+    for s in &out.skipped {
+        lines.push(format!("{}  skipped: {} ({})", s.id, s.reason, s.detail));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "{:<10} {:>7} {:>6} {:>7} {:>7} {:>6}",
+        "week", "created", "closed", "decayed", "revived", "open"
+    ));
+    for w in &out.trend {
+        lines.push(format!(
+            "{:<10} {:>7} {:>6} {:>7} {:>7} {:>6}",
+            w.week, w.created, w.closed, w.decayed, w.revived, w.open
+        ));
+    }
+    lines.join("\n")
+}
+
 fn event_counts(events: &std::collections::BTreeMap<&str, usize>) -> String {
     events
         .iter()
@@ -958,6 +1021,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             }
         ),
         Output::Recent(o) => recent_lines(o, painter, layout.width),
+        Output::Decay(o) => decay_lines(o),
         Output::List(o) => {
             let table = match &o.sections {
                 None => task_table(&o.tasks, o.date, painter, layout),

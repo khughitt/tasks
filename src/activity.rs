@@ -5,13 +5,6 @@
 //! activity spreads direct heat one hop across move-resolved `parent`/children/siblings,
 //! `depends`/dependents, `wake_on`, and `related` links in `O(N + E)` time.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the decay plan wires its readers in steps; this goes when they land"
-    )
-)]
 pub(crate) mod attention;
 
 use std::collections::{HashMap, HashSet};
@@ -388,7 +381,7 @@ enum MoveState {
     Resolved(Option<usize>),
 }
 
-fn precompute_move_targets(
+pub(crate) fn precompute_move_targets(
     all: &[Task],
     registry: &Registry,
     by_canonical_id: &HashMap<TaskId, usize>,

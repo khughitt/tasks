@@ -1937,6 +1937,7 @@ pub struct AttachmentEligibilityOut {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Output {
+    Decay(crate::decay::report::DecayReport),
     RecordsPush(crate::records_sync::PushReceipt),
     RecordsRoute(crate::records_sync::route::Receipt),
     RecordsBackup(crate::records_sync::BackupReceipt),

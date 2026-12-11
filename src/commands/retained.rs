@@ -3,14 +3,9 @@ use crate::cli::RetainedAction;
 use crate::config::HostConfig;
 use crate::error::Result;
 use crate::output::Output;
-use crate::retained::{basis, model::*, state as history};
+use crate::retained::model::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static BEFORE_STATE_RETURN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
 
 pub fn state(
     ctx: Ctx,
@@ -23,50 +18,16 @@ pub fn state(
         return Err(invalid("host must be a nonempty line"));
     }
     let id = parse_id(&ctx.registry, &ctx.shorthand, &id)?;
-    // Resolve user revision expressions live before pinning immutable proof reads.
-    let at_commit = at
-        .as_deref()
-        .map(|revision| basis::resolve(&ctx.project, revision))
-        .transpose()?;
-    let mut ctx = ctx;
-    ctx.project = crate::retained::read::start(&ctx.project)?;
-    let pinned = basis::read(&ctx.project, &id, at_commit.as_deref())?;
-    crate::retained::proof::validate_history(&ctx.project, &pinned, host.as_deref())?;
-    crate::retained::reconcile::validate_terminal_history(&ctx.project, &pinned)?;
-    let mut out = history::replay(&ctx.project, &pinned.task, &pinned.basis, host.as_deref())?;
-    let mut incoming_warnings = Vec::new();
-    let prepared = if at.is_none() {
-        let (prepared, warnings) = crate::retained::incoming::collect(
-            &ctx.project,
-            &ctx.registry,
-            &id,
-            &pinned,
-            host.as_deref(),
-            all_projects,
-        )?;
-        incoming_warnings = warnings;
-        Some(prepared)
-    } else {
-        None
-    };
-    #[cfg(test)]
-    BEFORE_STATE_RETURN.with(|hook| {
-        if let Some(action) = hook.borrow_mut().take() {
-            action();
-        }
-    });
-    if let Some(prepared) = prepared {
-        out.incoming = crate::retained::incoming::recheck_freshness(
-            &ctx.project,
-            &ctx.registry,
-            &id,
-            &pinned,
-            prepared,
-        )?;
-    }
+    let (mut out, trailing) = crate::retained::custody::evaluate(
+        &ctx.project,
+        &ctx.registry,
+        &id,
+        at.as_deref(),
+        host.as_deref(),
+        all_projects,
+    )?;
     out.warnings.extend(ctx.warnings);
-    out.warnings.extend(pinned.warnings);
-    out.warnings.extend(incoming_warnings);
+    out.warnings.extend(trailing);
     Ok(Output::RetainedState(out))
 }
 pub fn request_bytes(ctx: &Ctx, path: &Path) -> Result<Vec<u8>> {

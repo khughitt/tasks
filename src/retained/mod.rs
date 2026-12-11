@@ -2,6 +2,7 @@
 
 pub(crate) mod artifacts;
 pub mod basis;
+pub(crate) mod custody;
 pub mod incoming;
 pub mod model;
 pub mod state;

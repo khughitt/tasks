@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod report;
 mod satisfaction;
 mod state;
 mod views;

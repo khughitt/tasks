@@ -182,13 +182,6 @@ pub struct Project {
     pub multipart: crate::multipart::MultipartConfig,
     pub growth_warn_bytes: Option<u64>,
     /// The `[decay] enabled` switch: `false` keeps decay runs out of this project.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the decay plan wires its readers in steps; this goes when they land"
-        )
-    )]
     pub decay_enabled: bool,
     /// The `[retired]` table: `Some` means the project is over and takes no writes.
     pub retired: Option<Retirement>,

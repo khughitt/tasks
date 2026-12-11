@@ -928,6 +928,16 @@ summary = "Close a task as dropped"
 args = [{ name = "id", value = "ref", required = true }, { name = "message", value = "string", required = false }]
 
 [[cli.tasks.commands]]
+path = ["decay"]
+summary = "Report open tasks past their lifetime with no attention"
+options = [
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "all_projects", value = "none" },
+  { names = ["--group"], value = "string" },
+  { names = ["--lifetime"], value = "string", repeatable = true },
+]
+
+[[cli.tasks.commands]]
 path = ["release"]
 summary = "Release another session's claim that cannot be judged live, and record why"
 args = [{ name = "id", value = "ref", required = true }, { name = "why", value = "string", required = true }]

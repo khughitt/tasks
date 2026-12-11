@@ -8,7 +8,7 @@ use crate::model::{Origin, Task};
 use crate::periodic::Interval;
 
 /// One lifetime per class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Lifetimes {
     pub(crate) feedback: Interval,
     pub(crate) default: Interval,
