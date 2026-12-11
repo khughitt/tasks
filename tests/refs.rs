@@ -1571,6 +1571,30 @@ fn main_only_special_governing_rows_keep_the_actual_path_and_merge() {
 }
 
 #[test]
+fn pretty_show_puts_decisions_between_references_and_notes() {
+    let mut env = TestEnv::new();
+    let (dir, id) = inventory_fixture(&mut env);
+    env.json(
+        &dir,
+        &[
+            "decision", "open", &id, "--kind", "question", "--origin", "workflow", "--text",
+            "Proceed?",
+        ],
+    );
+    env.json(&dir, &["note", &id, "A later note"]);
+    let out = env.pretty(&dir, &["show", &id]);
+    let at = |name: &str| out.find(name).unwrap_or_else(|| panic!("{name}: {out}"));
+    let order = [
+        at("── overview"),
+        at("── description"),
+        at("── references"),
+        at("── decisions"),
+        at("── notes"),
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{out}");
+}
+
+#[test]
 fn pretty_show_has_a_references_section() {
     let mut env = TestEnv::new();
     let (dir, id) = inventory_fixture(&mut env);

@@ -1677,7 +1677,12 @@ fn next_is_the_head_of_ready_in_show_shape() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("Top (") && text.contains("── links") && text.contains("depends on"),
+        text.lines().any(|line| line == "Top")
+            && text
+                .lines()
+                .any(|line| line.starts_with("id:") && line.ends_with(top.as_str()))
+            && text.contains("── links")
+            && text.contains("depends on"),
         "{text}"
     );
 }
@@ -10257,19 +10262,17 @@ fn project_colors_paint_show_groups_and_where_without_moving_json() {
         assert!(out.status.success());
         let colored = String::from_utf8(out.stdout).unwrap();
         assert_eq!(strip_ansi(&colored), env.pretty(dir, args), "{args:?}");
-        // the overview line: the bold title in its project colour, then the id in its shade
-        let overview = |heading: &str, title: &str, shade: &str, id: &str| {
-            format!(
-                "{} {}",
-                painted(heading, title),
-                painted(shade, &format!("({id})"))
-            )
-        };
+        // the overview opens with the bold title in its project colour, then the id row
+        // with the id in its shade
+        let overview =
+            |heading: &str, title: &str| format!("{}\n\x1b[2mid:", painted(heading, title));
+        let id_row = |shade: &str, id: &str| format!(" {}\n", painted(shade, id));
         let sci_heading = "\x1b[1;38;2;18;52;86m";
         let dots_heading = "\x1b[1;38;2;171;205;239m";
         let expected: Vec<String> = match (args[0], args.get(1)) {
             ("show", Some(shown)) if *shown == child => vec![
-                overview(sci_heading, "Child", SCI_ID, &child),
+                overview(sci_heading, "Child"),
+                id_row(SCI_ID, &child),
                 // the overview's in-lane value; the parent row's id is padded inside its style
                 format!("\x1b[0m {}", painted(SCI_ID, &lane)),
                 opens(SCI_ID, &lane),
@@ -10283,11 +10286,12 @@ fn project_colors_paint_show_groups_and_where_without_moving_json() {
             }
             ("show", Some(shown)) if *shown == leaving => vec![painted(DOTS_ID, &arrived)],
             ("show", Some(shown)) if *shown == arrived => vec![
-                overview(dots_heading, "Leaving", DOTS_ID, &arrived),
+                overview(dots_heading, "Leaving"),
+                id_row(DOTS_ID, &arrived),
                 painted(SCI_ID, &leaving),
             ],
             ("show", Some(shown)) if *shown == bare => {
-                vec![overview("\x1b[1m", "Bare", "\x1b[2m", &bare)]
+                vec![overview("\x1b[1m", "Bare"), id_row("\x1b[2m", &bare)]
             }
             ("show", _) => unreachable!("every show case has its expectations: {args:?}"),
             ("groups", _) => vec![
@@ -11120,7 +11124,7 @@ fn colored_show_paints_fields_with_table_roles() {
 
     // painted values take the roles the list table gives the same fields
     for span in [
-        format!("\x1b[2m({id})\x1b[0m"),
+        format!("\x1b[2m{id}\x1b[0m"),
         "\x1b[33mdoing\x1b[0m".to_string(),
         "\x1b[1;38;2;215;95;215mP0\x1b[0m".to_string(),
         format!("\x1b[2m{owner}\x1b[0m"),
