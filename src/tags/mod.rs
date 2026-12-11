@@ -142,6 +142,10 @@ mod tests {
                     "Work spanning more than one registered project."
                 ),
                 (
+                    "decayed",
+                    "Left the open set after its lifetime passed with no attention; tasks revive restores it."
+                ),
+                (
                     "docs",
                     "Guides, reference documentation, and documentation maintenance."
                 ),
@@ -158,6 +162,8 @@ mod tests {
                     "idea",
                     "Feedback category: a proposed improvement to the tool."
                 ),
+                ("keep", "Exempt from decay."),
+                ("needs-curation", "Queue this task for sampled curation."),
                 (
                     "positive",
                     "Feedback category: a specific way the tool helped."

@@ -1,9 +1,11 @@
 cross-project = { meaning = "Work spanning more than one registered project.", color = "#c2a0ff" }
+decayed = { meaning = "Left the open set after its lifetime passed with no attention; tasks revive restores it.", color = "#a39e93" }
 docs = { meaning = "Guides, reference documentation, and documentation maintenance.", color = "#7fb8ff" }
 feedback = { meaning = "A report about a tool, filed with its owner.", color = "#e9a9d0" }
 friction = { meaning = "Feedback category: using the tool was harder than expected.", color = "#ff9a86" }
 gap = { meaning = "Feedback category: the tool lacks a capability needed for the work.", color = "#f8bc67" }
 idea = { meaning = "Feedback category: a proposed improvement to the tool.", color = "#a5cd75" }
+keep = { meaning = "Exempt from decay.", color = "#8fcf9b" }
 needs-curation = { meaning = "Queue this task for sampled curation.", color = "#e5bb73" }
 positive = { meaning = "Feedback category: a specific way the tool helped.", color = "#71d7e9" }
 question = { meaning = "An open question to investigate or answer.", color = "#ffe08c" }

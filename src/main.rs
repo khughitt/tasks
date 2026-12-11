@@ -12,6 +12,14 @@ mod complete;
 mod complexity;
 mod conditions;
 mod config;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the decay plan wires its readers in steps; this goes when they land"
+    )
+)]
+mod decayed;
 mod decisions;
 mod defer;
 mod dependency;
