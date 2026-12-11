@@ -979,7 +979,13 @@ fn pretty_title_uses_a_wide_terminal() {
     let mut env = TestEnv::new();
     let aa = env.init("aa");
     let title = "A deliberately long goal title that runs well past fifty columns on one line";
-    let g = add(&env, &aa, title, &["--origin", "user"]);
+    // add refuses titles over 48 cells; a record written before that limit keeps one.
+    let g = add(&env, &aa, "Legacy title fixture", &["--origin", "user"]);
+    let path = aa.join(format!("tasks/{g}.md"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("title: Legacy title fixture", &format!("title: {title}"));
+    std::fs::write(&path, text).unwrap();
     add(&env, &aa, "piece", &["--parent", &g]);
     let out = env
         .cmd(&aa)
