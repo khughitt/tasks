@@ -541,7 +541,8 @@ pub fn shelve(
         if targets.contains(&target) {
             continue;
         }
-        if !found.status.is_open() {
+        // A decayed target wakes nothing, so the shelf is not eligible yet.
+        if !found.status.is_open() && !crate::decayed::is_decayed(&found) {
             ctx.warnings.push(format!(
                 "{target} is already closed; the shelf is immediately eligible for review"
             ));

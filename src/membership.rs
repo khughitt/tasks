@@ -533,6 +533,46 @@ mod tests {
     }
 
     #[test]
+    fn decayed_member_is_walked_held_apart_and_silent_at_the_offer() {
+        let registry = Registry::default();
+        let goal = task("aa-000001", None, Status::Todo);
+        let mut decayed = task("aa-000002", Some("aa-000001"), Status::Dropped);
+        decayed.tags = vec!["decayed".into()];
+        decayed.closed = Some("2026-11-01T00:00:00Z".into());
+        // Its open child is still walked, as an open member's is.
+        let below = task("aa-000003", Some("aa-000002"), Status::Todo);
+        let mut dropped = task("aa-000004", Some("aa-000001"), Status::Dropped);
+        dropped.closed = Some("2026-11-01T00:00:00Z".into());
+        let mut membership = Membership::preloaded(
+            &registry,
+            vec![("aa", Some(vec![goal.clone(), decayed, below, dropped]))],
+        );
+        let evidence = membership.closeout(&goal).unwrap();
+        let strings = |ids: &BTreeSet<TaskId>| -> BTreeSet<String> {
+            ids.iter().map(TaskId::to_string).collect()
+        };
+        assert_eq!(strings(&evidence.decayed), set(&["aa-000002"]));
+        assert_eq!(strings(&evidence.open), set(&["aa-000003"]));
+        let refusal = evidence.refusal(&goal.id).unwrap();
+        assert_eq!(refusal.kind(), "decayed_goal_members");
+        assert_eq!(
+            refusal.to_string(),
+            "aa-000001 has decayed goal members: aa-000002 (decayed: tasks revive aa-000002, \
+             or tasks edit aa-000002 --rm-tag decayed); open members: aa-000003"
+        );
+        assert_eq!(
+            evidence.waived(&goal.id, &registry),
+            [
+                "aa-000001 forced completion: decayed members: aa-000002",
+                "aa-000001 forced completion: open members: aa-000003",
+            ]
+        );
+        let mut warnings = Vec::new();
+        assert!(!evidence.offer(&goal.id, &mut warnings));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
     fn goal_completion_direct_spelling_and_waiver_order() {
         let mut registry = Registry::default();
         registry.aliases.insert("old".into(), "bb".into());

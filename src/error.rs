@@ -97,6 +97,8 @@ pub enum Error {
     OpenGoalMembers(String, String),
     #[error("{0} has unresolved goal members: {1}")]
     UnresolvedGoalMembers(String, String),
+    #[error("{0} has decayed goal members: {1}")]
+    DecayedGoalMembers(String, String),
     #[error("{0} has a membership cycle: {1}")]
     GoalMembershipCycle(String, String),
     #[error("invalid transition {0} -> {1}")]
@@ -277,6 +279,7 @@ impl Error {
             Error::UnresolvedGoalMembers(id, detail) => {
                 Error::UnresolvedGoalMembers(id, detail + suffix)
             }
+            Error::DecayedGoalMembers(id, detail) => Error::DecayedGoalMembers(id, detail + suffix),
             Error::GoalMembershipCycle(id, detail) => {
                 Error::GoalMembershipCycle(id, detail + suffix)
             }
@@ -421,6 +424,7 @@ impl Error {
             Error::OpenDescendants(..) => "open_descendants",
             Error::OpenGoalMembers(..) => "open_goal_members",
             Error::UnresolvedGoalMembers(..) => "unresolved_goal_members",
+            Error::DecayedGoalMembers(..) => "decayed_goal_members",
             Error::GoalMembershipCycle(..) => "goal_membership_cycle",
             Error::InvalidTransition(..) => "invalid_transition",
             Error::Cycle(_) => "cycle",

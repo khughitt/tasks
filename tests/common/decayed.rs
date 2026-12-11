@@ -58,3 +58,47 @@ created: 2026-09-01T00:00:00Z\nupdated: {DECAYED_AT}\n{closed}{depends}tags: [{}
     }
     std::fs::write(dir.join(format!("tasks/{id}.md")), text).unwrap();
 }
+
+/// Rewrites the existing open record `<dir>/tasks/<id>.md` as decayed at `DECAYED_AT`,
+/// keeping its links: the status becomes `dropped`, `closed` and the `decayed` tag are
+/// added, and the receipt names the status it had.
+pub fn decay_record(dir: &Path, id: &str) {
+    let path = dir.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let status_line = text
+        .lines()
+        .find(|line| line.starts_with("status: "))
+        .unwrap()
+        .to_string();
+    let was = status_line.trim_start_matches("status: ").to_string();
+    assert!(
+        matches!(was.as_str(), "idea" | "todo" | "blocked"),
+        "{id} is {was}; only an idea, todo or blocked task decays"
+    );
+    let tags_line = text
+        .lines()
+        .find(|line| line.starts_with("tags: ["))
+        .unwrap()
+        .to_string();
+    let tags = tags_line
+        .trim_start_matches("tags: [")
+        .trim_end_matches(']');
+    let new_tags = if tags.is_empty() {
+        "tags: [decayed]".to_string()
+    } else {
+        format!("tags: [decayed, {tags}]")
+    };
+    let mut text = text
+        .replacen(&status_line, "status: dropped", 1)
+        .replacen(&tags_line, &new_tags, 1)
+        .replacen(
+            "\ndepends:",
+            &format!("\nclosed: {DECAYED_AT}\ndepends:"),
+            1,
+        );
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("- {DECAYED_AT} (decay): {}\n", receipt(&was)));
+    std::fs::write(path, text).unwrap();
+}

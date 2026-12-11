@@ -449,7 +449,7 @@ pub fn open_deps(ctx: &Ctx, task: &Task) -> Result<Vec<String>> {
             resolver.resolve_canonical_task(id)
         })?;
         if crate::dependency::verdict(found.as_ref()) != crate::dependency::Verdict::Satisfied {
-            open.push(dependency.to_string());
+            open.push(crate::decayed::marked(dependency, found.as_ref()));
         }
     }
     Ok(open)

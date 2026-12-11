@@ -248,7 +248,7 @@ impl<'a> Actions<'a> {
                         Edge {
                             id: registry.canonical_id(&task.id),
                             state: DepState::Closed {
-                                closed: task.closed,
+                                closed: dependency::satisfied_at(&task),
                             },
                         }
                     }

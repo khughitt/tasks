@@ -242,12 +242,21 @@ pub fn build(
         .collect();
     let goal = |id: &TaskId| crate::hierarchy::is_goal(scanned[id], parents.contains(id));
 
-    // Edges run from open scanned records to open targets; closed records add none.
+    // Edges run from open scanned records to open targets; closed records add none. A
+    // decayed record answers as an open target, so a scanned one is judged for its own
+    // counts, apart: it adds no edges and is never affected work.
     let mut targets = BTreeMap::new();
     let mut judged: BTreeMap<TaskId, Judged> = BTreeMap::new();
+    let mut decayed: BTreeMap<TaskId, Judged> = BTreeMap::new();
     for (id, task) in &scanned {
         if task.status.is_open() {
             judged.insert(id.clone(), view.judge(task, &mut targets)?);
+        }
+    }
+    for (id, task) in &scanned {
+        if crate::decayed::is_decayed(task) {
+            let mut unused = BTreeMap::new();
+            decayed.insert(id.clone(), view.judge(task, &mut unused)?);
         }
     }
     let mut dependents: BTreeMap<TaskId, BTreeSet<TaskId>> = BTreeMap::new();
@@ -270,6 +279,11 @@ pub fn build(
     let mut unresolved: Vec<UnresolvedDependency> = judged
         .iter()
         .chain(&boundary)
+        .chain(
+            decayed
+                .iter()
+                .filter(|(id, _)| dependents.contains_key(*id)),
+        )
         .flat_map(|(id, verdicts)| verdicts.diagnostics(id))
         .collect();
     unresolved.sort_by_cached_key(|d| (d.dependent.to_string(), d.reference.to_string()));
@@ -290,6 +304,7 @@ pub fn build(
         let own = judged
             .get(id)
             .or_else(|| boundary.get(id))
+            .or_else(|| decayed.get(id))
             .expect("every target is judged");
         let mut row = Impact {
             task: task.clone(),
@@ -311,8 +326,12 @@ pub fn build(
             unmet_dependency_count: own.unmet(id),
             unresolved_dependency_count: own.unresolved.len(),
             // Only a scanned row's dependencies are edges, so only its dependents reach
-            // the rows it waits on; a boundary row stays listed.
-            counted_through: if in_cycle.contains(id) || !scanned.contains_key(id) {
+            // the rows it waits on; a boundary row stays listed, and so does a decayed one,
+            // whose dependencies are not edges.
+            counted_through: if in_cycle.contains(id)
+                || !scanned.contains_key(id)
+                || decayed.contains_key(id)
+            {
                 Vec::new()
             } else {
                 own.open

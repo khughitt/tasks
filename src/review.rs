@@ -57,7 +57,7 @@ impl Deps {
                 let found = resolve(dependency)?;
                 let state = match crate::dependency::verdict(found.as_ref()) {
                     Verdict::Satisfied => DepState::Closed {
-                        closed: found.and_then(|found| found.closed),
+                        closed: found.as_ref().and_then(crate::dependency::satisfied_at),
                     },
                     Verdict::Open => DepState::Open,
                     Verdict::Unresolved => DepState::Unresolved,

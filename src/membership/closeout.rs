@@ -8,10 +8,26 @@ use std::fmt::Display;
 
 #[derive(Default)]
 pub(crate) struct Closeout {
-    direct: Vec<TaskId>,
+    direct: Vec<Direct>,
     pub(crate) open: BTreeSet<TaskId>,
+    /// Decayed members: walked as open ones are, and recorded apart (docs/task-model.md).
+    pub(crate) decayed: BTreeSet<TaskId>,
     pub(crate) missing: BTreeSet<(TaskId, TaskId)>,
     has_foreign_hold: bool,
+}
+
+/// A direct prerequisite that is not satisfied, as stored, and whether it is decayed.
+struct Direct {
+    id: TaskId,
+    /// The rendering a refusal shows: decayed entries carry their remedy.
+    marked: String,
+    decayed: bool,
+}
+
+impl Display for Direct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.marked)
+    }
 }
 
 fn joined<T: Display>(items: impl IntoIterator<Item = T>, separator: &str) -> String {
@@ -44,6 +60,18 @@ impl Closeout {
             }
             return Some(Error::UnresolvedGoalMembers(id, detail));
         }
+        if !self.decayed.is_empty() {
+            let mut detail = joined(
+                self.decayed.iter().map(|member| {
+                    format!("{member} (decayed: {})", crate::decayed::remedy(member))
+                }),
+                ", ",
+            );
+            if !self.open.is_empty() {
+                detail.push_str(&format!("; open members: {}", joined(&self.open, ", ")));
+            }
+            return Some(Error::DecayedGoalMembers(id, detail));
+        }
         if self.open.is_empty() {
             return None;
         }
@@ -67,7 +95,7 @@ impl Closeout {
                 joined(
                     self.direct
                         .iter()
-                        .map(|id| registry.canonical_id(id))
+                        .map(|direct| registry.canonical_id(&direct.id))
                         .collect::<BTreeSet<_>>(),
                     ", "
                 )
@@ -79,6 +107,12 @@ impl Closeout {
                 self.frontier()
             ));
         }
+        if !self.decayed.is_empty() {
+            warnings.push(format!(
+                "{goal} forced completion: decayed members: {}",
+                joined(&self.decayed, ", ")
+            ));
+        }
         if !self.open.is_empty() {
             warnings.push(format!(
                 "{goal} forced completion: open members: {}",
@@ -88,7 +122,9 @@ impl Closeout {
         warnings
     }
 
-    /// Either invite the goal, or explain holds other than unfinished member work.
+    /// Either invite the goal, or explain holds other than unfinished member work. A
+    /// decayed member or prerequisite holds the goal without a line: decay raises no
+    /// question at a session's start (docs/task-model.md).
     pub(crate) fn offer(&self, goal: &TaskId, warnings: &mut Vec<String>) -> bool {
         if !self.missing.is_empty() {
             warnings.push(format!(
@@ -97,16 +133,24 @@ impl Closeout {
             ));
             return false;
         }
-        if !self.open.is_empty() {
+        if !self.decayed.is_empty() || !self.open.is_empty() {
             return false;
         }
         if self.direct.is_empty() {
             return true;
         }
-        warnings.push(format!(
-            "{goal} has no open children or pieces but is held by open prerequisites: {}; it joins closeout when they close",
-            joined(&self.direct, ", ")
-        ));
+        let open: Vec<&TaskId> = self
+            .direct
+            .iter()
+            .filter(|direct| !direct.decayed)
+            .map(|direct| &direct.id)
+            .collect();
+        if !open.is_empty() {
+            warnings.push(format!(
+                "{goal} has no open children or pieces but is held by open prerequisites: {}; it joins closeout when they close",
+                joined(open, ", ")
+            ));
+        }
         false
     }
 }
@@ -146,7 +190,8 @@ impl Membership<'_> {
                 Visit::Enter(task) => task,
             };
             let id = registry.canonical_id(&task.id);
-            if finished.contains(&id) || task.status == Status::Dropped {
+            let decayed = crate::decayed::is_decayed(&task);
+            if finished.contains(&id) || (task.status == Status::Dropped && !decayed) {
                 continue;
             }
             if let Some(&start) = active.get(&id) {
@@ -165,6 +210,8 @@ impl Membership<'_> {
             }
             if id != root && task.status.is_open() {
                 evidence.open.insert(id.clone());
+            } else if id != root && decayed {
+                evidence.decayed.insert(id.clone());
             }
             active.insert(id.clone(), path.len());
             path.push(id.clone());
@@ -195,7 +242,7 @@ impl Membership<'_> {
                 }
                 for &slot in local.index.children_of_id(&parent) {
                     let child = &local.tasks[slot];
-                    if child.status != Status::Dropped {
+                    if child.status != Status::Dropped || crate::decayed::is_decayed(child) {
                         let id = registry.canonical_id(&child.id);
                         if child.status.is_open() {
                             local_open.insert(id.clone());
@@ -206,13 +253,25 @@ impl Membership<'_> {
             }
             evidence.has_foreign_hold = !evidence.open.is_subset(&local_open);
         }
+        // Pieces are entries of `depends`; one the walk recorded as a decayed member is
+        // held as a member, not as a direct prerequisite.
         for dep in &goal.depends {
             let found = dependency::resolve(registry, dep, |key| self.lookup(key))?;
-            if dependency::verdict(found.as_ref().filter(|t| t.status != Status::Moved))
-                != Verdict::Satisfied
-            {
-                evidence.direct.push(dep.clone());
+            let found = found.filter(|t| t.status != Status::Moved);
+            if dependency::verdict(found.as_ref()) == Verdict::Satisfied {
+                continue;
             }
+            if found
+                .as_ref()
+                .is_some_and(|t| evidence.decayed.contains(&registry.canonical_id(&t.id)))
+            {
+                continue;
+            }
+            evidence.direct.push(Direct {
+                id: dep.clone(),
+                marked: crate::decayed::marked(dep, found.as_ref()),
+                decayed: found.as_ref().is_some_and(crate::decayed::is_decayed),
+            });
         }
         Ok(evidence)
     }

@@ -23,6 +23,19 @@ pub(crate) fn is_settled(task: &Task) -> bool {
     !task.status.is_open() && !is_decayed(task)
 }
 
+/// The two ways to settle a decayed task: restore it, or confirm the drop.
+pub(crate) fn remedy(id: &crate::model::TaskId) -> String {
+    format!("tasks revive {id}, or tasks edit {id} --rm-tag decayed")
+}
+
+/// A prerequisite or member named in a refusal, marked when it is decayed.
+pub(crate) fn marked(named: &crate::model::TaskId, found: Option<&Task>) -> String {
+    match found.filter(|task| is_decayed(task)) {
+        Some(task) => format!("{named} (decayed: {})", remedy(&task.id)),
+        None => named.to_string(),
+    }
+}
+
 /// A task's decay class, which picks its lifetime. The rule that assigns it lives with
 /// the lifetimes; the receipt names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
