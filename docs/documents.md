@@ -127,7 +127,8 @@ storage; logical multipart reads reconstruct verified text and individual
 members cannot be used to bypass the logical declaration.
 
 `show.inventory` orders spec, plan, explicit refs, source, then unreferenced
-attachments by name. Rows contain origin/location/status and entry metadata.
+attachments by name. A live multipart attachment is one row under its logical name
+(`files:<name>`); its catalog and part members get no row of their own. Rows contain origin/location/status and entry metadata.
 Refs resolving to the same spec/plan merge into that row; attachment refs replace
 standalone rows. Spec and plan are always required, then refs marked required.
 Missing outputs are pending; inventory never fetches external refs. Full Task

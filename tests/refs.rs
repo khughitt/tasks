@@ -2086,3 +2086,19 @@ fn completion_accepts_an_output_in_the_main_checkout() {
     env.json(&side, &["done", &id, "produced in main"]);
     assert_eq!(env.json(&side, &["show", &id])["task"]["status"], "done");
 }
+
+#[test]
+fn an_undeclared_multipart_attachment_is_listed_once_by_its_logical_name() {
+    let mut env = TestEnv::new();
+    let dir = env.init("mp");
+    let id = id_of(env.json(&dir, &["add", "Multipart"]));
+    common::multipart::seed(&env, &dir, &id, "big.md");
+    let v = env.json(&dir, &["show", &id]);
+    let references: Vec<&str> = v["inventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["reference"].as_str().unwrap())
+        .collect();
+    assert_eq!(references, ["files:big.md"], "{v}");
+}

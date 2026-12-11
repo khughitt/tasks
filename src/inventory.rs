@@ -114,9 +114,26 @@ pub fn build(
             RowLocation::Opaque,
         ));
     }
-    for (name, state) in attachments::ledger(task) {
+    let attachments_start = rows.len();
+    let multipart: Vec<String> = crate::multipart::audit::declarations(task)
+        .into_iter()
+        .filter_map(|(name, state)| {
+            matches!(state, crate::multipart::audit::DeclState::Live(_)).then_some(name)
+        })
+        .collect();
+    let names = attachments::ledger(task)
+        .into_iter()
+        .filter(|(name, state)| {
+            *state == Ledger::Attached
+                && !multipart
+                    .iter()
+                    .any(|logical| crate::multipart::audit::is_member(name, logical))
+        })
+        .map(|(name, _)| name)
+        .chain(multipart.iter().cloned());
+    for name in names {
         let reference = format!("files:{name}");
-        if state != Ledger::Attached || task.refs.iter().any(|entry| entry.reference == reference) {
+        if task.refs.iter().any(|entry| entry.reference == reference) {
             continue;
         }
         let entry = Ref {
@@ -133,6 +150,7 @@ pub fn build(
         row.relation = None;
         rows.push(row);
     }
+    rows[attachments_start..].sort_by(|a, b| a.reference.cmp(&b.reference));
     for (name, _decl) in attachments::blob::live_declarations(task) {
         let reference = format!("files:{name}");
         if task.refs.iter().any(|entry| entry.reference == reference)
