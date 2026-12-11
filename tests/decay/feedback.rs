@@ -154,3 +154,78 @@ fn new_files_a_new_task_beside_a_decayed_match() {
     assert_ne!(id_of(out), "tasks-000001");
     assert_eq!(show(&env, &target, "tasks-000001")["status"], "dropped");
 }
+
+#[test]
+fn a_recurrence_that_also_revives_its_parent_is_one_commit_not_titled_by_the_parent() {
+    use crate::common::decayed::plant;
+    use crate::common::{accept_feedback, git};
+    let (env, _ws, root) = super::projects::workspace();
+    let aa = super::projects::git_project(&env, &root, "aa");
+    accept_feedback(&aa, "The aa tool.");
+    plant(
+        &aa,
+        "aa-000001",
+        "dropped",
+        &["decayed"],
+        "",
+        &[(DECAYED_AT, &receipt("todo"))],
+    );
+    plant(
+        &aa,
+        "aa-0000f3",
+        "dropped",
+        &["feedback", "decayed"],
+        "parent: aa-000001\n",
+        &[(DECAYED_AT, &receipt("todo"))],
+    );
+    git(&aa, &["add", "."]);
+    git(
+        &aa,
+        &[
+            "commit",
+            "-qm",
+            "plant a decayed report under a decayed goal",
+        ],
+    );
+    let log = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&aa)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", env.home.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = log(&["rev-list", "--count", "HEAD"]);
+    let out = env.json(
+        &aa,
+        &[
+            "feedback",
+            "--project",
+            "aa",
+            SUMMARY,
+            "--category",
+            "friction",
+            "--recur",
+            "aa-0000f3",
+        ],
+    );
+    assert_eq!(out["action"], "recurred", "{out}");
+    let after = log(&["rev-list", "--count", "HEAD"]);
+    assert_eq!(
+        after.trim().parse::<u32>().unwrap(),
+        before.trim().parse::<u32>().unwrap() + 1,
+        "{out}"
+    );
+    let subject = log(&["log", "-1", "--format=%s"]);
+    assert!(
+        subject.contains("aa-000001") && subject.contains("aa-0000f3"),
+        "{subject}"
+    );
+    assert!(!subject.contains("Planted aa-000001"), "{subject}");
+    assert_eq!(log(&["status", "--porcelain"]), "");
+}

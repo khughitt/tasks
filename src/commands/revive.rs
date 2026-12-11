@@ -111,8 +111,15 @@ pub(crate) fn revive_ids(
             } else {
                 before.join(", ")
             };
+            // The error carries what the run would have warned, the partial commit's
+            // outcome included, since a failed run prints no report.
+            let warnings = if outcome.warnings.is_empty() {
+                String::new()
+            } else {
+                format!("; warnings: {}", outcome.warnings.join("; "))
+            };
             return Err(error.with_suffix(&format!(
-                "; {failed} was not revived; already revived and committed: {before}; run the same command again to finish"
+                "; {failed} was not revived; already revived: {before}; run the same command again to finish{warnings}"
             )));
         }
     }

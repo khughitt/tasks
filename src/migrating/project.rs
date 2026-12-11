@@ -918,7 +918,7 @@ pub(crate) fn render_closing(
         }
     };
     let mut closed = task.clone();
-    commands::apply_status_effects(registry, &mut closed, to, now, model)?;
+    crate::lifecycle::apply_status_effects(registry, &mut closed, to, now, model)?;
     closed.updated = now.to_string();
     commands::append_stamped_note_to(warnings, &mut closed, owner, note)?;
     Ok(closed)

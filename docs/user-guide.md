@@ -702,8 +702,8 @@ to the status it decayed from (an idea returns unreviewed) and appends `revived`
 which restarts its clock. A revived goal's decayed children stay decayed; they are
 listed in `left_decayed` and still hold its completion. Revivals commit under the
 same `[git] commit` rule. If a write fails, the call commits what landed and exits
-1 naming the failed id and the ids already revived; running the same command again
-finishes the set.
+1 naming the failed id, the ids already revived and the run's warnings, the
+commit's outcome among them; running the same command again finishes the set.
 
 `tasks feedback` matches open feedback first. Only when none matches does it look
 at decayed feedback tasks, where several matches are the `ambiguous` error;

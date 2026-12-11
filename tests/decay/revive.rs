@@ -369,10 +369,7 @@ fn a_failed_second_write_names_both_ids_and_the_rerun_finishes() {
     let error = refused(&env, &aa, &["aa-000001"]);
     let text = error.to_string();
     assert!(text.contains("bb-000001 was not revived"), "{error}");
-    assert!(
-        text.contains("already revived and committed: aa-000001"),
-        "{error}"
-    );
+    assert!(text.contains("already revived: aa-000001;"), "{error}");
     assert_eq!(task(&env, &aa, "aa-000001")["status"], "todo");
     assert_eq!(git_out(&aa, &["status", "--porcelain"]), "");
     assert_eq!(task(&env, &bb, "bb-000001")["status"], "dropped");
@@ -381,6 +378,31 @@ fn a_failed_second_write_names_both_ids_and_the_rerun_finishes() {
     let report = revive(&env, &aa, &["aa-000001"]);
     assert_eq!(rows(&report), [row("bb-000001", "todo", "prerequisite")]);
     assert!(warns(&report, "aa-000001 is already open"), "{report}");
+}
+
+#[test]
+fn a_failed_revive_keeps_its_warnings_and_claims_no_commit_it_did_not_make() {
+    let (env, _ws, root) = workspace();
+    let aa = git_project_committing(&env, &root, "aa", false);
+    let bb = git_project(&env, &root, "bb");
+    decayed(&aa, "aa-000001", "todo", "depends: [bb-000001]\n");
+    plant(&aa, "aa-000002", "todo", &[], "", &[]);
+    decayed(&bb, "bb-000001", "todo", "");
+    let _inventory = freeze(&env, &bb, "bb", "bc");
+    let error = refused(&env, &aa, &["aa-000001", "aa-000002"]);
+    let text = error.to_string();
+    assert!(text.contains("bb-000001 was not revived"), "{error}");
+    assert!(text.contains("already revived: aa-000001;"), "{error}");
+    assert!(!text.contains("committed"), "{error}");
+    assert!(
+        text.contains("warnings: aa-000002 is already open; it was not written"),
+        "{error}"
+    );
+    assert_eq!(task(&env, &aa, "aa-000001")["status"], "todo");
+    assert!(
+        git_out(&aa, &["status", "--porcelain"]).contains("aa-000001"),
+        "the record stays uncommitted where commits are off"
+    );
 }
 
 #[test]
@@ -396,7 +418,7 @@ fn second_revive_restores_the_rest_of_a_chain() {
     let text = error.to_string();
     assert!(text.contains("zz-000001 was not revived"), "{error}");
     assert!(
-        text.contains("already revived and committed: aa-000001, aa-000002"),
+        text.contains("already revived: aa-000001, aa-000002;"),
         "{error}"
     );
 

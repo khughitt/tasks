@@ -1079,9 +1079,11 @@ pub fn commit_written_report(warnings: &mut Vec<String>) -> Vec<Committed> {
 
 fn commit_written_result(warnings: &mut Vec<String>) -> (Vec<Committed>, BTreeSet<PathBuf>) {
     commit_drained(warnings, |verb, ids, projects| {
-        let title = match verb {
-            "add" | "feedback" => ids
-                .first()
+        // A feedback commit is titled by its report only when it holds that one record: a
+        // recurrence that also revived a decayed parent or prerequisite is not titled by it.
+        let titled = verb == "add" || (verb == "feedback" && ids.len() == 1);
+        let title = if titled {
+            ids.first()
                 .and_then(|id| crate::model::TaskId::parse(id).ok())
                 .and_then(|id| {
                     let project = projects
@@ -1089,8 +1091,9 @@ fn commit_written_result(warnings: &mut Vec<String>) -> (Vec<Committed>, BTreeSe
                         .find(|project| project.prefix == id.prefix)?;
                     project.read_task(&id).ok()
                 })
-                .map(|task| task.title),
-            _ => None,
+                .map(|task| task.title)
+        } else {
+            None
         };
         message(verb, ids, title.as_deref())
     })

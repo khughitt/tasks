@@ -335,7 +335,7 @@ pub fn check_write(
     {
         let at = new.started.as_deref().unwrap_or(&new.updated);
         crate::time::parse(at)?;
-        crate::commands::apply_status_effects(registry, &mut allowed, Status::Doing, at, None)?;
+        crate::lifecycle::apply_status_effects(registry, &mut allowed, Status::Doing, at, None)?;
         allowed.owner = Some(crate::commands::owner_name(project)?);
     }
     if matches!(permission, WritePermission::Park) {

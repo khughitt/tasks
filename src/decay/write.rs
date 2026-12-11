@@ -23,7 +23,7 @@ pub(crate) fn mark_decayed(
         lifetime_days: due.lifetime_days,
         last_attention: due.last_attention.to_offset(time::UtcOffset::UTC).date(),
     };
-    crate::commands::apply_status_effects(registry, task, Status::Dropped, now, None)?;
+    crate::lifecycle::apply_status_effects(registry, task, Status::Dropped, now, None)?;
     if !task.tags.iter().any(|tag| tag == crate::decayed::TAG) {
         task.tags.push(crate::decayed::TAG.to_string());
     }

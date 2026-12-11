@@ -37,6 +37,7 @@ mod hooks;
 mod hq_palette;
 mod inventory;
 mod lanes;
+mod lifecycle;
 mod link;
 mod locations;
 mod membership;

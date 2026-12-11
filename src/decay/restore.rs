@@ -228,7 +228,7 @@ pub(crate) fn mark_revived(
     provenance: Option<HarnessProvenance>,
     now: &str,
 ) -> Result<()> {
-    crate::commands::apply_status_effects(registry, task, to, now, None)?;
+    crate::lifecycle::apply_status_effects(registry, task, to, now, None)?;
     task.tags.retain(|tag| tag != crate::decayed::TAG);
     task.notes.push(Note {
         at: now.to_string(),
