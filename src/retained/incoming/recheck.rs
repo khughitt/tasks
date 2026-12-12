@@ -1,13 +1,16 @@
 //! Joint stabilizing live freshness recheck for incoming retained custody.
 
-use super::discovery::{BatchReader, notes_mention_suffixes};
+mod index;
+
+use super::discovery::{BatchReader, DirtyHead, ObjectView, ScanCache, notes_mention_suffixes};
 use super::{IncomingCustody, IncomingDiagnostic, IncomingItem, PreparedIncoming, TrackedProject};
 use crate::error::{Error, Result};
-use crate::model::TaskId;
+use crate::model::{Note, TaskId};
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::retained::basis::{self, PinnedTask};
 use crate::retained::{freshness, read};
+use index::IndexRead;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -129,7 +132,7 @@ fn verify_ref_and_ancestry_cached(
             tp.project.prefix, tp.ref_b, ref_now
         )));
     }
-    if !read::ancestor(live_p, checked_head, &head_now)? {
+    if checked_head != head_now && !read::ancestor(live_p, checked_head, &head_now)? {
         return Err(stale_focal_error(format!(
             "Project {} HEAD {} does not descend from pinned commit {}",
             tp.project.prefix, head_now, checked_head
@@ -212,11 +215,32 @@ fn check_task_at_commit(
     tid: &TaskId,
     suffixes: &BTreeSet<String>,
 ) -> bool {
+    notes_at_commit(
+        project,
+        live_p,
+        reader,
+        rev,
+        tasks_rel,
+        tid,
+        ObjectView::Repository,
+    )
+    .is_none_or(|notes| notes_mention_suffixes(&notes, suffixes))
+}
+
+fn notes_at_commit(
+    project: &Project,
+    live_p: &Project,
+    reader: &mut BatchReader,
+    rev: &str,
+    tasks_rel: &str,
+    tid: &TaskId,
+    view: ObjectView,
+) -> Option<Vec<Note>> {
     let md_rel = format!("{tasks_rel}/{tid}.md");
     let files_rel = format!("{tasks_rel}/files/{tid}");
     let tree_bytes = match basis::git(
         live_p,
-        &[
+        &view.args(&[
             "ls-tree",
             "-r",
             "-z",
@@ -225,10 +249,10 @@ fn check_task_at_commit(
             "--",
             &md_rel,
             &files_rel,
-        ],
+        ]),
     ) {
         Ok(b) => b,
-        Err(_) => return true,
+        Err(_) => return None,
     };
 
     let mut md_entry: Option<(String, String, String)> = None;
@@ -237,41 +261,38 @@ fn check_task_at_commit(
 
     for raw in tree_bytes.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         let Ok(line) = std::str::from_utf8(raw) else {
-            return true;
+            return None;
         };
-        let Some((meta, path)) = line.split_once('\t') else {
-            return true;
-        };
+        let (meta, path) = line.split_once('\t')?;
         let mut parts = meta.split_whitespace();
         let (Some(mode), Some(obj_type), Some(oid), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return true;
+            return None;
         };
         if path == md_rel {
             md_entry = Some((mode.to_string(), obj_type.to_string(), oid.to_string()));
-        } else if let Some(rest) = path.strip_prefix(&files_prefix) {
+        } else {
+            let rest = path.strip_prefix(&files_prefix)?;
             file_entries.insert(
                 rest.to_string(),
                 (mode.to_string(), obj_type.to_string(), oid.to_string()),
             );
-        } else {
-            return true;
         }
     }
 
     if let Some((mode, obj_type, oid)) = md_entry {
         if !((mode == "100644" || mode == "100755") && obj_type == "blob") {
-            return true;
+            return None;
         }
         let Ok(raw_bytes) = reader.read_blob(&oid, None, &md_rel) else {
-            return true;
+            return None;
         };
         let Ok(raw_md) = std::str::from_utf8(&raw_bytes) else {
-            return true;
+            return None;
         };
         let Ok(physical) = crate::format::parse_physical(raw_md, &md_rel) else {
-            return true;
+            return None;
         };
         let logical = crate::history::load_logical(physical, |archive| {
             let name = archive.file_name();
@@ -289,31 +310,66 @@ fn check_task_at_commit(
             reader.read_blob(aoid, Some(project.attachments_max_bytes), &arc_path)
         });
         match logical {
-            Ok(task) if &task.id == tid => notes_mention_suffixes(&task.notes, suffixes),
-            Ok(_) | Err(_) => true,
+            Ok(task) if &task.id == tid => Some(retained_notes(task.notes)),
+            Ok(_) | Err(_) => None,
         }
     } else {
         for (name, (mode, obj_type, oid)) in &file_entries {
             if name.starts_with("notes-") && name.ends_with(".notes") {
                 if !((mode == "100644" || mode == "100755") && obj_type == "blob") {
-                    return true;
+                    return None;
                 }
                 let arc_path = format!("{files_rel}/{name}");
                 let Ok(bytes) =
                     reader.read_blob(oid, Some(project.attachments_max_bytes), &arc_path)
                 else {
-                    return true;
+                    return None;
                 };
                 let Ok(text) = std::str::from_utf8(&bytes) else {
-                    return true;
+                    return None;
                 };
                 if text.contains("retained:") {
-                    return true;
+                    return None;
                 }
             }
         }
-        false
+        Some(Vec::new())
     }
+}
+
+fn retained_notes(mut notes: Vec<Note>) -> Vec<Note> {
+    notes.retain(|note| note.text.starts_with("retained:"));
+    notes
+}
+
+fn dirty_head<'a>(
+    cache: &'a mut ScanCache,
+    tp: &TrackedProject,
+    live_p: &Project,
+    checked_head: &str,
+) -> Option<&'a mut DirtyHead> {
+    if !cache.immutable(live_p, &tp.git_root) {
+        return None;
+    }
+    let empty = || DirtyHead {
+        root: tp.git_root.clone(),
+        tasks_rel: tp.tasks_rel.clone(),
+        commit: checked_head.to_string(),
+        cap: tp.project.attachments_max_bytes,
+        notes: BTreeMap::new(),
+    };
+    let head = cache
+        .dirty_heads
+        .entry(tp.project.records.clone())
+        .or_insert_with(empty);
+    if head.root != tp.git_root
+        || head.tasks_rel != tp.tasks_rel
+        || head.commit != checked_head
+        || head.cap != tp.project.attachments_max_bytes
+    {
+        *head = empty();
+    }
+    Some(head)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -473,7 +529,7 @@ fn scan_commit_edges(
                 }
 
                 if reader.is_none() {
-                    match BatchReader::spawn(live_p) {
+                    match BatchReader::spawn(live_p, ObjectView::Repository) {
                         Ok(r) => reader = Some(r),
                         Err(err) => {
                             if tp.is_focal_project {
@@ -605,40 +661,39 @@ fn check_staged_and_working_tree_task(
     project: &Project,
     live_p: &Project,
     reader: &mut BatchReader,
-    checked_head: &str,
     tasks_rel: &str,
     tid: &TaskId,
     suffixes: &BTreeSet<String>,
+    index: &IndexRead<'_>,
 ) -> bool {
-    // (a) Checked HEAD state
-    if check_task_at_commit(
-        project,
-        live_p,
-        reader,
-        checked_head,
-        tasks_rel,
-        tid,
-        suffixes,
-    ) {
-        return true;
-    }
-
-    // (b) Staged Git index (`ls-files --stage -z -- <tasks_rel>/<tid>.md <tasks_rel>/files/<tid>`)
+    // Read the index as it stands at this recheck, including staged-only changes
+    // and the stages of an unmerged path.
     let md_rel = format!("{tasks_rel}/{tid}.md");
     let files_rel = format!("{tasks_rel}/files/{tid}");
-    let stage_bytes = match basis::git(
-        live_p,
-        &["ls-files", "--stage", "-z", "--", &md_rel, &files_rel],
-    ) {
-        Ok(b) => b,
-        Err(_) => return true,
+    let targeted;
+    let stage_entries: Vec<_> = match index {
+        IndexRead::Batch(index) => index.task_entries(&md_rel, &files_rel),
+        IndexRead::Invalid => return true,
+        IndexRead::PerTask => {
+            targeted = match basis::git(
+                live_p,
+                &["ls-files", "--stage", "-z", "--", &md_rel, &files_rel],
+            ) {
+                Ok(bytes) => bytes,
+                Err(_) => return true,
+            };
+            targeted
+                .split(|b| *b == 0)
+                .filter(|e| !e.is_empty())
+                .collect()
+        }
     };
 
     let mut stage0_md: Option<(String, String)> = None;
     let mut stage0_files: BTreeMap<String, (String, String)> = BTreeMap::new();
     let files_prefix = format!("{files_rel}/");
 
-    for raw in stage_bytes.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+    for raw in stage_entries {
         let Ok(line) = std::str::from_utf8(raw) else {
             return true;
         };
@@ -815,6 +870,8 @@ fn scan_project_status_paths(
     state: &mut ProjectRecheckState,
     raw_paths: &[&str],
     reader: &mut Option<BatchReader>,
+    mut head: Option<&mut DirtyHead>,
+    index: &IndexRead<'_>,
     suffixes: &BTreeSet<String>,
     items: &mut Vec<IncomingItem>,
     diagnostics: &mut Vec<IncomingDiagnostic>,
@@ -875,7 +932,12 @@ fn scan_project_status_paths(
         }
 
         if reader.is_none() {
-            match BatchReader::spawn(live_p) {
+            let view = if head.is_some() {
+                ObjectView::Original
+            } else {
+                ObjectView::Repository
+            };
+            match BatchReader::spawn(live_p, view) {
                 Ok(r) => *reader = Some(r),
                 Err(err) => {
                     if tp.is_focal_project {
@@ -890,15 +952,44 @@ fn scan_project_status_paths(
         }
         let batch = reader.as_mut().expect("batch reader spawned");
         let tid_canon = registry.canonical_id(&tid).to_string();
-        if check_staged_and_working_tree_task(
-            &tp.project,
-            live_p,
-            batch,
-            &state.checked_head,
-            &tp.tasks_rel,
-            &tid,
-            suffixes,
-        ) {
+        let committed_match = if let Some(head) = head.as_deref_mut() {
+            match head.notes.entry(tid.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    notes_mention_suffixes(entry.get(), suffixes)
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => notes_at_commit(
+                    &tp.project,
+                    live_p,
+                    batch,
+                    &head.commit,
+                    &head.tasks_rel,
+                    &tid,
+                    ObjectView::Original,
+                )
+                .is_none_or(|notes| notes_mention_suffixes(entry.insert(notes), suffixes)),
+            }
+        } else {
+            check_task_at_commit(
+                &tp.project,
+                live_p,
+                batch,
+                &state.checked_head,
+                &tp.tasks_rel,
+                &tid,
+                suffixes,
+            )
+        };
+        if committed_match
+            || check_staged_and_working_tree_task(
+                &tp.project,
+                live_p,
+                batch,
+                &tp.tasks_rel,
+                &tid,
+                suffixes,
+                index,
+            )
+        {
             drop_holder_items(items, &tid_canon);
             diagnostics.push(stale_diag(
                 &tp.project.prefix,
@@ -923,6 +1014,7 @@ fn scan_grouped_live_statuses(
     suffixes: &BTreeSet<String>,
     items: &mut Vec<IncomingItem>,
     diagnostics: &mut Vec<IncomingDiagnostic>,
+    mut cache: Option<&mut ScanCache>,
 ) -> Result<()> {
     let mut by_root: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
     for (idx, tp) in tracked_projects.iter().enumerate() {
@@ -996,6 +1088,22 @@ fn scan_grouped_live_statuses(
             }
         }
 
+        let index_bytes = (cache.is_some() && !routed.is_empty()).then(|| {
+            let mut args = vec!["ls-files", "--stage", "-z", "--"];
+            args.extend(
+                indices
+                    .iter()
+                    .map(|&idx| tracked_projects[idx].tasks_rel.as_str()),
+            );
+            basis::git(&rep_live, &args)
+        });
+        let index = match index_bytes.as_ref() {
+            None => IndexRead::PerTask,
+            Some(Err(_)) => IndexRead::Invalid,
+            Some(Ok(bytes)) => {
+                index::Index::parse(bytes).map_or(IndexRead::Invalid, IndexRead::Batch)
+            }
+        };
         let mut reader: Option<BatchReader> = None;
         for &idx in &indices {
             if !states[idx].active {
@@ -1006,6 +1114,9 @@ fn scan_grouped_live_statuses(
             };
             let tp = &tracked_projects[idx];
             let live_p = read::live(&tp.project);
+            let head = cache
+                .as_deref_mut()
+                .and_then(|cache| dirty_head(cache, tp, &live_p, &states[idx].checked_head));
             scan_project_status_paths(
                 registry,
                 focal_id,
@@ -1015,6 +1126,8 @@ fn scan_grouped_live_statuses(
                 &mut states[idx],
                 proj_paths,
                 &mut reader,
+                head,
+                &index,
                 suffixes,
                 items,
                 diagnostics,
@@ -1031,6 +1144,7 @@ pub(crate) fn recheck_freshness(
     focal_id: &TaskId,
     focal_pinned: &PinnedTask,
     mut prepared: PreparedIncoming,
+    mut cache: Option<&mut ScanCache>,
 ) -> Result<IncomingCustody> {
     let mut states: Vec<ProjectRecheckState> = prepared
         .tracked_projects
@@ -1174,6 +1288,7 @@ pub(crate) fn recheck_freshness(
             &prepared.suffixes,
             &mut prepared.custody.items,
             &mut prepared.custody.diagnostics,
+            cache.as_deref_mut(),
         )?;
 
         // 3 & 4. Post-scan `(ref_2, head_2)` verification and joint convergence check.

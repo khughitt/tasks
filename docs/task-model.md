@@ -736,6 +736,11 @@ out. `unreachable` lists registered projects that could not be read. `trend` has
 eight rows, one per UTC week (Monday to Sunday) named by its Monday, oldest first,
 over the scope's records. A run with nothing to decay exits 0.
 
+Decay reuses committed holder discovery while the pinned Git inputs stay the
+same. With `--apply`, each write runs its custody check under the project's
+lock. That check reads the current index and working files alongside the pinned
+history. Incomplete custody still exempts or skips the candidate.
+
 `tasks revive <id>...` prints:
 
 ```json

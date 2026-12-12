@@ -10,6 +10,8 @@ use crate::model::TaskId;
 use crate::registry::Registry;
 use crate::repo::Project;
 
+pub(crate) use super::incoming::ScanCache;
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static BEFORE_STATE_RETURN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -28,6 +30,28 @@ pub(crate) fn evaluate(
     host: Option<&str>,
     all_projects: bool,
 ) -> Result<(RetainedState, Vec<String>)> {
+    evaluate_with_scan(project, registry, id, at, host, all_projects, None)
+}
+
+pub(crate) fn evaluate_decay(
+    project: &Project,
+    registry: &Registry,
+    id: &TaskId,
+    cache: &mut ScanCache,
+) -> Result<(RetainedState, Vec<String>)> {
+    cache.begin_evaluation();
+    evaluate_with_scan(project, registry, id, None, None, true, Some(cache))
+}
+
+fn evaluate_with_scan(
+    project: &Project,
+    registry: &Registry,
+    id: &TaskId,
+    at: Option<&str>,
+    host: Option<&str>,
+    all_projects: bool,
+    mut cache: Option<&mut ScanCache>,
+) -> Result<(RetainedState, Vec<String>)> {
     // Resolve user revision expressions live before pinning immutable proof reads.
     let at_commit = at
         .map(|revision| basis::resolve(project, revision))
@@ -39,8 +63,15 @@ pub(crate) fn evaluate(
     let mut out = history::replay(&project, &pinned.task, &pinned.basis, host)?;
     let mut incoming_warnings = Vec::new();
     let prepared = if at.is_none() {
-        let (prepared, warnings) =
-            super::incoming::collect(&project, registry, id, &pinned, host, all_projects)?;
+        let (prepared, warnings) = super::incoming::collect(
+            &project,
+            registry,
+            id,
+            &pinned,
+            host,
+            all_projects,
+            cache.as_deref_mut(),
+        )?;
         incoming_warnings = warnings;
         Some(prepared)
     } else {
@@ -53,8 +84,17 @@ pub(crate) fn evaluate(
         }
     });
     if let Some(prepared) = prepared {
-        out.incoming =
-            super::incoming::recheck_freshness(&project, registry, id, &pinned, prepared)?;
+        out.incoming = super::incoming::recheck_freshness(
+            &project,
+            registry,
+            id,
+            &pinned,
+            prepared,
+            cache.as_deref_mut(),
+        )?;
+    }
+    if let Some(cache) = cache {
+        cache.verify_replacements()?;
     }
     let mut trailing = pinned.warnings;
     trailing.extend(incoming_warnings);

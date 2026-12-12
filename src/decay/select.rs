@@ -137,7 +137,7 @@ enum Closeout {
 
 /// Where clearances come from: the live custody evaluation, or given answers in tests.
 enum Custody {
-    Live,
+    Live(RefCell<crate::retained::custody::ScanCache>),
     #[cfg(test)]
     Given(BTreeMap<TaskId, Clearance>),
 }
@@ -194,7 +194,7 @@ impl Snapshot {
             opened,
             claims,
             unreachable,
-            Custody::Live,
+            Custody::Live(RefCell::default()),
             now,
         ))
     }
@@ -442,7 +442,7 @@ impl Snapshot {
         #[cfg(test)]
         self.evaluated.borrow_mut().push(id.clone());
         let answer = match &self.custody {
-            Custody::Live => self.evaluate(&self.opened, id),
+            Custody::Live(cache) => self.evaluate(id, &mut cache.borrow_mut()),
             #[cfg(test)]
             Custody::Given(given) => given.get(id).cloned().unwrap_or(Clearance::Clear),
         };
@@ -452,13 +452,12 @@ impl Snapshot {
         answer
     }
 
-    fn evaluate(&self, opened: &BTreeMap<String, Project>, id: &TaskId) -> Clearance {
-        let Some(project) = opened.get(&id.prefix) else {
+    fn evaluate(&self, id: &TaskId, cache: &mut crate::retained::custody::ScanCache) -> Clearance {
+        let Some(project) = self.opened.get(&id.prefix) else {
             return Clearance::NotClear(format!("project {} is not open", id.prefix));
         };
         let state =
-            match crate::retained::custody::evaluate(project, &self.registry, id, None, None, true)
-            {
+            match crate::retained::custody::evaluate_decay(project, &self.registry, id, cache) {
                 Ok((state, _)) => state,
                 Err(error) => return Clearance::NotClear(error.to_string()),
             };

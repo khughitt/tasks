@@ -6,8 +6,10 @@ use super::projects::*;
 use crate::common::observer::{Observation, Running, event, finish, listener};
 use crate::common::{TestEnv, git, git_fixture, write_claim};
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn apply(env: &TestEnv, dir: &Path, args: &[&str]) -> Value {
     let mut all = vec!["decay", "--apply"];
@@ -24,16 +26,24 @@ struct Paused {
 }
 
 fn paused(env: &TestEnv, dir: &Path, args: &[&str]) -> Paused {
+    paused_with(env, dir, args, |_| {})
+}
+
+fn paused_with(
+    env: &TestEnv,
+    dir: &Path,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> Paused {
     let socket = dir.parent().unwrap().join("observer.sock");
     let listener = listener(&socket);
-    let mut child = Running(Some(
-        env.raw(dir)
-            .env("TASKS_RETAINED_TEST_SOCKET", &socket)
-            .args(["decay", "--apply"])
-            .args(args)
-            .spawn()
-            .unwrap(),
-    ));
+    let mut command = env.raw(dir);
+    command
+        .env("TASKS_RETAINED_TEST_SOCKET", &socket)
+        .args(["decay", "--apply"])
+        .args(args);
+    configure(&mut command);
+    let mut child = Running(Some(command.spawn().unwrap()));
     let barrier = event(&listener, &mut child, "decay_scanned");
     Paused {
         listener,
@@ -268,6 +278,141 @@ fn apply_skips_a_task_whose_handoff_is_committed_after_the_scan() {
             "exempt: retained".to_string()
         )]
     );
+    assert_eq!(status(&env, &sci, "sci-000001"), "todo");
+}
+
+#[test]
+fn apply_shares_committed_discovery_and_rechecks_a_late_staged_handoff() {
+    let (env, _ws, root) = workspace();
+    let sci = git_project(&env, &root, "sci");
+    stale(&sci, "sci-000001", &[], "");
+    stale(&sci, "sci-000002", &[], "");
+    let holder = crate::common::id_of(env.json(&sci, &["add", "Holder", "--tldr", "Holds"]));
+    let holder = record(&sci, &holder);
+    let clean = std::fs::read_to_string(&holder).unwrap();
+
+    let socket = root.join("observer.sock");
+    let listener = listener(&socket);
+    let mut child = Running(Some(
+        env.raw(&sci)
+            .env("TASKS_RETAINED_TEST_SOCKET", &socket)
+            .args(["decay", "--apply"])
+            .spawn()
+            .unwrap(),
+    ));
+    let first = event(&listener, &mut child, "decay_scanned");
+    let staged = format!(
+        "{clean}- 2026-11-18T00:00:01Z (fixture): retained: {}\n",
+        kept(".worktrees/late-index", "task:sci-000002")
+    );
+    std::fs::write(&holder, staged).unwrap();
+    git(&sci, &["add", "tasks"]);
+    std::fs::write(&holder, clean).unwrap();
+    first.resume();
+
+    let mut discovery_reads = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !child.finished() {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let frame = crate::common::observer::read(stream);
+                if frame.value["event"] == "git_start"
+                    && frame.value["phase"]
+                        .as_str()
+                        .unwrap()
+                        .contains("\"source\":\"stream\"")
+                {
+                    discovery_reads += 1;
+                }
+                frame.resume();
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(std::time::Instant::now() < deadline, "apply timed out");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(err) => panic!("observer: {err}"),
+        }
+    }
+    let out = child.output();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ids(&report["tasks"]), ["sci-000001"], "{report}");
+    assert_eq!(skipped(&report)[0].0, "sci-000002");
+    assert_eq!(skipped(&report)[0].2, "exempt: retained");
+    assert_eq!(
+        discovery_reads, 2,
+        "only live scans should need readers after selection"
+    );
+}
+
+#[test]
+fn apply_skips_if_git_replacements_appear_during_cached_custody() {
+    let (env, _ws, root) = workspace();
+    let sci = git_project(&env, &root, "sci");
+    stale(&sci, "sci-000001", &[], "");
+    let holder = crate::common::id_of(env.json(&sci, &["add", "Holder", "--tldr", "Holds"]));
+    let holder = record(&sci, &holder);
+    let clean = std::fs::read_to_string(&holder).unwrap();
+    let replacement = root.join("replacement");
+    std::fs::write(
+        &replacement,
+        format!(
+            "{clean}- 2026-11-18T00:00:01Z (fixture): retained: {}\n",
+            kept(".worktrees/replacement", "task:sci-000001")
+        ),
+    )
+    .unwrap();
+    let original = git_out(&sci, &["hash-object", holder.to_str().unwrap()]);
+    let replacement = git_out(&sci, &["hash-object", "-w", replacement.to_str().unwrap()]);
+    let armed = root.join("armed");
+    let git_wrapper = env.fake_bin().join("git");
+    std::fs::write(
+        &git_wrapper,
+        r#"#!/bin/sh
+set -eu
+if [ "$*" = '--literal-pathspecs for-each-ref --format=%(refname) refs/replace/' ] &&
+   [ -f "$TEST_CUSTODY_ARMED" ]; then
+    PATH="$TEST_CUSTODY_SYSTEM_PATH" git "$@"
+    PATH="$TEST_CUSTODY_SYSTEM_PATH" git replace "$TEST_CUSTODY_ORIGINAL" "$TEST_CUSTODY_REPLACEMENT"
+    rm "$TEST_CUSTODY_ARMED"
+    exit
+fi
+PATH="$TEST_CUSTODY_SYSTEM_PATH" exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&git_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = paused_with(&env, &sci, &[], |command| {
+        let wrapped_path = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "PATH").then(|| value.unwrap().to_owned()))
+            .unwrap();
+        let system_path = std::env::join_paths(
+            std::env::split_paths(&wrapped_path).filter(|path| path != &env.fake_bin()),
+        )
+        .unwrap();
+        command
+            .env("TEST_CUSTODY_SYSTEM_PATH", system_path)
+            .env("TEST_CUSTODY_ORIGINAL", original.trim())
+            .env("TEST_CUSTODY_REPLACEMENT", replacement.trim())
+            .env("TEST_CUSTODY_ARMED", &armed);
+    });
+    std::fs::write(&armed, "").unwrap();
+    let report = run.resume();
+    assert!(
+        !armed.exists(),
+        "the Git probe did not install the replacement"
+    );
+    assert_eq!(report["tasks"], json!([]), "{report}");
+    assert_eq!(
+        skipped(&report),
+        [(
+            "sci-000001".into(),
+            "changed".into(),
+            "exempt: retained".into(),
+        )]
+    );
+    std::fs::remove_file(git_wrapper).unwrap();
     assert_eq!(status(&env, &sci, "sci-000001"), "todo");
 }
 

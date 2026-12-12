@@ -15,6 +15,7 @@ use crate::model::{Status, TaskId};
 use crate::registry::Registry;
 use crate::repo::Project;
 use crate::scope::{self, Origin, Scope};
+pub(crate) use discovery::ScanCache;
 use discovery::{BatchReader, PinnedProjectScan};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -306,6 +307,7 @@ pub(crate) fn collect(
     focal_pinned: &PinnedTask,
     host: Option<&str>,
     all_projects: bool,
+    mut cache: Option<&mut ScanCache>,
 ) -> Result<(PreparedIncoming, Vec<String>)> {
     let scope = if all_projects {
         IncomingScope::AllProjects
@@ -519,6 +521,7 @@ pub(crate) fn collect(
             &focal_ids,
             &suffixes,
             &mut diagnostics,
+            cache.as_deref_mut(),
         ) {
             let is_focal = scan.project.prefix == focal_project.prefix
                 && scan.project.records == focal_project.records;
@@ -1090,6 +1093,14 @@ pub(crate) fn recheck_freshness(
     focal_id: &TaskId,
     focal_pinned: &PinnedTask,
     prepared: PreparedIncoming,
+    cache: Option<&mut ScanCache>,
 ) -> Result<IncomingCustody> {
-    recheck::recheck_freshness(focal_project, registry, focal_id, focal_pinned, prepared)
+    recheck::recheck_freshness(
+        focal_project,
+        registry,
+        focal_id,
+        focal_pinned,
+        prepared,
+        cache,
+    )
 }
