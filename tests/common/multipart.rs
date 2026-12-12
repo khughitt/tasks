@@ -23,13 +23,16 @@ pub fn seed(env: &TestEnv, root: &Path, id: &str, name: &str) -> Vec<u8> {
 pub fn assert_intact(env: &TestEnv, root: &Path, id: &str, name: &str, bytes: &[u8]) {
     let report = env.check(root);
     assert_eq!(report["errors"], serde_json::json!([]));
-    // Artifact integrity is independent of the project's optional presentation config.
+    // Artifact integrity is independent of presentation config and authoring warnings.
     assert!(
         report["warnings"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|warning| warning["kind"] == "color_missing"),
+            .all(|warning| matches!(
+                warning["kind"].as_str(),
+                Some("color_missing" | "tldr_missing")
+            )),
         "{report}"
     );
     let out = env
