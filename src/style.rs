@@ -102,46 +102,56 @@ impl Role {
     }
 }
 
-/// A single-row OSC 66 shrink: `s=1` with fraction `n/d`, `n < d`, so `c` cells of text
-/// take `ceil(c * n / d)`. Kitty draws a shrunk run a little narrower than its cells, so
-/// a split shows as a gap: runs are as long as kitty's seven-cell explicit width allows.
+/// A fraction `n/d <= 1` of the `projects` prefix scale. Kitty draws it inside a block
+/// [`PROJECT_SCALE`] rows tall, where `c` cells of text take `ceil(c * n / d)` scaled
+/// cells of `PROJECT_SCALE` terminal cells each. Kitty draws a fractional run a little
+/// narrower than its cells, so a split shows as a gap: runs are as long as kitty's
+/// seven-scaled-cell explicit width allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shrink {
+pub(crate) struct Fraction {
     numerator: usize,
     denominator: usize,
 }
 
-/// The text sizes a `projects` prefix takes, smallest first. The largest projects keep
-/// full size; a larger-than-normal size would take two rows and break the table.
-const PROJECT_SIZES: [Option<Shrink>; 5] = [
-    Some(Shrink {
+/// How many times normal size the largest `projects` prefixes draw at, and so how many
+/// terminal rows each sized row takes.
+pub(crate) const PROJECT_SCALE: usize = 2;
+
+/// The fractions of [`PROJECT_SCALE`] a `projects` prefix takes, smallest first: 1.2x to
+/// 2x normal size.
+const PROJECT_SIZES: [Fraction; 5] = [
+    Fraction {
         numerator: 3,
         denominator: 5,
-    }),
-    Some(Shrink {
+    },
+    Fraction {
         numerator: 2,
         denominator: 3,
-    }),
-    Some(Shrink {
+    },
+    Fraction {
         numerator: 3,
         denominator: 4,
-    }),
-    Some(Shrink {
+    },
+    Fraction {
         numerator: 5,
         denominator: 6,
-    }),
-    None,
+    },
+    Fraction {
+        numerator: 1,
+        denominator: 1,
+    },
 ];
 
 /// A project's text size by its task count against the largest listed project's, on a
 /// log scale so one huge project does not shrink every other one to the smallest size.
-/// `None` is full size: the largest projects, and every project when none has a task.
-pub fn project_size(total: usize, largest: usize) -> Option<Shrink> {
+/// The largest projects take the whole scale, and so does every project when none has
+/// a task.
+pub(crate) fn project_size(total: usize, largest: usize) -> Fraction {
+    let last = PROJECT_SIZES.len() - 1;
     if largest == 0 {
-        return None;
+        return PROJECT_SIZES[last];
     }
     let along = (total as f64).ln_1p() / (largest as f64).ln_1p();
-    let last = PROJECT_SIZES.len() - 1;
     PROJECT_SIZES[((along * PROJECT_SIZES.len() as f64) as usize).min(last)]
 }
 
@@ -581,14 +591,26 @@ impl Painter {
         (!scaled.is_empty()).then_some(scaled)
     }
 
-    /// `text` drawn at `size` with kitty text sizing, in as few runs as kitty's
-    /// seven-cell explicit width allows; plain `text` at full size or with sizing off.
-    pub(crate) fn sized(&self, text: &str, size: Option<Shrink>) -> String {
+    /// Whether this painter draws kitty text sizing.
+    pub(crate) fn sizes_text(&self) -> bool {
+        self.sizing
+    }
+
+    /// `text` drawn at `size` of [`PROJECT_SCALE`] with kitty text sizing: one run at the
+    /// whole scale, else top-aligned in its block in as few runs as kitty's
+    /// seven-scaled-cell explicit width allows; plain `text` without a size or with
+    /// sizing off.
+    pub(crate) fn sized(&self, text: &str, size: Option<Fraction>) -> String {
         use std::fmt::Write as _;
 
         let Some(shrink) = size.filter(|_| self.sizing) else {
             return text.into();
         };
+        if shrink.numerator == shrink.denominator {
+            // Whole cells: kitty sizes each character itself, so no width limits the run
+            // and nothing splits it.
+            return format!("\x1b]66;s={PROJECT_SCALE};{text}\x07");
+        }
         let mut sized = String::new();
         let mut run = String::new();
         let mut cells = 0;
@@ -597,7 +619,7 @@ impl Painter {
                 let width = (*cells * shrink.numerator).div_ceil(shrink.denominator);
                 write!(
                     sized,
-                    "\x1b]66;n={}:d={}:w={width}:v=2;{run}\x07",
+                    "\x1b]66;s={PROJECT_SCALE}:n={}:d={}:w={width}:v=0;{run}\x07",
                     shrink.numerator, shrink.denominator
                 )
                 .expect("writing to String");
@@ -1498,60 +1520,65 @@ mod tests {
         assert_eq!(goal_hue(grey, 0), None);
     }
 
-    fn shrink(numerator: usize, denominator: usize) -> Shrink {
-        Shrink {
+    fn fraction(numerator: usize, denominator: usize) -> Fraction {
+        Fraction {
             numerator,
             denominator,
         }
     }
 
     #[test]
-    fn project_size_keeps_the_largest_full_and_shrinks_the_rest_on_a_log_scale() {
-        assert_eq!(project_size(1671, 1671), None);
+    fn project_size_gives_the_largest_the_whole_scale_and_the_rest_less_on_a_log_scale() {
+        assert_eq!(project_size(1671, 1671), fraction(1, 1));
         assert_eq!(
             project_size(0, 0),
-            None,
+            fraction(1, 1),
             "no tasks anywhere: nothing to compare"
         );
-        assert_eq!(project_size(0, 1671), Some(shrink(3, 5)));
-        assert_eq!(project_size(28, 1671), Some(shrink(3, 4)));
-        assert_eq!(project_size(307, 1671), Some(shrink(5, 6)));
+        assert_eq!(project_size(0, 1671), fraction(3, 5));
+        assert_eq!(project_size(28, 1671), fraction(3, 4));
+        assert_eq!(project_size(307, 1671), fraction(5, 6));
         let rank = |size| PROJECT_SIZES.iter().position(|step| *step == size).unwrap();
         let ranks: Vec<usize> = (0..=1671)
             .map(|total| rank(project_size(total, 1671)))
             .collect();
         assert!(
             ranks.windows(2).all(|pair| pair[0] <= pair[1]),
-            "a bigger project never shrinks more"
+            "a bigger project never draws smaller"
         );
         assert_eq!(ranks.iter().copied().max(), Some(PROJECT_SIZES.len() - 1));
     }
 
     #[test]
-    fn sized_text_runs_as_long_as_kitty_widths_allow() {
+    fn sized_text_scales_in_runs_as_long_as_kitty_widths_allow() {
+        assert_eq!(PROJECT_SCALE, 2);
         let on = Painter::new(ColorMode::Always, Format::Pretty, false).with_text_sizing(true);
         let off = Painter::new(ColorMode::Always, Format::Pretty, false);
-        assert_eq!(off.sized("yabridge", Some(shrink(3, 4))), "yabridge");
+        assert_eq!(off.sized("yabridge", Some(fraction(3, 4))), "yabridge");
         assert_eq!(on.sized("yabridge", None), "yabridge");
-        let sized = on.sized("yabridge", Some(shrink(3, 4)));
-        assert_eq!(sized, "\x1b]66;n=3:d=4:w=6:v=2;yabridge\x07");
-        assert_eq!(crate::table::visible_width(&sized), 6);
-        // Nine cells at 3/4 fill seven; the rest starts a run, rounded up to whole cells.
-        let sized = on.sized("abcdefghijkl", Some(shrink(3, 4)));
+        let sized = on.sized("yabridge", Some(fraction(3, 4)));
+        assert_eq!(sized, "\x1b]66;s=2:n=3:d=4:w=6:v=0;yabridge\x07");
+        assert_eq!(crate::table::visible_width(&sized), 12);
+        // Nine cells at 3/4 fill seven scaled cells; the rest starts a run, rounded up.
+        let sized = on.sized("abcdefghijkl", Some(fraction(3, 4)));
         assert_eq!(
             sized,
-            "\x1b]66;n=3:d=4:w=7:v=2;abcdefghi\x07\x1b]66;n=3:d=4:w=3:v=2;jkl\x07"
+            "\x1b]66;s=2:n=3:d=4:w=7:v=0;abcdefghi\x07\x1b]66;s=2:n=3:d=4:w=3:v=0;jkl\x07"
         );
-        assert_eq!(crate::table::visible_width(&sized), 10);
+        assert_eq!(crate::table::visible_width(&sized), 20);
         assert_eq!(
-            on.sized("photos", Some(shrink(3, 5))),
-            "\x1b]66;n=3:d=5:w=4:v=2;photos\x07"
+            on.sized("photos", Some(fraction(3, 5))),
+            "\x1b]66;s=2:n=3:d=5:w=4:v=0;photos\x07"
         );
-        for step in PROJECT_SIZES.into_iter().flatten() {
+        // The whole scale needs no fraction or width, so a long name stays one run.
+        let sized = on.sized("material", Some(fraction(1, 1)));
+        assert_eq!(sized, "\x1b]66;s=2;material\x07");
+        assert_eq!(crate::table::visible_width(&sized), 16);
+        for &step in &PROJECT_SIZES[..PROJECT_SIZES.len() - 1] {
             assert!(step.numerator < step.denominator);
             let long = "x".repeat(40);
             let runs = on.sized(&long, Some(step));
-            for width in runs.split("w=").skip(1) {
+            for width in runs.split(":w=").skip(1) {
                 let width: usize = width.split(':').next().unwrap().parse().unwrap();
                 assert!((1..=7).contains(&width), "{runs:?}");
             }
