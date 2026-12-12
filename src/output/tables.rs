@@ -722,6 +722,25 @@ fn append_actions<'a>(
     }
 }
 
+/// The `projects` table with each body row [`crate::style::PROJECT_SCALE`] terminal rows
+/// tall, as its sized prefix is: the rows are reserved before the row is drawn, so a row
+/// on the last line scrolls first, and the ones under it stay blank.
+fn project_rows_tall(table: &str) -> String {
+    let rows = crate::style::PROJECT_SCALE;
+    let mut lines = table.lines();
+    let mut tall = String::new();
+    if let Some(header) = lines.next() {
+        tall.push_str(header);
+        tall.push('\n');
+    }
+    for line in lines {
+        tall.push_str(&"\n".repeat(rows));
+        tall.push_str(&format!("\x1b[{rows}A{line}"));
+        tall.push_str(&"\n".repeat(rows));
+    }
+    tall
+}
+
 pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Layout) -> String {
     match out {
         Output::RecordsRoute(out) => out.status.to_owned(),
@@ -935,18 +954,19 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             if o.paths {
                 columns.push(Column::fixed("root"));
             }
-            // Size and activity draw the eye to big, busy projects: the largest listed
-            // keep full size and smaller ones shrink (with text sizing on); the prefix
-            // brightens with recent change, and a retired one stays cold.
+            // Size and activity draw the eye to big, busy projects: with text sizing on,
+            // the largest listed draw at the whole project scale and smaller ones at less;
+            // the prefix brightens with recent change, and a retired one stays cold.
             let largest = o.projects.iter().filter_map(|row| row.total).max();
-            let rows: Vec<Row> = o
-                .projects
+            let rows_at = |sized: bool| -> Vec<Row> {
+                o.projects
                 .iter()
                 .map(|row| {
                     let size = row
                         .total
                         .zip(largest)
-                        .and_then(|(total, largest)| crate::style::project_size(total, largest));
+                        .filter(|_| sized)
+                        .map(|(total, largest)| crate::style::project_size(total, largest));
                     let prefix = present::project_by_activity(
                         &row.prefix,
                         row.color,
@@ -991,12 +1011,30 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     }
                     Row::new(cells)
                 })
-                .collect();
+                .collect()
+            };
             let always = crate::table::Layout {
                 headers: true,
                 ..*layout
             };
-            crate::table::render(&columns, &rows, &always, None, painter)
+            let render = |sized: bool| {
+                crate::table::render(&columns, &rows_at(sized), &always, None, painter)
+            };
+            // A line wider than the terminal wraps its tail onto the rows reserved under a
+            // sized prefix, so a table that does not fit draws at normal size.
+            let tall = (painter.sizes_text() && largest.is_some())
+                .then(|| render(true))
+                .filter(|table| {
+                    layout.width.is_none_or(|width| {
+                        table
+                            .lines()
+                            .all(|line| crate::table::visible_width(line) <= width)
+                    })
+                });
+            match tall {
+                Some(table) => project_rows_tall(&table),
+                None => render(false),
+            }
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
         Output::Doc(o) => o.body.clone(),
@@ -4854,6 +4892,10 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
     }
 
     fn projects_text(painter: &Painter) -> String {
+        projects_text_at(painter, None)
+    }
+
+    fn projects_text_at(painter: &Painter, width: Option<usize>) -> String {
         let out = Output::Projects(crate::output::ProjectsOut {
             projects: vec![
                 project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
@@ -4868,17 +4910,42 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             &out,
             painter,
             &crate::table::Layout {
-                width: None,
+                width,
                 headers: true,
             },
         )
     }
 
     #[test]
-    fn projects_shrink_smaller_prefixes_and_keep_the_columns_aligned() {
+    fn projects_draw_at_normal_size_when_a_sized_row_would_wrap() {
+        let normal = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let wide = projects_text_at(&sized(), Some(200));
+        assert!(
+            wide.contains("\x1b]66;") && wide.contains("\x1b[2A"),
+            "{wide:?}"
+        );
+        let needed = wide.lines().map(crate::table::visible_width).max().unwrap();
+        assert!(
+            projects_text_at(&sized(), Some(needed)).contains("\x1b]66;"),
+            "a row that exactly fits keeps its size"
+        );
+        // A wrapped tail would land on the row reserved under a sized prefix.
+        let narrow = projects_text_at(&sized(), Some(needed - 1));
+        assert!(
+            !narrow.contains("\x1b]66;") && !narrow.contains("\x1b[2A"),
+            "{narrow:?}"
+        );
+        assert_eq!(narrow, projects_text_at(&normal, Some(needed - 1)));
+    }
+
+    #[test]
+    fn projects_size_prefixes_on_tall_rows_and_keep_the_columns_aligned() {
         let text = projects_text(&sized());
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 4, "{text}");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| crate::table::visible_width(line) > 0)
+            .collect();
+        assert_eq!(lines.len(), 4, "{text:?}");
         // Every body row ends in a date, so equal widths mean every column lines up.
         let widths: Vec<usize> = lines[1..]
             .iter()
@@ -4889,21 +4956,32 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             "{widths:?}\n{text:?}"
         );
         assert!(
-            !line_with(&text, "yabridge").1.contains("\x1b]66;"),
-            "the largest stays full size"
+            line_with(&text, "yabridge")
+                .1
+                .contains("\x1b]66;s=2;yabridge\x07"),
+            "the largest take the whole scale: {text:?}"
         );
         assert!(
-            line_with(&text, "gra").1.contains("\x1b]66;n=3:d=4:"),
+            line_with(&text, "gra").1.contains("\x1b]66;s=2:n=3:d=4:"),
             "{text:?}"
         );
         assert!(
-            line_with(&text, "pho").1.contains("\x1b]66;n=3:d=5:"),
+            line_with(&text, "pho").1.contains("\x1b]66;s=2:n=3:d=5:"),
             "{text:?}"
         );
+        // Each body row reserves its two rows, then leaves the second blank.
+        let header = text.lines().next().unwrap();
         assert!(
-            !projects_text(&Painter::new(ColorMode::Always, Format::Pretty, false))
-                .contains("\x1b]66;"),
-            "no sizing, no OSC 66"
+            text.starts_with(&format!("{header}\n\n\n\x1b[2A")),
+            "{text:?}"
         );
+        assert_eq!(text.matches("\x1b[2A").count(), 3, "{text:?}");
+        assert!(text.ends_with("2026-03-01\n\n"), "{text:?}");
+        let plain = projects_text(&Painter::new(ColorMode::Always, Format::Pretty, false));
+        assert!(
+            !plain.contains("\x1b]66;") && !plain.contains("\x1b[2A"),
+            "no sizing, one row each: {plain:?}"
+        );
+        assert_eq!(plain.lines().count(), 4, "{plain:?}");
     }
 }
