@@ -118,6 +118,33 @@ pub fn project(prefix: &str, color: Option<Rgb>) -> Span {
     Span::styled(prefix, color.map(Style::Project).unwrap_or(Style::Chrome))
 }
 
+/// A `projects` row's prefix: brighter the more recently the project changed when it has
+/// a colour and a last change, at the cold end when retired, else as [`project`].
+pub fn project_by_activity(
+    prefix: &str,
+    color: Option<Rgb>,
+    last_activity: Option<&str>,
+    retired: bool,
+) -> Span {
+    match (color, last_activity) {
+        (Some(color), _) if retired => Span::styled(
+            prefix,
+            Style::Title {
+                color,
+                activity: Activity::COLD,
+            },
+        ),
+        (Some(color), Some(at)) => Span::styled(
+            prefix,
+            Style::ProjectActivity {
+                color,
+                when: When::On(local_day(at)),
+            },
+        ),
+        _ => project(prefix, color),
+    }
+}
+
 pub fn status(status: Status) -> Span {
     Span::styled(status.as_str(), Style::Status(status))
 }
@@ -444,6 +471,7 @@ mod tests {
                 "Style::Priority(",
                 "Style::Date(",
                 "Style::Project(",
+                "Style::ProjectActivity",
                 "Style::Id(",
                 "Style::GoalId(",
                 "Style::TreeGuide",
@@ -455,6 +483,37 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn a_projects_prefix_warms_with_change_and_stays_cold_once_retired() {
+        let teal = Rgb {
+            r: 42,
+            g: 157,
+            b: 143,
+        };
+        let at = "2026-09-06T10:00:00Z";
+        assert_eq!(
+            project_by_activity("p", Some(teal), Some(at), false).style,
+            Some(Style::ProjectActivity {
+                color: teal,
+                when: When::On(local_day(at)),
+            })
+        );
+        assert_eq!(
+            project_by_activity("p", Some(teal), Some(at), true).style,
+            Some(Style::Title {
+                color: teal,
+                activity: Activity::COLD,
+            })
+        );
+        assert_eq!(
+            project_by_activity("p", Some(teal), None, false).style,
+            Some(Style::Project(teal))
+        );
+        assert_eq!(
+            project_by_activity("p", None, Some(at), true).style,
+            Some(Style::Chrome)
+        );
     }
 }
 

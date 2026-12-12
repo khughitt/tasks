@@ -243,11 +243,12 @@ overrides the file. The opposing global flags conflict, including across a
 subcommand. JSON and non-table output gain no header decoration.
 
 `output.text_sizing` is `auto` (default), `always` or `never` and controls whether
-pretty lane and goal headings use kitty text sizing (OSC 66). `TASKS_TEXT_SIZING`
+pretty lane and goal headings, and smaller projects' prefixes in `projects`, use
+kitty text sizing (OSC 66). `TASKS_TEXT_SIZING`
 overrides it. `auto` scales when stdout is a terminal, colour is on,
 `TERM=xterm-kitty` and `TMUX` is unset; `always` scales any `--pretty` output with
 colour not turned off, piped included (for `less -R` and tests); `never` turns it
-off. JSON and `--color never` never carry OSC 66. The headings are output, not a
+off. JSON and `--color never` never carry OSC 66. The sized text is output, not a
 contract.
 
 Ordinary invocations read and validate the complete host file once, sharing that
