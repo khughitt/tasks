@@ -261,6 +261,71 @@ fn clamp(width: usize) -> u16 {
     u16::try_from(width).unwrap_or(u16::MAX)
 }
 
+/// comfy-table counts an OSC 66 run as zero cells, so it would pad a sized cell as if it
+/// were empty. Each run reaches comfy-table as its drawn width in one private-use
+/// placeholder character of its own, and returns once the table is laid out.
+#[derive(Default)]
+struct SizedRuns(Vec<String>);
+
+impl SizedRuns {
+    /// Supplementary Private Use Area-A, which task text does not carry.
+    const FIRST: u32 = 0xF0000;
+    const LAST: u32 = 0xFFFFD;
+
+    fn placeholder(index: usize) -> Option<char> {
+        u32::try_from(index)
+            .ok()
+            .and_then(|index| Self::FIRST.checked_add(index))
+            .filter(|&code| code <= Self::LAST)
+            .and_then(char::from_u32)
+    }
+
+    fn hide(&mut self, cell: String) -> String {
+        if !cell.contains("\x1b]66;") {
+            return cell;
+        }
+        let mut hidden = String::new();
+        let mut at = 0;
+        while let Some(found) = cell[at..].find("\x1b]66;") {
+            let start = at + found;
+            let (end, width) = escape(&cell, start);
+            hidden.push_str(&cell[at..start]);
+            match Self::placeholder(self.0.len()).filter(|_| width > 0) {
+                Some(placeholder) => {
+                    hidden.extend(std::iter::repeat_n(placeholder, width));
+                    self.0.push(cell[start..end].to_string());
+                }
+                // Zero cells to comfy-table is right for a run that draws none.
+                None => hidden.push_str(&cell[start..end]),
+            }
+            at = end;
+        }
+        hidden.push_str(&cell[at..]);
+        hidden
+    }
+
+    fn restore(&self, line: String) -> String {
+        if self.0.is_empty() {
+            return line;
+        }
+        let mut restored = String::with_capacity(line.len());
+        let mut previous = None;
+        for c in line.chars() {
+            let index = (c as u32)
+                .checked_sub(Self::FIRST)
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|&index| index < self.0.len());
+            match index {
+                Some(index) if previous == Some(index) => {}
+                Some(index) => restored.push_str(&self.0[index]),
+                None => restored.push(c),
+            }
+            previous = index;
+        }
+        restored
+    }
+}
+
 pub fn render(
     columns: &[Column],
     rows: &[Row],
@@ -309,10 +374,11 @@ pub fn render(
                 .collect::<Vec<_>>(),
         );
     }
+    let mut sized = SizedRuns::default();
     for row in rows {
         table.add_row(
             kept.iter()
-                .map(|&index| row.cells.get(index).cloned().unwrap_or_default())
+                .map(|&index| sized.hide(row.cells.get(index).cloned().unwrap_or_default()))
                 .collect::<Vec<_>>(),
         );
     }
@@ -353,7 +419,10 @@ pub fn render(
         }
     }
 
-    let lines: Vec<String> = table.lines().map(|line| trim_visible_end(&line)).collect();
+    let lines: Vec<String> = table
+        .lines()
+        .map(|line| trim_visible_end(&sized.restore(line)))
+        .collect();
     let header_lines = usize::from(layout.headers);
     let has_details = matches!(mode, Mode::Stacked(_))
         || rows
@@ -1228,6 +1297,33 @@ mod tests {
         );
         assert_eq!(visible_width("\x1b]8;;https://x\x07link\x1b]8;;\x07"), 4);
         assert_eq!(visible_width("\x1b]0;title\x1b\\ok"), 2);
+    }
+
+    #[test]
+    fn a_sized_cell_pads_by_the_cells_it_draws() {
+        let sized = "\x1b]66;n=3:d=4:w=3:v=2;grai\x07\x1b]66;n=3:d=4:w=1:v=2;n\x07";
+        let columns = [Column::fixed("name"), Column::right("n")];
+        let rows = [
+            Row::new(vec!["yabridge".into(), "1".into()]),
+            Row::new(vec![colored().paint(Style::Chrome, sized), "22".into()]),
+        ];
+        let layout = Layout {
+            width: None,
+            headers: false,
+        };
+        let text = render(&columns, &rows, &layout, None, &colored());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(visible_width(lines[0]), visible_width(lines[1]), "{text:?}");
+        assert!(
+            lines[1].contains(sized),
+            "the runs come back whole: {text:?}"
+        );
+        assert!(
+            !text
+                .chars()
+                .any(|c| ('\u{F0000}'..='\u{FFFFD}').contains(&c)),
+            "no placeholder survives: {text:?}"
+        );
     }
 
     #[test]

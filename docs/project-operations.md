@@ -48,8 +48,13 @@ ordinary task operations still require their usual records location.
 recognizes tracked config in HEAD even when deleted locally. `root <full-id>`
 prints the registered root. `projects --paths` displays detached record locations.
 `projects` JSON rows add `name` and `purpose` from the snapshot when present and
-reachable. Its pretty table stays unchanged; discovered-only entries appear in
-`resolve --all`, not `projects`.
+reachable; the pretty table does not show them. Discovered-only entries appear in
+`resolve --all`, not `projects`. In the pretty table a coloured prefix brightens
+along the title scale with the project's last change (hot today, cold from the date
+scale's horizon on; a retired project's at the cold end), and with kitty text sizing a smaller project's prefix shrinks
+to one of four sizes (3/5 to 5/6) by its task count against the largest listed
+project, on a log scale; the largest keep full size, every row stays one line
+high, and a name runs as one piece up to kitty's seven-cell block ([configuration](configuration.md#host-settings-and-document-providers)).
 `resolve` is read-only: path classification precedes full ids and prefixes, and
 id resolution does not prove a task exists. Each batch item can be resolved,
 unregistered, ambiguous or invalid without failing other rows; registry errors

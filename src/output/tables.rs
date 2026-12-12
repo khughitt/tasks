@@ -935,11 +935,29 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             if o.paths {
                 columns.push(Column::fixed("root"));
             }
+            // Size and activity draw the eye to big, busy projects: the largest listed
+            // keep full size and smaller ones shrink (with text sizing on); the prefix
+            // brightens with recent change, and a retired one stays cold.
+            let largest = o.projects.iter().filter_map(|row| row.total).max();
             let rows: Vec<Row> = o
                 .projects
                 .iter()
                 .map(|row| {
-                    let mut cells = vec![present::project(&row.prefix, row.color).paint(painter)];
+                    let size = row
+                        .total
+                        .zip(largest)
+                        .and_then(|(total, largest)| crate::style::project_size(total, largest));
+                    let prefix = present::project_by_activity(
+                        &row.prefix,
+                        row.color,
+                        row.last_activity.as_deref(),
+                        row.retired.is_some(),
+                    );
+                    let prefix = present::Span {
+                        text: painter.sized(&prefix.text, size),
+                        ..prefix
+                    };
+                    let mut cells = vec![prefix.paint(painter)];
                     match &row.counts {
                         Some(counts) => cells.extend(
                             count_columns(counts, o.closed).into_iter().map(|column| {
@@ -4810,5 +4828,82 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             "{rendered}"
         );
         assert!(rendered.contains("Resume integration"), "{rendered}");
+    }
+
+    fn project_row(prefix: &str, total: usize, at: &str) -> crate::output::ProjectRow {
+        crate::output::ProjectRow {
+            prefix: prefix.into(),
+            name: None,
+            purpose: None,
+            color: Some(crate::palette::Rgb::parse_hex("#2a9d8f").unwrap()),
+            color_256: None,
+            id_color: None,
+            root: format!("/r/{prefix}"),
+            records: format!("/r/{prefix}"),
+            kind: None,
+            reachable: true,
+            counts: Some(Counts {
+                todo: total,
+                ..Counts::default()
+            }),
+            total: Some(total),
+            last_activity: Some(at.into()),
+            retired: None,
+            checkout: None,
+        }
+    }
+
+    fn projects_text(painter: &Painter) -> String {
+        let out = Output::Projects(crate::output::ProjectsOut {
+            projects: vec![
+                project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
+                project_row("grain", 30, "2026-09-01T10:00:00Z"),
+                project_row("photos", 2, "2026-03-01T10:00:00Z"),
+            ],
+            warnings: vec![],
+            closed: false,
+            paths: false,
+        });
+        pretty(
+            &out,
+            painter,
+            &crate::table::Layout {
+                width: None,
+                headers: true,
+            },
+        )
+    }
+
+    #[test]
+    fn projects_shrink_smaller_prefixes_and_keep_the_columns_aligned() {
+        let text = projects_text(&sized());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        // Every body row ends in a date, so equal widths mean every column lines up.
+        let widths: Vec<usize> = lines[1..]
+            .iter()
+            .map(|line| crate::table::visible_width(line))
+            .collect();
+        assert!(
+            widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "{widths:?}\n{text:?}"
+        );
+        assert!(
+            !line_with(&text, "yabridge").1.contains("\x1b]66;"),
+            "the largest stays full size"
+        );
+        assert!(
+            line_with(&text, "gra").1.contains("\x1b]66;n=3:d=4:"),
+            "{text:?}"
+        );
+        assert!(
+            line_with(&text, "pho").1.contains("\x1b]66;n=3:d=5:"),
+            "{text:?}"
+        );
+        assert!(
+            !projects_text(&Painter::new(ColorMode::Always, Format::Pretty, false))
+                .contains("\x1b]66;"),
+            "no sizing, no OSC 66"
+        );
     }
 }

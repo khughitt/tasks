@@ -3,7 +3,8 @@ use crate::model::Status;
 use crate::output::Format;
 use crate::palette::{Palette, Rgb};
 
-/// Whether pretty headings use kitty text sizing: `auto` when the terminal is kitty,
+/// Whether pretty headings and `projects` prefixes use kitty text sizing: `auto` when the
+/// terminal is kitty,
 /// `always`, or `never`. Set by `TASKS_TEXT_SIZING` or config `[output] text_sizing`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSizing {
@@ -101,6 +102,49 @@ impl Role {
     }
 }
 
+/// A single-row OSC 66 shrink: `s=1` with fraction `n/d`, `n < d`, so `c` cells of text
+/// take `ceil(c * n / d)`. Kitty draws a shrunk run a little narrower than its cells, so
+/// a split shows as a gap: runs are as long as kitty's seven-cell explicit width allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shrink {
+    numerator: usize,
+    denominator: usize,
+}
+
+/// The text sizes a `projects` prefix takes, smallest first. The largest projects keep
+/// full size; a larger-than-normal size would take two rows and break the table.
+const PROJECT_SIZES: [Option<Shrink>; 5] = [
+    Some(Shrink {
+        numerator: 3,
+        denominator: 5,
+    }),
+    Some(Shrink {
+        numerator: 2,
+        denominator: 3,
+    }),
+    Some(Shrink {
+        numerator: 3,
+        denominator: 4,
+    }),
+    Some(Shrink {
+        numerator: 5,
+        denominator: 6,
+    }),
+    None,
+];
+
+/// A project's text size by its task count against the largest listed project's, on a
+/// log scale so one huge project does not shrink every other one to the smallest size.
+/// `None` is full size: the largest projects, and every project when none has a task.
+pub fn project_size(total: usize, largest: usize) -> Option<Shrink> {
+    if largest == 0 {
+        return None;
+    }
+    let along = (total as f64).ln_1p() / (largest as f64).ln_1p();
+    let last = PROJECT_SIZES.len() - 1;
+    PROJECT_SIZES[((along * PROJECT_SIZES.len() as f64) as usize).min(last)]
+}
+
 /// A project colour that can carry a hue, or `None` when it is too close to grey.
 pub fn heading_color(project: Option<Rgb>) -> Option<Rgb> {
     let min_chroma = crate::recipe::embedded().heading.min_chroma;
@@ -187,6 +231,13 @@ pub enum Style {
         activity: Activity,
     },
     Project(Rgb),
+    /// A project prefix at its title-scale shade for how recently the project changed:
+    /// hot today, cold from the date scale's horizon on. Without a recency and a title
+    /// scale, the plain project colour.
+    ProjectActivity {
+        color: Rgb,
+        when: When,
+    },
     Identity(Rgb),
     /// A task id: its fixed project shade toward white, independent of title activity.
     Id(Rgb),
@@ -278,6 +329,15 @@ impl Recency {
             None => self.cyan,
         };
         recent.mix(self.old, fade(age))
+    }
+
+    /// How warm `when` is: hot today, cold from the date scale's horizon on.
+    pub fn warmth(&self, when: When) -> Activity {
+        let day = match when {
+            When::Today => self.today,
+            When::On(day) => day,
+        };
+        Activity::from_unit(1.0 - fade((self.today - day).whole_days().unsigned_abs()))
     }
 }
 
@@ -521,6 +581,42 @@ impl Painter {
         (!scaled.is_empty()).then_some(scaled)
     }
 
+    /// `text` drawn at `size` with kitty text sizing, in as few runs as kitty's
+    /// seven-cell explicit width allows; plain `text` at full size or with sizing off.
+    pub(crate) fn sized(&self, text: &str, size: Option<Shrink>) -> String {
+        use std::fmt::Write as _;
+
+        let Some(shrink) = size.filter(|_| self.sizing) else {
+            return text.into();
+        };
+        let mut sized = String::new();
+        let mut run = String::new();
+        let mut cells = 0;
+        let mut flush = |run: &mut String, cells: &mut usize| {
+            if !run.is_empty() {
+                let width = (*cells * shrink.numerator).div_ceil(shrink.denominator);
+                write!(
+                    sized,
+                    "\x1b]66;n={}:d={}:w={width}:v=2;{run}\x07",
+                    shrink.numerator, shrink.denominator
+                )
+                .expect("writing to String");
+                run.clear();
+                *cells = 0;
+            }
+        };
+        for c in text.chars() {
+            let width = crate::ellipsis::display_cells(c.encode_utf8(&mut [0; 4]));
+            if (cells + width) * shrink.numerator > 7 * shrink.denominator {
+                flush(&mut run, &mut cells);
+            }
+            run.push(c);
+            cells += width;
+        }
+        flush(&mut run, &mut cells);
+        sized
+    }
+
     /// Dates paint only with a recency; without one `Style::Date` is the identity.
     pub fn with_recency(self, recency: Recency) -> Painter {
         Painter {
@@ -574,6 +670,13 @@ impl Painter {
             }
             Style::Project(color) | Style::Identity(color) => {
                 format!("38;2;{};{};{}", color.r, color.g, color.b)
+            }
+            Style::ProjectActivity { color, when } => {
+                let shade = match (&self.recency, &self.title) {
+                    (Some(recency), Some(scale)) => scale.color(color, recency.warmth(when)),
+                    _ => color,
+                };
+                format!("38;2;{};{};{}", shade.r, shade.g, shade.b)
             }
             Style::Id(color) => {
                 let shade = id_color(color);
@@ -1393,5 +1496,109 @@ mod tests {
     fn goal_hue_none_for_grey_project() {
         let grey = Rgb::parse_hex("#808080").unwrap();
         assert_eq!(goal_hue(grey, 0), None);
+    }
+
+    fn shrink(numerator: usize, denominator: usize) -> Shrink {
+        Shrink {
+            numerator,
+            denominator,
+        }
+    }
+
+    #[test]
+    fn project_size_keeps_the_largest_full_and_shrinks_the_rest_on_a_log_scale() {
+        assert_eq!(project_size(1671, 1671), None);
+        assert_eq!(
+            project_size(0, 0),
+            None,
+            "no tasks anywhere: nothing to compare"
+        );
+        assert_eq!(project_size(0, 1671), Some(shrink(3, 5)));
+        assert_eq!(project_size(28, 1671), Some(shrink(3, 4)));
+        assert_eq!(project_size(307, 1671), Some(shrink(5, 6)));
+        let rank = |size| PROJECT_SIZES.iter().position(|step| *step == size).unwrap();
+        let ranks: Vec<usize> = (0..=1671)
+            .map(|total| rank(project_size(total, 1671)))
+            .collect();
+        assert!(
+            ranks.windows(2).all(|pair| pair[0] <= pair[1]),
+            "a bigger project never shrinks more"
+        );
+        assert_eq!(ranks.iter().copied().max(), Some(PROJECT_SIZES.len() - 1));
+    }
+
+    #[test]
+    fn sized_text_runs_as_long_as_kitty_widths_allow() {
+        let on = Painter::new(ColorMode::Always, Format::Pretty, false).with_text_sizing(true);
+        let off = Painter::new(ColorMode::Always, Format::Pretty, false);
+        assert_eq!(off.sized("yabridge", Some(shrink(3, 4))), "yabridge");
+        assert_eq!(on.sized("yabridge", None), "yabridge");
+        let sized = on.sized("yabridge", Some(shrink(3, 4)));
+        assert_eq!(sized, "\x1b]66;n=3:d=4:w=6:v=2;yabridge\x07");
+        assert_eq!(crate::table::visible_width(&sized), 6);
+        // Nine cells at 3/4 fill seven; the rest starts a run, rounded up to whole cells.
+        let sized = on.sized("abcdefghijkl", Some(shrink(3, 4)));
+        assert_eq!(
+            sized,
+            "\x1b]66;n=3:d=4:w=7:v=2;abcdefghi\x07\x1b]66;n=3:d=4:w=3:v=2;jkl\x07"
+        );
+        assert_eq!(crate::table::visible_width(&sized), 10);
+        assert_eq!(
+            on.sized("photos", Some(shrink(3, 5))),
+            "\x1b]66;n=3:d=5:w=4:v=2;photos\x07"
+        );
+        for step in PROJECT_SIZES.into_iter().flatten() {
+            assert!(step.numerator < step.denominator);
+            let long = "x".repeat(40);
+            let runs = on.sized(&long, Some(step));
+            for width in runs.split("w=").skip(1) {
+                let width: usize = width.split(':').next().unwrap().parse().unwrap();
+                assert!((1..=7).contains(&width), "{runs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_project_prefix_brightens_with_recent_change() {
+        let palette = Palette::parse("fg=#e5e3d7 bg=#13140d cyan=#00d7ff").unwrap();
+        let today = day(2026, Month::September, 6);
+        let recency = Recency::new(today, &palette);
+        let titles = TitleScale::new(&palette);
+        let painter = Painter::new(ColorMode::Always, Format::Pretty, false)
+            .with_recency(recency)
+            .with_title_scale(titles);
+        let teal = Rgb::parse_hex("#2a9d8f").unwrap();
+        let ages = [0, 1, 7, 30, 400];
+        let shades: Vec<Rgb> = ages
+            .iter()
+            .map(|age| {
+                titles.color(
+                    teal,
+                    recency.warmth(When::On(today - ::time::Duration::days(*age))),
+                )
+            })
+            .collect();
+        let lightness: Vec<f64> = shades.iter().map(|shade| shade.lightness()).collect();
+        assert!(
+            lightness.windows(2).all(|pair| pair[0] > pair[1]),
+            "{lightness:?}"
+        );
+        assert_eq!(recency.warmth(When::Today), Activity::HOT);
+        assert_eq!(
+            recency.warmth(When::On(today - ::time::Duration::days(400))),
+            Activity::COLD
+        );
+        let when = When::On(today - ::time::Duration::days(7));
+        let shade = shades[2];
+        assert_eq!(
+            painter.paint(Style::ProjectActivity { color: teal, when }, "x"),
+            format!("\x1b[38;2;{};{};{}mx\x1b[0m", shade.r, shade.g, shade.b)
+        );
+        let bare = Painter::new(ColorMode::Always, Format::Pretty, false);
+        assert_eq!(
+            bare.paint(Style::ProjectActivity { color: teal, when }, "x"),
+            bare.paint(Style::Project(teal), "x"),
+            "without a recency and a title scale the prefix keeps its project colour"
+        );
     }
 }
