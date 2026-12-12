@@ -958,13 +958,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             // the largest listed draw at the whole project scale and smaller ones at less;
             // the prefix brightens with recent change, and a retired one stays cold.
             let largest = o.projects.iter().filter_map(|row| row.total).max();
-            let rows: Vec<Row> = o
-                .projects
+            let rows_at = |sized: bool| -> Vec<Row> {
+                o.projects
                 .iter()
                 .map(|row| {
                     let size = row
                         .total
                         .zip(largest)
+                        .filter(|_| sized)
                         .map(|(total, largest)| crate::style::project_size(total, largest));
                     let prefix = present::project_by_activity(
                         &row.prefix,
@@ -1010,16 +1011,29 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     }
                     Row::new(cells)
                 })
-                .collect();
+                .collect()
+            };
             let always = crate::table::Layout {
                 headers: true,
                 ..*layout
             };
-            let table = crate::table::render(&columns, &rows, &always, None, painter);
-            if painter.sizes_text() && largest.is_some() {
-                project_rows_tall(&table)
-            } else {
-                table
+            let render = |sized: bool| {
+                crate::table::render(&columns, &rows_at(sized), &always, None, painter)
+            };
+            // A line wider than the terminal wraps its tail onto the rows reserved under a
+            // sized prefix, so a table that does not fit draws at normal size.
+            let tall = (painter.sizes_text() && largest.is_some())
+                .then(|| render(true))
+                .filter(|table| {
+                    layout.width.is_none_or(|width| {
+                        table
+                            .lines()
+                            .all(|line| crate::table::visible_width(line) <= width)
+                    })
+                });
+            match tall {
+                Some(table) => project_rows_tall(&table),
+                None => render(false),
             }
         }
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
@@ -4878,6 +4892,10 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
     }
 
     fn projects_text(painter: &Painter) -> String {
+        projects_text_at(painter, None)
+    }
+
+    fn projects_text_at(painter: &Painter, width: Option<usize>) -> String {
         let out = Output::Projects(crate::output::ProjectsOut {
             projects: vec![
                 project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
@@ -4892,10 +4910,32 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             &out,
             painter,
             &crate::table::Layout {
-                width: None,
+                width,
                 headers: true,
             },
         )
+    }
+
+    #[test]
+    fn projects_draw_at_normal_size_when_a_sized_row_would_wrap() {
+        let normal = Painter::new(ColorMode::Always, Format::Pretty, false);
+        let wide = projects_text_at(&sized(), Some(200));
+        assert!(
+            wide.contains("\x1b]66;") && wide.contains("\x1b[2A"),
+            "{wide:?}"
+        );
+        let needed = wide.lines().map(crate::table::visible_width).max().unwrap();
+        assert!(
+            projects_text_at(&sized(), Some(needed)).contains("\x1b]66;"),
+            "a row that exactly fits keeps its size"
+        );
+        // A wrapped tail would land on the row reserved under a sized prefix.
+        let narrow = projects_text_at(&sized(), Some(needed - 1));
+        assert!(
+            !narrow.contains("\x1b]66;") && !narrow.contains("\x1b[2A"),
+            "{narrow:?}"
+        );
+        assert_eq!(narrow, projects_text_at(&normal, Some(needed - 1)));
     }
 
     #[test]
