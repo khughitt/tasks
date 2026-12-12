@@ -1751,13 +1751,16 @@ fn apply_until(env: &TestEnv, dir: &std::path::Path, list: &std::path::Path, pha
 fn assert_records_clean(env: &TestEnv, dir: &std::path::Path) {
     let report = env.check(dir);
     assert_eq!(report["errors"], serde_json::json!([]), "{report}");
-    // This helper checks migrated records; missing project presentation config is separate.
+    // This helper checks migrated records; presentation config and authoring warnings are separate.
     assert!(
         report["warnings"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|warning| warning["kind"] == "color_missing"),
+            .all(|warning| matches!(
+                warning["kind"].as_str(),
+                Some("color_missing" | "tldr_missing")
+            )),
         "{report}"
     );
 }
