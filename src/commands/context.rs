@@ -23,6 +23,8 @@ pub struct Ctx {
     /// and every claim replacement that changes them. Held until the command ends: past
     /// `save`'s publish, record write, and rollback (docs/user-guide.md).
     pub(super) holds_lock: Option<MutationLock>,
+    /// Automatic commit guard, taken after the prefix and optional holds locks.
+    pub(super) commit_lock: Option<crate::record_commit::CommitLock>,
     pub(super) routing: Routing,
     pub(super) claims: Option<ClaimStore>,
     pub(super) pending_claim: Option<(TaskId, ClaimIntent)>,
@@ -65,6 +67,7 @@ impl Ctx {
             warnings: Vec::new(),
             lock: None,
             holds_lock: None,
+            commit_lock: None,
             routing,
             claims: None,
             pending_claim: None,
@@ -673,11 +676,11 @@ pub fn open_read_ctx(
 /// docs/task-model.md), and returns the absolute paths committed. Idempotent: the journal is
 /// drained, so a second call commits nothing.
 pub fn finish(ctx: &mut Ctx) -> std::collections::BTreeSet<std::path::PathBuf> {
-    crate::record_commit::commit_written(&mut ctx.warnings)
+    crate::record_commit::commit_written_result(&mut ctx.warnings, ctx.commit_lock.take()).1
 }
 
 pub fn finish_report(ctx: &mut Ctx) -> Vec<crate::record_commit::Committed> {
-    crate::record_commit::commit_written_report(&mut ctx.warnings)
+    crate::record_commit::commit_written_result(&mut ctx.warnings, ctx.commit_lock.take()).0
 }
 
 pub fn id_out(mut ctx: Ctx, task: &Task) -> Output {

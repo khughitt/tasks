@@ -1070,15 +1070,14 @@ struct Tree {
 /// commit (docs/project-operations.md). Called by a write command's finishing point while its locks
 /// are still held. Returns the absolute paths it committed.
 pub fn commit_written(warnings: &mut Vec<String>) -> BTreeSet<PathBuf> {
-    commit_written_result(warnings).1
+    commit_written_result(warnings, None).1
 }
 
-pub fn commit_written_report(warnings: &mut Vec<String>) -> Vec<Committed> {
-    commit_written_result(warnings).0
-}
-
-fn commit_written_result(warnings: &mut Vec<String>) -> (Vec<Committed>, BTreeSet<PathBuf>) {
-    commit_drained(warnings, |verb, ids, projects| {
+pub(crate) fn commit_written_result(
+    warnings: &mut Vec<String>,
+    held: Option<CommitLock>,
+) -> (Vec<Committed>, BTreeSet<PathBuf>) {
+    commit_drained(warnings, held, |verb, ids, projects| {
         // A feedback commit is titled by its report only when it holds that one record: a
         // recurrence that also revived a decayed parent or prerequisite is not titled by it.
         let titled = verb == "add" || (verb == "feedback" && ids.len() == 1);
@@ -1107,7 +1106,7 @@ pub fn commit_migration(
     successor: &str,
     tasks: usize,
 ) -> BTreeSet<PathBuf> {
-    commit_drained(warnings, |_, ids, _| {
+    commit_drained(warnings, None, |_, ids, _| {
         migration_message(source, successor, tasks, ids)
     })
     .1
@@ -1116,7 +1115,7 @@ pub fn commit_migration(
 /// `commit_written` for `decay --apply`: each working tree's ids in `order`, the order
 /// the run wrote them (`decay_message`).
 pub fn commit_decay(warnings: &mut Vec<String>, order: &[String]) -> BTreeSet<PathBuf> {
-    commit_drained(warnings, |_, ids, _| {
+    commit_drained(warnings, None, |_, ids, _| {
         let ordered: Vec<String> = order
             .iter()
             .filter(|id| ids.contains(id))
@@ -1131,6 +1130,7 @@ pub fn commit_decay(warnings: &mut Vec<String>, order: &[String]) -> BTreeSet<Pa
 /// writes from the verb, the tree's ids and its projects.
 fn commit_drained(
     warnings: &mut Vec<String>,
+    held: Option<CommitLock>,
     compose: impl Fn(&str, &[String], &[crate::repo::Project]) -> String,
 ) -> (Vec<Committed>, BTreeSet<PathBuf>) {
     let mut written = crate::written::take();
@@ -1139,7 +1139,7 @@ fn commit_drained(
     let Some(verb) = written.verb else {
         return (committed, paths);
     };
-    let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
+    let mut repositories: BTreeMap<PathBuf, BTreeMap<PathBuf, (Repo, Tree)>> = BTreeMap::new();
     for (records, paths) in written.roots {
         let root_linked = written.linked_docs.remove(&records).unwrap_or_default();
         let project = match crate::repo::Project::open(&records) {
@@ -1155,9 +1155,14 @@ fn commit_drained(
         if !project.commit_records {
             continue;
         }
-        match working_tree(&records) {
-            Ok(Some(top)) => {
-                let tree = trees.entry(top.clone()).or_default();
+        match discover(&records, git) {
+            Ok(Some(repo)) => {
+                let top = repo.toplevel.clone();
+                let (_, tree) = repositories
+                    .entry(repo.common.clone())
+                    .or_default()
+                    .entry(top.clone())
+                    .or_insert_with(|| (repo, Tree::default()));
                 tree.ids.extend(ids_of(&paths));
                 tree.absolute
                     .extend(paths.iter().map(|path| records.join(path)));
@@ -1187,38 +1192,67 @@ fn commit_drained(
             Err(error) => warnings.push(format!("commit_failed: {}: {error}", records.display())),
         }
     }
-    for (top, tree) in trees {
-        let ids: Vec<String> = tree.ids.into_iter().collect();
-        let linked_docs: Vec<LinkedDoc> = tree.linked_docs.into_iter().collect();
-        let relative: Vec<PathBuf> = tree
-            .absolute
-            .iter()
-            .map(|path| {
-                path.strip_prefix(&top)
-                    .expect("a root lies under its working tree")
-                    .to_path_buf()
-            })
-            .collect();
+    let mut commit_trees = |trees: BTreeMap<PathBuf, (Repo, Tree)>,
+                            state: Result<&Path, String>| {
+        for (top, (repo, tree)) in trees {
+            let ids: Vec<String> = tree.ids.into_iter().collect();
+            let linked_docs: Vec<LinkedDoc> = tree.linked_docs.into_iter().collect();
+            let relative: Vec<PathBuf> = tree
+                .absolute
+                .iter()
+                .map(|path| {
+                    path.strip_prefix(&top)
+                        .expect("a path lies under its working tree")
+                        .to_path_buf()
+                })
+                .collect();
+            let state = match &state {
+                Ok(state) => state,
+                Err(error) => {
+                    warnings.push(failed(&top, &relative, error, None));
+                    continue;
+                }
+            };
+            let (refused, recovery_warnings, report) = commit_under_lock(
+                &repo,
+                &top,
+                &relative,
+                &compose(verb, &ids, &tree.projects),
+                &linked_docs,
+                state,
+                &mut || {},
+                &mut || {},
+            );
+            if refused.is_empty() {
+                paths.extend(tree.absolute);
+            }
+            warnings.extend(recovery_warnings);
+            warnings.extend(refused);
+            committed.extend(report);
+        }
+    };
+
+    // A shared common directory covers all its worktree indexes. Finish each
+    // repository before acquiring the next common-directory lock.
+    for (common, trees) in repositories {
+        if let Some(held) = &held {
+            let state = if held.common == common {
+                Ok(held.state.as_path())
+            } else {
+                Err("held commit lock no longer matches records repository".into())
+            };
+            commit_trees(trees, state);
+            continue;
+        }
         match state_home() {
             Ok(state) => {
-                let (refused, recovery_warnings, report) = commit_paths_report_with_links(
-                    &top,
-                    &relative,
-                    &compose(verb, &ids, &tree.projects),
-                    &linked_docs,
-                    &state,
-                    &mut || {},
-                    &mut || {},
-                    git,
-                );
-                if refused.is_empty() {
-                    paths.extend(tree.absolute);
+                let top = trees.first_key_value().expect("at least one worktree").0;
+                match lock_for(&common, &state, top) {
+                    Ok(_lock) => commit_trees(trees, Ok(&state)),
+                    Err(error) => commit_trees(trees, Err(error)),
                 }
-                warnings.extend(recovery_warnings);
-                warnings.extend(refused);
-                committed.extend(report);
             }
-            Err(error) => warnings.push(failed(&top, &relative, &error, None)),
+            Err(error) => commit_trees(trees, Err(error)),
         }
     }
     (committed, paths)
@@ -1229,10 +1263,12 @@ pub struct CommitLock {
     state: PathBuf,
     _guard: MutationLock,
 }
+pub(crate) fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
+    Ok(discover(dir, git)?.map(|repo| repo.common))
+}
+
 pub fn common_dir(dir: &Path) -> Result<PathBuf, String> {
-    discover(dir, git)?
-        .map(|r| r.common)
-        .ok_or_else(|| "retained publication requires Git records".into())
+    git_common_dir(dir)?.ok_or_else(|| "retained publication requires Git records".into())
 }
 pub fn try_lock(dir: &Path) -> Result<Option<CommitLock>, String> {
     let Some(repo) = discover(dir, git)? else {
@@ -1602,7 +1638,7 @@ mod tests {
         // Feedback uses this membership to tell the user whether the record is committed.
         assert!(commit_written(&mut warnings).contains(&path));
         crate::written::record(&root, &path);
-        assert!(commit_written_report(&mut warnings).is_empty());
+        assert!(commit_written_result(&mut warnings, None).0.is_empty());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
     }

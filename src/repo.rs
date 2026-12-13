@@ -1996,6 +1996,13 @@ impl Project {
         Ok(self.status_paths(&["tasks/"], false)?.map(|s| s.dirty))
     }
 
+    pub(crate) fn lock_record_commit(&self) -> Result<Option<crate::record_commit::CommitLock>> {
+        if !self.commit_records {
+            return Ok(None);
+        }
+        crate::record_commit::try_lock(&self.records).map_err(Error::Io)
+    }
+
     /// Tries the task's id first, then redraws on collision. The preparation and result
     /// belong to a single candidate and are kept only if its file is created exclusively.
     pub(crate) fn create_task<T>(
@@ -2003,7 +2010,7 @@ impl Project {
         registry: &Registry,
         task: &mut Task,
         prepare: impl FnMut(&mut Task) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, Option<crate::record_commit::CommitLock>)> {
         self.create_task_with(registry, task, || fastrand::u32(..0x100_0000), prepare)
     }
 
@@ -2013,7 +2020,7 @@ impl Project {
         task: &mut Task,
         mut candidate: impl FnMut() -> u32,
         mut prepare: impl FnMut(&mut Task) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, Option<crate::record_commit::CommitLock>)> {
         let retries = std::iter::repeat_with(|| TaskId {
             prefix: self.prefix.clone(),
             hex: format!("{:06x}", candidate()),
@@ -2029,11 +2036,12 @@ impl Project {
             // A new record has nothing to restore.
             crate::migrating::freeze::check_write(registry, self, None, &draft)?;
             let raw = serialize_physical(&self.physical_for_save(&draft)?);
+            let commit_lock = self.lock_record_commit()?;
             let linked = self.create_task_file(&draft, &raw);
             match linked {
                 Ok(()) => {
                     *task = draft;
-                    return Ok(result);
+                    return Ok((result, commit_lock));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
@@ -2633,7 +2641,7 @@ mod tests {
         let host = crate::config::HostConfig::default();
         let resolver = crate::resolve::Resolver::new(&p, &registry, &host);
         let mut attempted = Vec::new();
-        let warnings = p
+        let (warnings, _) = p
             .create_task_with(
                 &registry,
                 &mut second,

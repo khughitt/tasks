@@ -233,7 +233,7 @@ pub fn run(
         }
         None => {
             let stamp = super::occurrence_stamp(&mut ctx.warnings);
-            let task = create(
+            let (task, commit_lock) = create(
                 &ctx.project,
                 &ctx.registry,
                 summary,
@@ -246,6 +246,7 @@ pub fn run(
                 attribution,
                 &mut ctx.warnings,
             )?;
+            ctx.commit_lock = commit_lock;
             let at = task.created.clone();
             (task, "created", at)
         }
@@ -339,7 +340,7 @@ fn create(
     stamp: &super::Stamp,
     attribution: Attribution<'_>,
     warnings: &mut Vec<String>,
-) -> Result<Task> {
+) -> Result<(Task, Option<crate::record_commit::CommitLock>)> {
     let agent = super::creation_agent(None, warnings)?;
     let mut task = super::add::blank(target, summary, Status::Idea, agent)?;
     task.tags = vec!["feedback".into(), category.into(), from.into()];
@@ -360,8 +361,8 @@ fn create(
         attribution.origin,
         attribution.session,
     )?;
-    super::create(target, registry, &mut task, |_| Ok(()))?;
-    Ok(task)
+    let ((), commit_lock) = super::create(target, registry, &mut task, |_| Ok(()))?;
+    Ok((task, commit_lock))
 }
 
 #[allow(clippy::too_many_arguments)]

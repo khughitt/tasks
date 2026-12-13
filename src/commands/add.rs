@@ -166,7 +166,7 @@ pub fn run(
         attribution.session,
     )?;
     super::record_new_local_doc_links(&ctx, &task, None, false, false, &[])?;
-    let warnings = create(&ctx.project, &ctx.registry, &mut task, |draft| {
+    let (warnings, commit_lock) = create(&ctx.project, &ctx.registry, &mut task, |draft| {
         crate::related::link_citations(
             &ctx.project,
             &ctx.registry,
@@ -176,6 +176,7 @@ pub fn run(
             &related_change,
         )
     })?;
+    ctx.commit_lock = commit_lock;
     ctx.warnings.extend(warnings);
     ctx.warnings.extend(stamp_warnings);
     super::finish(&mut ctx);

@@ -1264,6 +1264,208 @@ fn tasks_commit_expands_bare_hex_suffix_unless_file_exists_in_records() {
     assert_eq!(subjects(&root)[0], "chore: hex file");
 }
 
+#[test]
+fn killed_commit_waiter_leaves_no_note() {
+    assert_killed_commit_waiter_leaves_no_write(|id| vec!["note", id, "Interrupted note"]);
+}
+
+#[test]
+fn killed_commit_waiter_leaves_no_edit() {
+    assert_killed_commit_waiter_leaves_no_write(|id| {
+        vec!["edit", id, "--title", "Interrupted edit"]
+    });
+}
+
+#[test]
+fn killed_commit_waiter_leaves_no_new_record() {
+    assert_killed_commit_waiter_leaves_no_write(|_| vec!["add", "Interrupted add"]);
+}
+
+#[test]
+fn killed_commit_waiter_leaves_no_claim() {
+    assert_killed_commit_waiter_leaves_no_write(|id| vec!["start", id]);
+}
+
+#[test]
+fn killed_commit_waiter_leaves_no_halt_note() {
+    assert_killed_commit_waiter_leaves_no_write(|id| {
+        vec!["start", id, "--force", "--reason", "Fixture halt override"]
+    });
+}
+
+fn assert_killed_commit_waiter_leaves_no_write(args: impl FnOnce(&str) -> Vec<&str>) {
+    use std::time::Duration;
+    let mut env = TestEnv::new();
+    let root = project(&mut env, "tst", true);
+    let id = env
+        .cmd(&root)
+        .args(["add", "Seed record"])
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .success();
+    let id: serde_json::Value = serde_json::from_slice(&id.get_output().stdout).unwrap();
+    let id = id["id"].as_str().unwrap();
+    let args = args(id);
+    if args.contains(&"--force") {
+        env.json(&root, &["add", "Fixture halt", "-p", "0", "--tag", "halt"]);
+    }
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let record = root.join(format!("tasks/{id}.md"));
+    let record_before = std::fs::read(&record).unwrap();
+    let claim_store = env.claim_store("tst");
+    let claim_before = claim_store
+        .exists()
+        .then(|| std::fs::read(&claim_store).unwrap());
+    kill_commit_waiter(&env, &root, &root, &args);
+
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    let status = git(&root, &["status", "--porcelain", "--untracked-files=all"]);
+    assert!(status.is_empty(), "killed waiter left changes: {status}");
+    assert_eq!(std::fs::read(record).unwrap(), record_before);
+    assert_eq!(
+        claim_store
+            .exists()
+            .then(|| std::fs::read(claim_store).unwrap()),
+        claim_before
+    );
+
+    env.cmd(&root)
+        .args(["note", id, "Writer after interruption"])
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .success();
+    assert_eq!(subjects(&root)[0], format!("chore(tasks): note {id}"));
+    assert!(clean(&root));
+}
+
+fn kill_commit_waiter(env: &TestEnv, root: &Path, scope: &Path, args: &[&str]) {
+    use sha2::{Digest, Sha256};
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{Child, Stdio},
+        time::{Duration, Instant},
+    };
+
+    struct Reap(Child);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(scope.join(".git").as_os_str().as_encoded_bytes())
+    );
+    let lock = env
+        .claim_store("tst")
+        .with_file_name(format!(".commit-{}.lock", &digest[..16]));
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    held.lock().unwrap();
+
+    let log = env.home.path().join("waiter.stderr");
+    let stderr = std::fs::File::create(&log).unwrap();
+    let mut child = Reap(
+        env.raw(root)
+            .args(args)
+            .env("TASKS_SESSION", "commit-wait-test")
+            .env("TASKS_SESSION_PID", std::process::id().to_string())
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let notice = std::fs::read_to_string(&log).unwrap();
+        if notice.contains("tasks: waiting")
+            && notice.contains(&format!("commit {}", scope.join(".git").display()))
+        {
+            break;
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "writer did not wait for the commit lock: {notice}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.0.kill().unwrap();
+    assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop(held);
+}
+
+#[test]
+fn killed_commit_waiter_leaves_independent_authority_and_clone_clean() {
+    for (authority_name, clone_name) in [
+        ("aaa-authority", "zzz-clone"),
+        ("zzz-authority", "aaa-clone"),
+    ] {
+        let env = TestEnv::new();
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let authority = parent.join(authority_name);
+        let local = parent.join(clone_name);
+        std::fs::create_dir(&authority).unwrap();
+        git_init(&authority);
+        env.json(&authority, &["init", "--prefix", "tst"]);
+        let config = authority.join("tasks/.config.toml");
+        let content = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{content}\n[git]\ncommit = true\n")).unwrap();
+        git(&authority, &["add", "."]);
+        git(&authority, &["commit", "-qm", "fixture config"]);
+        let target = add(&env, &authority, "Local target");
+        let halt = env.json(
+            &authority,
+            &["add", "Authority halt", "-p", "0", "--tag", "halt"],
+        );
+        let halt = halt["id"].as_str().unwrap();
+        git(
+            &authority,
+            &["clone", "-q", "--no-local", ".", local.to_str().unwrap()],
+        );
+        common::git_fixture::assert_repo(env.home.path(), &local);
+        let head = git(&authority, &["rev-parse", "HEAD"]);
+        let start = ["start", &target, "--force", "--reason", "Fixture override"];
+
+        kill_commit_waiter(&env, &local, &authority, &start);
+        assert!(
+            clean(&authority),
+            "killed waiter wrote the authority halt record"
+        );
+        assert!(clean(&local), "killed waiter wrote the clone record");
+        assert_eq!(git(&authority, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&local, &["rev-parse", "HEAD"]), head);
+        assert!(!env.claim_store("tst").exists());
+
+        kill_commit_waiter(&env, &local, &local, &start);
+        assert!(clean(&authority) && clean(&local));
+        assert_eq!(
+            subjects(&authority)[0],
+            format!("chore(tasks): start {halt}")
+        );
+        assert_eq!(git(&local, &["rev-parse", "HEAD"]), head);
+        assert!(!env.claim_store("tst").exists());
+
+        common::as_agent(&env, &local, "commit-wait-test")
+            .args(start)
+            .timeout(std::time::Duration::from_secs(10))
+            .assert()
+            .success();
+        assert!(clean(&authority) && clean(&local));
+        assert_eq!(
+            subjects(&authority)[0],
+            format!("chore(tasks): start {halt}")
+        );
+        assert_eq!(subjects(&local)[0], format!("chore(tasks): start {target}"));
+    }
+}
+
 // A missing notice, polling delay, incorrect lock identity or JSON warning blocks this test.
 #[test]
 fn lock_wait_prefix_and_commit() {

@@ -335,7 +335,14 @@ recorded former storage, without making that checkout writable.
 
 `[git] commit = true` opts record writes into scoped commits, once per git worktree,
 serialized per repository under `$XDG_STATE_HOME/tasks/claims/.commit-<common_hex>.lock`.
-Default false is manual. Commits include command record/attachment paths plus
+Default false is manual. Validated record saves and new task creation take that
+lock before publishing a record or changing its claim and keep the same guard
+through the commit. Prefix and any holds locks come first. A writer interrupted
+while waiting at that boundary leaves the record, claim and index unchanged.
+Commits from different worktrees of the same repository share the guard and
+use their own indexes. When a forced start writes its halt audit in a separate
+Git repository, it commits the attempted override in the authority before it
+takes the target's commit lock. Commits include command record/attachment paths plus
 anything a hook stages; concurrent git staging can also land. Subjects are
 `chore(tasks): <verb> <ids>` (add/feedback include title, capped at 72 characters),
 without attribution trailers. Migrate uses its source/successor/count subject
@@ -350,8 +357,9 @@ each commit records its own paths and staged blobs in a per-worktree ledger
 unstage on cleanup, the next commit in that worktree recovers its own staged
 entries while still deferring on foreign staging.
 
-`commit_unavailable`, `commit_deferred`, `commit_failed` and cleanup warnings do
-not undo the record write or change its success exit status. An automatic record
+A failure to take the pre-write guard aborts the operation. After a write,
+`commit_unavailable`, `commit_deferred`, `commit_failed` and cleanup warnings
+leave the record in place and preserve the write's success exit status. An automatic record
 commit also defers with `commit_deferred` when a write adds or changes a local
 `--spec`, `--plan`, or `input`/`context` `--ref` pointing to a records document
 that is absent from the Git index, leaving both the record and document unstaged

@@ -320,7 +320,7 @@ pub(super) fn create<T>(
     registry: &Registry,
     task: &mut Task,
     mut prepare: impl FnMut(&mut Task) -> Result<T>,
-) -> Result<T> {
+) -> Result<(T, Option<crate::record_commit::CommitLock>)> {
     task.updated = crate::time::now();
     project.create_task(registry, task, |draft| {
         let result = prepare(draft)?;
@@ -698,9 +698,30 @@ pub fn save(ctx: &mut Ctx, task: &mut Task) -> Result<()> {
     })
 }
 
+pub(super) fn save_before(
+    ctx: &mut Ctx,
+    task: &mut Task,
+    before_lock: impl FnOnce(&mut Ctx) -> Result<()>,
+    before_write: impl FnOnce(&Ctx) -> Result<()>,
+) -> Result<()> {
+    save_with_prewrite(ctx, task, before_lock, before_write, |ctx, task| {
+        ctx.project.write_validated_task(&ctx.registry, task)
+    })
+}
+
 pub(super) fn save_with(
     ctx: &mut Ctx,
     task: &mut Task,
+    ordinary_write: impl FnOnce(&Ctx, &Task) -> Result<()>,
+) -> Result<()> {
+    save_with_prewrite(ctx, task, |_| Ok(()), |_| Ok(()), ordinary_write)
+}
+
+fn save_with_prewrite(
+    ctx: &mut Ctx,
+    task: &mut Task,
+    before_lock: impl FnOnce(&mut Ctx) -> Result<()>,
+    before_write: impl FnOnce(&Ctx) -> Result<()>,
     ordinary_write: impl FnOnce(&Ctx, &Task) -> Result<()>,
 ) -> Result<()> {
     task.updated = crate::time::after(&task.updated)?;
@@ -708,24 +729,31 @@ pub(super) fn save_with(
     ctx.project.validate_docs(task)?;
     ctx.project.validate_invariants(&ctx.registry, task)?;
     crate::migrating::freeze::check_stored(&ctx.registry, &ctx.project, task)?;
+    let pending_claim = ctx.pending_claim.take();
+    if let Some((id, ClaimIntent::Acquire(claim))) = &pending_claim {
+        let replaced = ctx
+            .claims_mut()?
+            .get(id)
+            .map(|claim| claim.holds.as_slice());
+        if claim.holds.as_slice() != replaced.unwrap_or_default() && ctx.holds_lock.is_none() {
+            return Err(Error::Io(format!(
+                "the claim on {id} changes its holds without the holds lock"
+            )));
+        }
+    }
+    if pending_claim.is_none() {
+        // Resolve the store before waiting so a corrupt store cannot hide an edit.
+        ctx.claims_mut()?;
+    }
+    before_lock(ctx)?;
+    if ctx.commit_lock.is_none() {
+        ctx.commit_lock = ctx.project.lock_record_commit()?;
+    }
+    before_write(ctx)?;
     let clear_escalation = std::mem::take(&mut ctx.clear_escalation);
 
-    match ctx.pending_claim.take() {
+    match pending_claim {
         Some((id, ClaimIntent::Acquire(claim))) => {
-            // Current contract (docs/user-guide.md): a claim whose holds differ from the one it replaces
-            // is published, and on a failed record write rolled back, only under the holds
-            // lock. A path that changed holds without taking it is a bug, refused here
-            // before anything is written.
-            let replaced = ctx
-                .claims_mut()?
-                .get(&id)
-                .map(|claim| claim.holds.clone())
-                .unwrap_or_default();
-            if claim.holds != replaced && ctx.holds_lock.is_none() {
-                return Err(Error::Io(format!(
-                    "the claim on {id} changes its holds without the holds lock"
-                )));
-            }
             let store = ctx.claims_mut()?;
             // Captured, never assumed absent: a repeated `start` by the owner and a forced
             // takeover both write over an existing claim, and a blanket removal on failure
@@ -904,8 +932,6 @@ pub(super) fn save_with(
             ctx.project.write_validated_task(&ctx.registry, task)
         }
         None => {
-            // Resolve the store before writing so a corrupt store cannot hide a landed edit.
-            ctx.claims_mut()?;
             ordinary_write(ctx, task)?;
             let store = ctx.claims_mut()?;
             store.prune_dead();

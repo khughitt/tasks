@@ -136,6 +136,7 @@ pub fn start(
             "claim fence acquired session mismatch".into(),
         ));
     }
+    let mut halt_notes = Vec::new();
     if !blockers.is_empty() {
         let reason = reason.as_deref().expect("override reason was validated");
         let ids = blockers
@@ -158,10 +159,7 @@ pub fn start(
             halt.updated = crate::time::after(&halt.updated)?;
             crate::format::validate_task(&halt)?;
             snapshot.authority().validate_docs(&halt)?;
-            // Append-only audit note: this authority write skips load's sibling stale-copy guard.
-            // No retired check here: the halt is in this project, which already passed
-            // `reject_retired` under the lock, so a retired project never reaches this write.
-            snapshot.authority().write_task(&ctx.registry, &halt)?;
+            halt_notes.push(halt);
         }
         append_note(&mut task, &owner, &target_note)?;
     }
@@ -195,7 +193,24 @@ pub fn start(
         ctx.warnings
             .push("--reason was unused because no override or takeover was needed".into());
     }
-    save(&mut ctx, &mut task)?;
+    let authority = snapshot.authority();
+    let separate_audit = !halt_notes.is_empty() && separate_halt_commit(&ctx.project, authority)?;
+    super::mutate::save_before(
+        &mut ctx,
+        &mut task,
+        |ctx| {
+            if separate_audit {
+                commit_halt_attempt(ctx, authority, &halt_notes)?;
+            }
+            Ok(())
+        },
+        |ctx| {
+            if !separate_audit {
+                write_halt_attempts(ctx, authority, &halt_notes)?;
+            }
+            Ok(())
+        },
+    )?;
     // Only now that the acquire has landed may a holder be told it happened.
     if let Some(notes) = holder_notes {
         super::note_need_holders(&mut ctx, notes);
@@ -324,6 +339,60 @@ pub(super) fn refuse_reserved_note(text: &str, source: &str) -> Result<()> {
         return Err(Error::ReservedNote(format!(
             "{source}: {stored:?} is reserved for the tracker's decay records; \
              reword the note"
+        )));
+    }
+    Ok(())
+}
+
+fn separate_halt_commit(
+    target: &crate::repo::Project,
+    authority: &crate::repo::Project,
+) -> Result<bool> {
+    if !authority.commit_records || target.records == authority.records {
+        return Ok(false);
+    }
+    let Some(authority_common) =
+        crate::record_commit::git_common_dir(&authority.records).map_err(Error::Io)?
+    else {
+        return Ok(false);
+    };
+    if !target.commit_records {
+        return Ok(true);
+    }
+    let target_common = crate::record_commit::git_common_dir(&target.records).map_err(Error::Io)?;
+    Ok(target_common.as_ref() != Some(&authority_common))
+}
+
+fn write_halt_attempts(ctx: &Ctx, authority: &crate::repo::Project, notes: &[Task]) -> Result<()> {
+    for halt in notes {
+        // Append-only audit note in the authority checkout, under the project prefix lock.
+        authority.write_task(&ctx.registry, halt)?;
+    }
+    Ok(())
+}
+
+fn commit_halt_attempt(
+    ctx: &mut Ctx,
+    authority: &crate::repo::Project,
+    notes: &[Task],
+) -> Result<()> {
+    // The attempted override belongs to the authority before the target can start.
+    // Close this repository's write and commit phase before waiting on the target.
+    let lock = authority.lock_record_commit()?.ok_or_else(|| {
+        Error::Io("the halt authority no longer has a records commit lock".into())
+    })?;
+    let written = write_halt_attempts(ctx, authority, notes);
+    let first_warning = ctx.warnings.len();
+    let (_, committed) = crate::record_commit::commit_written_result(&mut ctx.warnings, Some(lock));
+    written?;
+    if notes
+        .iter()
+        .any(|halt| !committed.contains(&authority.task_path(&halt.id)))
+    {
+        return Err(Error::Io(format!(
+            "could not commit the halt override before starting in {}: {}",
+            ctx.project.records.display(),
+            ctx.warnings[first_warning..].join("; ")
         )));
     }
     Ok(())
