@@ -130,7 +130,16 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
   binary before moving synced records: older binaries cannot parse the new fields.
   For counterpart findings or manual undo, see the
   [recovery limits](../../docs/project-operations.md#move-manual-undo).
-- A growing task record: `tasks check --growth` reports active bytes and complete
+- <a id="growing-records-and-wide-checks"></a>A growing task record and wide checks:
+  `tasks check` accepts `--project <prefix>`, `--all-projects` and `--group <name>` (with
+  or without `--growth`; all conflict with `--staged`). Single-project checks (local or
+  `--project`) omit `project` on findings and growth rows. Wide scopes (`--all-projects`
+  and `--group`) walk reachable active projects via the shared registry scope, emit one
+  combined report where every finding and growth row carries `project` (unreachable
+  members appear as `project_unreachable` warnings, and retired projects are omitted
+  unless named by `--project`), sort `growth` rows globally by `record_bytes` descending
+  then `id`, and exit 1 when any covered project has errors. `tasks check --growth`
+  reports active bytes and complete
   logical-history counts. `tasks archive-notes <id>` is a read-only lossless
   note-archive preview. The shared-reader rollout is complete and apply verifies
   its own result. The owner (the session holding or closing the record) may approve

@@ -54,8 +54,18 @@ enum Counterpart {
     Unreachable,
 }
 
+struct CheckEnv<'a> {
+    project: &'a crate::repo::Project,
+    registry: &'a crate::registry::Registry,
+    host: &'a crate::config::HostConfig,
+    catalogue: &'a crate::catalogue::discovery::Catalogue,
+    pending_moves: &'a [crate::moving::journal::Journal],
+    pending_migrations: &'a [crate::migrating::journal::MigrationJournal],
+}
+
 fn finding(task: Option<&Task>, file: String, kind: &str, detail: String) -> Finding {
     Finding {
+        project: None,
         id: task.map(|task| task.id.to_string()),
         file,
         kind: kind.into(),
@@ -80,6 +90,7 @@ fn record_cycle(
         let lowest = cycle[..cycle.len() - 1].iter().min().unwrap();
         let path: Vec<String> = cycle.iter().map(ToString::to_string).collect();
         errors.push(Finding {
+            project: None,
             id: Some(lowest.to_string()),
             file: format!("tasks/{lowest}.md"),
             kind: kind.into(),
@@ -89,7 +100,7 @@ fn record_cycle(
 }
 
 fn lifecycle_findings(
-    ctx: &Ctx,
+    ctx: &CheckEnv<'_>,
     tasks: &[Task],
     errors: &mut Vec<Finding>,
     warnings: &mut Vec<Finding>,
@@ -103,8 +114,7 @@ fn lifecycle_findings(
         .as_ref()
         .and_then(|r| r.successor.as_ref())
     {
-        match crate::scope::open_registered(&ctx.registry, successor, crate::scope::Origin::Prefix)
-        {
+        match crate::scope::open_registered(ctx.registry, successor, crate::scope::Origin::Prefix) {
             Ok(project) if project.retired.is_some() => error(
                 "retired_successor_retired",
                 format!("successor {successor:?} is retired"),
@@ -120,7 +130,7 @@ fn lifecycle_findings(
             ),
         }
     }
-    if let Err(reason) = crate::scope::check_predecessor_pairing(&ctx.registry, &ctx.project) {
+    if let Err(reason) = crate::scope::check_predecessor_pairing(ctx.registry, ctx.project) {
         error("predecessor_registry_mismatch", reason.to_string());
     }
     let Some(pred) = &ctx.project.predecessor else {
@@ -141,7 +151,7 @@ fn lifecycle_findings(
             ),
         );
     }
-    if !crate::scope::is_reachable(&ctx.registry, &pred.prefix)? {
+    if !crate::scope::is_reachable(ctx.registry, &pred.prefix)? {
         warnings.push(finding(
             None,
             crate::repo::CONFIG_REL.into(),
@@ -154,7 +164,7 @@ fn lifecycle_findings(
         return Ok(());
     }
     let predecessor =
-        crate::scope::open_registered(&ctx.registry, &pred.prefix, crate::scope::Origin::Prefix)?;
+        crate::scope::open_registered(ctx.registry, &pred.prefix, crate::scope::Origin::Prefix)?;
     if predecessor
         .retired
         .as_ref()
@@ -289,14 +299,14 @@ enum EffectiveStage {
 /// worktree branch cut before the declaration), as `where` reports policy and
 /// `effective_retirement` reads retirement. An invalid value in this copy is an error
 /// here; an invalid registered value is the registered checkout's own finding.
-fn effective_stage(ctx: &Ctx) -> Result<EffectiveStage> {
+fn effective_stage(ctx: &CheckEnv<'_>) -> Result<EffectiveStage> {
     if let Some(stage) = ctx.project.declared_stage()? {
         return Ok(EffectiveStage::Declared(stage));
     }
-    match crate::scope::config_dir(&ctx.registry, &ctx.project.prefix) {
+    match crate::scope::config_dir(ctx.registry, &ctx.project.prefix) {
         Some(dir) if dir != ctx.project.records => {
             let registered = crate::scope::open_registered(
-                &ctx.registry,
+                ctx.registry,
                 &ctx.project.prefix,
                 crate::scope::Origin::Prefix,
             );
@@ -315,13 +325,12 @@ fn effective_stage(ctx: &Ctx) -> Result<EffectiveStage> {
 /// it (docs/configuration.md). A collision is a warning: it is a fact about two entries,
 /// and an error would block every commit of a project that did not introduce it.
 fn catalogue_findings(
-    ctx: &Ctx,
+    ctx: &CheckEnv<'_>,
     retired: bool,
     errors: &mut Vec<Finding>,
     warnings: &mut Vec<Finding>,
 ) -> Result<()> {
     let config = crate::repo::CONFIG_REL;
-    let catalogue = crate::catalogue::discovery::Catalogue::build(&ctx.registry);
     match effective_stage(ctx) {
         Err(error) => errors.push(finding(
             None,
@@ -342,7 +351,7 @@ fn catalogue_findings(
         Ok(EffectiveStage::Missing | EffectiveStage::Unknown) => {}
         Ok(EffectiveStage::Declared(stage)) if !retired => {
             use crate::catalogue::stages::{conflicts, name};
-            for conflict in conflicts(&ctx.registry, &catalogue, &ctx.project, stage)? {
+            for conflict in conflicts(ctx.registry, ctx.catalogue, ctx.project, stage)? {
                 errors.push(finding(
                     None,
                     config.into(),
@@ -363,7 +372,8 @@ fn catalogue_findings(
         Ok(EffectiveStage::Declared(_)) => {}
     }
     let live = ctx.registry.canonical_prefix(&ctx.project.prefix);
-    let others = catalogue
+    let others = ctx
+        .catalogue
         .entries
         .iter()
         .filter_map(|(prefix, state)| match state {
@@ -373,8 +383,8 @@ fn catalogue_findings(
             _ => None,
         });
     for collision in crate::catalogue::words::collisions(
-        &ctx.registry,
-        others.chain(std::iter::once(&ctx.project)),
+        ctx.registry,
+        others.chain(std::iter::once(ctx.project)),
     ) {
         if collision.involves(&ctx.project.prefix) {
             warnings.push(finding(
@@ -389,6 +399,111 @@ fn catalogue_findings(
 }
 
 pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
+    let catalogue = crate::catalogue::discovery::Catalogue::build(&ctx.registry);
+    let pending_moves = crate::moving::journal::Journal::pending()?;
+    let pending_migrations = crate::migrating::journal::MigrationJournal::pending()?;
+    let env = CheckEnv {
+        project: &ctx.project,
+        registry: &ctx.registry,
+        host: &ctx.host,
+        catalogue: &catalogue,
+        pending_moves: &pending_moves,
+        pending_migrations: &pending_migrations,
+    };
+    Ok(Output::Check(check_project(&env, growth)?))
+}
+
+fn scope_warning_finding(warning: crate::scope::ScopeWarning) -> Finding {
+    let detail = warning.to_string();
+    match warning {
+        crate::scope::ScopeWarning::RegistryEmpty => Finding {
+            project: None,
+            id: None,
+            file: "projects.toml".into(),
+            kind: "registry_empty".into(),
+            detail,
+        },
+        crate::scope::ScopeWarning::CurrentUnregistered(prefix) => Finding {
+            project: Some(prefix),
+            id: None,
+            file: crate::repo::CONFIG_REL.into(),
+            kind: "project_unregistered".into(),
+            detail,
+        },
+        crate::scope::ScopeWarning::RecordsUnpaired(_) => Finding {
+            project: None,
+            id: None,
+            file: crate::repo::CONFIG_REL.into(),
+            kind: "records_unpaired".into(),
+            detail,
+        },
+        crate::scope::ScopeWarning::ProjectUnreachable { prefix, .. } => Finding {
+            project: Some(prefix),
+            id: None,
+            file: crate::repo::CONFIG_REL.into(),
+            kind: "project_unreachable".into(),
+            detail,
+        },
+    }
+}
+
+pub(crate) fn run_wide(
+    projects: Vec<crate::repo::Project>,
+    registry: crate::registry::Registry,
+    host: std::sync::Arc<crate::config::HostConfig>,
+    scope_warnings: Vec<crate::scope::ScopeWarning>,
+    growth: bool,
+) -> Result<Output> {
+    let catalogue = crate::catalogue::discovery::Catalogue::build(&registry);
+    let pending_moves = crate::moving::journal::Journal::pending()?;
+    let pending_migrations = crate::migrating::journal::MigrationJournal::pending()?;
+    let mut errors = Vec::new();
+    let mut warnings: Vec<Finding> = scope_warnings
+        .into_iter()
+        .map(scope_warning_finding)
+        .collect();
+    let mut growth_rows = Vec::new();
+    for project in &projects {
+        let env = CheckEnv {
+            project,
+            registry: &registry,
+            host: &host,
+            catalogue: &catalogue,
+            pending_moves: &pending_moves,
+            pending_migrations: &pending_migrations,
+        };
+        let mut out = check_project(&env, growth)?;
+        for err in &mut out.errors {
+            err.project = Some(project.prefix.clone());
+        }
+        for warn in &mut out.warnings {
+            warn.project = Some(project.prefix.clone());
+        }
+        errors.extend(out.errors);
+        warnings.extend(out.warnings);
+        if let Some(mut rows) = out.growth {
+            for row in &mut rows {
+                row.project = Some(project.prefix.clone());
+            }
+            growth_rows.extend(rows);
+        }
+    }
+    if growth {
+        growth_rows.sort_by(|left, right| {
+            right
+                .record_bytes
+                .cmp(&left.record_bytes)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+    }
+    Ok(Output::Check(CheckOut {
+        errors,
+        warnings,
+        growth: growth.then_some(growth_rows),
+    }))
+}
+
+fn check_project(ctx: &CheckEnv<'_>, growth: bool) -> Result<CheckOut> {
     // A code tree whose index still holds the config is on the pre-move side of the
     // migration: the walk missed it only because the working tree lost it.
     if ctx.project.kind == crate::repo::Kind::Detached
@@ -400,17 +515,19 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             &ctx.project.records,
         ));
     }
-    let pending: Vec<_> = crate::moving::journal::Journal::pending()?
-        .into_iter()
+    let pending: Vec<_> = ctx
+        .pending_moves
+        .iter()
         .filter(|journal| journal.names_prefix(ctx.registry.canonical_prefix(&ctx.project.prefix)))
         .collect();
-    let migrations: Vec<_> = crate::migrating::journal::MigrationJournal::pending()?
-        .into_iter()
+    let migrations: Vec<_> = ctx
+        .pending_migrations
+        .iter()
         .filter(|journal| journal.names_prefix(ctx.registry.canonical_prefix(&ctx.project.prefix)))
         .collect();
     let snapshot = if ctx.project.content.is_none() {
         Some(crate::attachments::transaction::read_guard(
-            &ctx.project,
+            ctx.project,
             |_| true,
         )?)
     } else {
@@ -436,13 +553,13 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             .then_with(|| left.id.cmp(&right.id))
     });
     let tasks: Vec<_> = records.into_iter().map(|(task, _)| task).collect();
-    let attachment_problems = crate::attachments::audit(&ctx.project, &tasks)?;
+    let attachment_problems = crate::attachments::audit(ctx.project, &tasks)?;
     drop(snapshot);
     let mut errors = Vec::new();
     // A worktree made before the retirement holds no `[retired]` until a merge; the
     // registered checkout's declaration covers it, as it does for writes. One that cannot
     // be read is an error finding, so the rest of the report still runs.
-    let retired = match super::effective_retirement(&ctx.registry, &ctx.project) {
+    let retired = match super::effective_retirement(ctx.registry, ctx.project) {
         Ok(retirement) => retirement.is_some(),
         Err(error) => {
             errors.push(finding(
@@ -454,7 +571,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             false
         }
     };
-    let authority = crate::scope::config_dir(&ctx.registry, &ctx.project.prefix)
+    let authority = crate::scope::config_dir(ctx.registry, &ctx.project.prefix)
         .unwrap_or_else(|| ctx.project.records.clone());
     // A retired project takes no writes, so the record cannot be closed as it stands;
     // a worktree's open copy is a stale branch of work the retirement already closed.
@@ -476,12 +593,13 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             format!("project {:?} has no color; choose a color and set color = \"#RRGGBB\" in its tracker config", ctx.project.prefix),
         ));
     }
-    lifecycle_findings(&ctx, &tasks, &mut errors, &mut warnings)?;
-    catalogue_findings(&ctx, retired, &mut errors, &mut warnings)?;
+    lifecycle_findings(ctx, &tasks, &mut errors, &mut warnings)?;
+    catalogue_findings(ctx, retired, &mut errors, &mut warnings)?;
     let threshold = ctx.project.growth_warn_bytes();
     for row in &growth_rows {
         if row.record_bytes > threshold {
             warnings.push(Finding {
+                project: None,
                 id: Some(row.id.clone()),
                 file: format!("tasks/{}.md", row.id),
                 kind: "record_growth".into(),
@@ -520,6 +638,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
 
     for future in &unsupported_records {
         warnings.push(Finding {
+            project: None,
             id: Some(future.id.to_string()),
             file: future.path.clone(),
             kind: "unsupported_record_version".into(),
@@ -538,7 +657,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
     // In a Git-backed records checkout, plain `tasks check` also enforces the changed-index
     // record guard (today's records pre-commit hook invokes plain `tasks check`).
     if ctx.project.content.is_none()
-        && let Some(guard) = crate::staged::guard::check_plain_git_index(&ctx.project)?
+        && let Some(guard) = crate::staged::guard::check_plain_git_index(ctx.project)?
     {
         for err in guard.errors {
             if !errors
@@ -581,7 +700,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         ));
     }
 
-    let mut resolver = Resolver::new(&ctx.project, &ctx.registry, &ctx.host);
+    let mut resolver = Resolver::new(ctx.project, ctx.registry, ctx.host);
     resolver.set_fetch_budget(crate::doc_fetch::OPTIONAL_BUDGET);
     let unchecked = resolver.prefetch_external(&external_check_order(&tasks)?)?;
     if !unchecked.is_empty() {
@@ -640,7 +759,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                 None => Counterpart::Missing,
             });
         }
-        if !crate::scope::is_reachable(&ctx.registry, &canonical.prefix)? {
+        if !crate::scope::is_reachable(ctx.registry, &canonical.prefix)? {
             return Ok(Counterpart::Unreachable);
         }
         Ok(match foreign(id) {
@@ -806,7 +925,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                     // A piece that moved into this project is now same-project work, which
                     // belongs under the goal as a child.
                     Ok(Some(end))
-                        if crate::pieces::is_piece(&ctx.registry, task, dependency)
+                        if crate::pieces::is_piece(ctx.registry, task, dependency)
                             && ctx.registry.canonical_id(&end.id).prefix
                                 == ctx.registry.canonical_id(&task.id).prefix =>
                     {
@@ -822,7 +941,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                     }
                     // A piece keeps its mark on the successor: declare it first, then drop
                     // the tombstone edge, which unmarks the old spelling.
-                    Ok(Some(end)) if crate::pieces::is_piece(&ctx.registry, task, dependency) => {
+                    Ok(Some(end)) if crate::pieces::is_piece(ctx.registry, task, dependency) => {
                         warnings.push(finding(
                             Some(task),
                             file.clone(),
@@ -1102,7 +1221,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             ));
         }
         if task.every.is_some() {
-            let kids = crate::hierarchy::children(&tasks, &task.id, &ctx.registry);
+            let kids = crate::hierarchy::children(&tasks, &task.id, ctx.registry);
             if crate::hierarchy::is_goal(task, !kids.is_empty()) {
                 let detail = if !kids.is_empty() {
                     format!(
@@ -1150,7 +1269,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                     "only a shelf combines every with a review checkpoint".into(),
                 ));
             }
-            let kids = crate::hierarchy::children(&tasks, &task.id, &ctx.registry);
+            let kids = crate::hierarchy::children(&tasks, &task.id, ctx.registry);
             if task.status != Status::Shelved && crate::hierarchy::is_goal(task, !kids.is_empty()) {
                 let detail = if !kids.is_empty() {
                     format!(
@@ -1214,7 +1333,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         }
         // A merge or a hand edit can leave a lane inside a lane.
         if task.lane
-            && let Some(outer) = crate::hierarchy::enclosing_lane(&tasks, task, &ctx.registry)
+            && let Some(outer) = crate::hierarchy::enclosing_lane(&tasks, task, ctx.registry)
         {
             errors.push(finding(
                 Some(task),
@@ -1231,7 +1350,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         // not an error.
         if task.lane
             && crate::hierarchy::is_active(task)
-            && crate::hierarchy::children(&tasks, &task.id, &ctx.registry).is_empty()
+            && crate::hierarchy::children(&tasks, &task.id, ctx.registry).is_empty()
         {
             warnings.push(finding(
                 Some(task),
@@ -1250,7 +1369,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
                 if matches!(crate::refs::location(&entry.reference)?, Location::External) {
                     continue;
                 }
-                let presence = crate::refs::present(&resolver, &ctx.project, task, entry)?;
+                let presence = crate::refs::present(&resolver, ctx.project, task, entry)?;
                 if entry.relation == Relation::Output && !matches!(&presence, Presence::Special(_))
                 {
                     continue;
@@ -1380,7 +1499,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
 
     let mut seen_parent_cycles = BTreeSet::new();
     for task in &tasks {
-        if let Some(cycle) = crate::hierarchy::parent_cycle(&tasks, &task.id, &ctx.registry) {
+        if let Some(cycle) = crate::hierarchy::parent_cycle(&tasks, &task.id, ctx.registry) {
             record_cycle(&cycle, "parent_cycle", &mut seen_parent_cycles, &mut errors);
         }
     }
@@ -1401,7 +1520,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         }
     }
 
-    if let Err(error) = crate::retained::lineage::check_live(&ctx.project, &tasks) {
+    if let Err(error) = crate::retained::lineage::check_live(ctx.project, &tasks) {
         errors.push(finding(
             None,
             crate::repo::CONFIG_REL.into(),
@@ -1409,7 +1528,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
             error.to_string(),
         ));
     }
-    if let Err(error) = crate::retained::recovery::check_live(&ctx.project, &tasks) {
+    if let Err(error) = crate::retained::recovery::check_live(ctx.project, &tasks) {
         errors.push(finding(
             None,
             crate::repo::CONFIG_REL.into(),
@@ -1419,6 +1538,7 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
     }
     for problem in attachment_problems {
         let finding = Finding {
+            project: None,
             id: problem.id.map(|id| id.to_string()),
             file: problem.file,
             kind: problem.kind.into(),
@@ -1430,11 +1550,11 @@ pub fn run(ctx: Ctx, growth: bool) -> Result<Output> {
         }
     }
 
-    Ok(Output::Check(CheckOut {
+    Ok(CheckOut {
         errors,
         warnings,
         growth: growth.then_some(growth_rows),
-    }))
+    })
 }
 
 #[cfg(test)]

@@ -1444,8 +1444,10 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         growth: bool,
         /// Check the records as the index Git will publish them (GIT_INDEX_FILE in a
         /// pre-commit hook, else the repository's index), not the working tree.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["project", "all_projects", "group"])]
         staged: bool,
+        #[command(flatten)]
+        scope: ScopeArgs,
     },
     /// Report eligibility for exact local task attachment paths
     Attachments {

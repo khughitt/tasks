@@ -213,28 +213,56 @@ pub fn is_reachable(registry: &Registry, prefix: &str) -> Result<bool> {
     Ok(dir.try_exists()? && has_config(&dir)?)
 }
 
-/// The two warnings every registry-wide command shares: an empty registry, and a `cwd`
-/// inside a project the registry does not know, which would otherwise vanish from its
-/// own portfolio view. The only look at `cwd` a wide command takes, and read-only.
-pub fn registry_warnings(registry: &Registry, cwd: &Path) -> Result<Vec<String>> {
+/// Typed scope-opening warnings shared by wide reads (`to_string`) and `check`
+/// (which emits structured findings).
+pub(crate) enum ScopeWarning {
+    RegistryEmpty,
+    CurrentUnregistered(String),
+    RecordsUnpaired(String),
+    ProjectUnreachable { prefix: String, root: PathBuf },
+}
+
+impl std::fmt::Display for ScopeWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RegistryEmpty => f.write_str("registry is empty"),
+            Self::CurrentUnregistered(prefix) => {
+                write!(f, "current project {prefix} is not registered")
+            }
+            Self::RecordsUnpaired(detail) => f.write_str(detail),
+            Self::ProjectUnreachable { prefix, root } => {
+                write!(f, "project {prefix} at {} is unreachable", root.display())
+            }
+        }
+    }
+}
+
+fn registry_warnings_typed(registry: &Registry, cwd: &Path) -> Result<Vec<ScopeWarning>> {
     let mut warnings = Vec::new();
     if registry.projects.is_empty() {
-        warnings.push("registry is empty".into());
+        warnings.push(ScopeWarning::RegistryEmpty);
     }
     match Project::locate_with(registry, cwd) {
         Ok(current) if !registry.projects.contains_key(&current.prefix) => {
-            warnings.push(format!(
-                "current project {} is not registered",
-                current.prefix
-            ));
+            warnings.push(ScopeWarning::CurrentUnregistered(current.prefix));
         }
         Ok(_) | Err(Error::NoProject(_)) => {}
         // Current contract (docs/task-model.md): only a registered root can be unpaired. A portfolio read does not
         // open the cwd's project, so it reports the remedy and carries on.
-        Err(Error::RecordsUnpaired(detail)) => warnings.push(detail),
+        Err(Error::RecordsUnpaired(detail)) => warnings.push(ScopeWarning::RecordsUnpaired(detail)),
         Err(error) => return Err(error),
     }
     Ok(warnings)
+}
+
+/// The two warnings every registry-wide command shares: an empty registry, and a `cwd`
+/// inside a project the registry does not know, which would otherwise vanish from its
+/// own portfolio view. The only look at `cwd` a wide command takes, and read-only.
+pub fn registry_warnings(registry: &Registry, cwd: &Path) -> Result<Vec<String>> {
+    Ok(registry_warnings_typed(registry, cwd)?
+        .into_iter()
+        .map(|w| w.to_string())
+        .collect())
 }
 
 /// What a read command looks at: one project, or a selection from the registry.
@@ -259,6 +287,16 @@ impl Scope {
         Self::open_members(registry, cwd, members, None, false)
     }
 
+    /// Every reachable registered project for `tasks check`, skipping predecessor-pairing
+    /// failure at open so `check` reports `predecessor_registry_mismatch` as a finding.
+    pub(crate) fn open_all_for_check(
+        registry: &Registry,
+        cwd: &Path,
+    ) -> Result<(Scope, Vec<ScopeWarning>)> {
+        let members = registry.projects.keys().cloned().collect();
+        Self::open_members_typed(registry, cwd, members, None, false, false)
+    }
+
     /// Every reachable registered project, retired ones included. Only an inventory that
     /// must see history in projects that are over (`move`'s inbound dependents, spec
     /// docs/project-operations.md) reads this; wide reads use `open_all`.
@@ -273,6 +311,16 @@ impl Scope {
     pub fn open_group(registry: &Registry, cwd: &Path, name: &str) -> Result<(Scope, Vec<String>)> {
         let members = registry.group(name)?.to_vec();
         Self::open_members(registry, cwd, members, Some(name.to_string()), false)
+    }
+
+    /// `--group <name>` for `tasks check`, with typed scope warnings and check-mode open.
+    pub(crate) fn open_group_for_check(
+        registry: &Registry,
+        cwd: &Path,
+        name: &str,
+    ) -> Result<(Scope, Vec<ScopeWarning>)> {
+        let members = registry.group(name)?.to_vec();
+        Self::open_members_typed(registry, cwd, members, Some(name.to_string()), false, false)
     }
 
     /// Search a list of registered prefixes using the same scan as a project group.
@@ -307,7 +355,20 @@ impl Scope {
         group: Option<String>,
         keep_retired: bool,
     ) -> Result<(Scope, Vec<String>)> {
-        let mut warnings = registry_warnings(registry, cwd)?;
+        let (scope, warnings) =
+            Self::open_members_typed(registry, cwd, members, group, keep_retired, true)?;
+        Ok((scope, warnings.into_iter().map(|w| w.to_string()).collect()))
+    }
+
+    fn open_members_typed(
+        registry: &Registry,
+        cwd: &Path,
+        members: Vec<String>,
+        group: Option<String>,
+        keep_retired: bool,
+        check_predecessor: bool,
+    ) -> Result<(Scope, Vec<ScopeWarning>)> {
+        let mut warnings = registry_warnings_typed(registry, cwd)?;
         let mut projects = Vec::new();
         let mut retired = Vec::new();
         for (prefix, root) in registry
@@ -316,13 +377,17 @@ impl Scope {
             .filter(|(prefix, _)| members.contains(prefix))
         {
             if !is_reachable(registry, prefix)? {
-                warnings.push(format!(
-                    "project {prefix} at {} is unreachable",
-                    root.display()
-                ));
+                warnings.push(ScopeWarning::ProjectUnreachable {
+                    prefix: prefix.clone(),
+                    root: root.clone(),
+                });
                 continue;
             }
-            let project = open_registered(registry, prefix, Origin::Prefix)?;
+            let project = if check_predecessor {
+                open_registered(registry, prefix, Origin::Prefix)?
+            } else {
+                open_registered_config(registry, prefix, Origin::Prefix)?
+            };
             // A retired project is over (docs/project-operations.md): wide reads leave it out
             // without a warning, so it leaves `members` too, which the warnings about
             // absent projects read; `--project` still reads it.

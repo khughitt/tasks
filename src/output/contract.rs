@@ -1797,6 +1797,8 @@ pub struct GraphOut {
 
 #[derive(Serialize)]
 pub struct Finding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub id: Option<String>,
     pub file: String,
     pub kind: String,

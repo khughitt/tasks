@@ -34131,3 +34131,333 @@ fn list_and_parked_json_unchanged() {
     assert_eq!(keys, vec!["tasks", "warnings"], "{parked}");
     assert_eq!(parked["tasks"][0]["id"], f.a0.as_str());
 }
+
+#[test]
+fn check_scope_flags_cover_intree_detached_and_unreachable_projects() {
+    let mut env = TestEnv::new();
+    let nowhere = tempfile::tempdir().unwrap();
+
+    // 1. In-tree project `inp` with one clean task and one task carrying a warning + parse error.
+    let inp = env.init("inp");
+    common::configure_color(&inp);
+    let inp_small = env.json(&inp, &["add", "Small in-tree task", "--tldr", "Small."])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Create a dangling dependency error and a parse error file in `inp`.
+    let inp_dangling = env.json(
+        &inp,
+        &[
+            "add",
+            "In-tree with dangling dep",
+            "--tldr",
+            "Will get dangling dep.",
+        ],
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let inp_dangling_path = inp.join(format!("tasks/{inp_dangling}.md"));
+    let dangling_text = std::fs::read_to_string(&inp_dangling_path)
+        .unwrap()
+        .replace("depends: []", "depends: [inp-ffffff]");
+    std::fs::write(&inp_dangling_path, dangling_text).unwrap();
+    let bad_file = inp.join("tasks/inp-bad001.md");
+    std::fs::write(&bad_file, "not valid frontmatter\n").unwrap();
+
+    // 2. Detached project `det` with a larger body so it sorts first under `--growth`.
+    let det_holder = tempfile::tempdir().unwrap();
+    let det_code = det_holder.path().join("code");
+    let det_records_root = det_holder.path().join("records");
+    std::fs::create_dir(&det_code).unwrap();
+    std::fs::create_dir(&det_records_root).unwrap();
+    git(&det_code, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(env.home.path(), &det_code);
+    git(&det_records_root, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(env.home.path(), &det_records_root);
+    env.json(
+        &det_code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            det_records_root.to_str().unwrap(),
+        ],
+    );
+    let det_records = det_records_root.join("det");
+    common::configure_color(&det_records);
+    let big_body = "x".repeat(400);
+    let det_big = env.json(
+        &det_code,
+        &[
+            "add",
+            "Large detached task",
+            "--tldr",
+            "Larger body than inp.",
+            "--body",
+            &big_body,
+        ],
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Give `det` a warning (missing tldr).
+    let det_warn_id = env.json(&det_code, &["add", "Detached without tldr"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Unreachable registered project `gone`.
+    let gone = env.init("gone");
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    // 4. Retired registered project `old`: omitted from wide reads, checked via `--project old`.
+    let old = env.init("old");
+    common::configure_color(&old);
+    env.json(&old, &["retire", "--reason", "done"]);
+
+    // 5. Groups for `--group`.
+    env.json(nowhere.path(), &["group", "set", "both", "inp", "det"]);
+    env.json(nowhere.path(), &["group", "set", "detgone", "det", "gone"]);
+
+    // Unflagged local check stays byte-identical: no `project` field on findings or growth rows.
+    let local_out = env
+        .cmd(&det_code)
+        .args(["check", "--growth"])
+        .output()
+        .unwrap();
+    assert!(local_out.status.success());
+    let local_json: serde_json::Value = serde_json::from_slice(&local_out.stdout).unwrap();
+    for w in local_json["warnings"].as_array().unwrap() {
+        assert!(
+            w.get("project").is_none(),
+            "local warning leaked project: {w}"
+        );
+    }
+    for row in local_json["growth"].as_array().unwrap() {
+        assert!(
+            row.get("project").is_none(),
+            "local growth row leaked project: {row}"
+        );
+    }
+
+    // `--project det` from outside any project matches local single-project output.
+    let proj_out = env
+        .cmd(nowhere.path())
+        .args(["check", "--project", "det", "--growth"])
+        .output()
+        .unwrap();
+    assert!(proj_out.status.success());
+    assert_eq!(proj_out.stdout, local_out.stdout);
+
+    // `--project old` still checks a retired project cleanly (silent JSON, exit 0).
+    env.cmd(nowhere.path())
+        .args(["check", "--project", "old"])
+        .assert()
+        .success()
+        .stdout("");
+
+    // `--all-projects` with errors in `inp` (including a parse error), warning in `det`,
+    // and unreachable `gone` exits 1 while covering every reachable active project.
+    let wide_err = env
+        .cmd(nowhere.path())
+        .args(["check", "--all-projects", "--growth"])
+        .output()
+        .unwrap();
+    assert!(
+        !wide_err.status.success(),
+        "errors in inp must exit non-zero"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&wide_err.stdout).unwrap();
+    let errors = report["errors"].as_array().unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e["project"] == "inp" && e["kind"] == "dangling_dep"),
+        "expected inp dangling_dep error: {report}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e["project"] == "inp" && e["kind"] == "parse"),
+        "expected inp parse error: {report}"
+    );
+    for e in errors {
+        assert!(e["project"].is_string(), "wide error missing project: {e}");
+    }
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["project"] == "det"
+            && w["id"] == det_warn_id.as_str()
+            && w["kind"] == "tldr_missing"),
+        "expected det tldr_missing warning: {report}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w["project"] == "gone" && w["kind"] == "project_unreachable"),
+        "expected gone project_unreachable warning: {report}"
+    );
+    assert!(
+        !warnings.iter().any(|w| w["project"] == "old")
+            && !errors.iter().any(|e| e["project"] == "old"),
+        "retired project should be omitted from --all-projects: {report}"
+    );
+
+    // Growth rows combine both projects, carry `project`, and sort by record_bytes desc then id asc.
+    let growth = report["growth"].as_array().unwrap();
+    assert_eq!(
+        growth.len(),
+        4,
+        "expected 2 inp + 2 det valid records: {growth:?}"
+    );
+    assert_eq!(growth[0]["id"], det_big.as_str());
+    assert_eq!(growth[0]["project"], "det");
+    for row in growth {
+        assert!(
+            row["project"].is_string(),
+            "wide growth row missing project: {row}"
+        );
+    }
+    let mut sorted = growth.clone();
+    sorted.sort_by(|a, b| {
+        b["record_bytes"]
+            .as_u64()
+            .unwrap()
+            .cmp(&a["record_bytes"].as_u64().unwrap())
+            .then_with(|| a["id"].as_str().unwrap().cmp(b["id"].as_str().unwrap()))
+    });
+    assert_eq!(growth, &sorted, "growth rows must be sorted globally");
+
+    // Pretty output shows project column for growth and prefixes errors/warnings with project.
+    let wide_pretty = env
+        .cmd(nowhere.path())
+        .args(["--pretty", "check", "--all-projects", "--growth"])
+        .output()
+        .unwrap();
+    assert!(!wide_pretty.status.success());
+    let pretty_stdout = String::from_utf8_lossy(&wide_pretty.stdout);
+    let pretty_stderr = String::from_utf8_lossy(&wide_pretty.stderr);
+    assert!(pretty_stdout.contains("project"), "{pretty_stdout}");
+    assert!(pretty_stdout.contains("error: inp:"), "{pretty_stdout}");
+    assert!(pretty_stderr.contains("det:"), "{pretty_stderr}");
+    assert!(pretty_stderr.contains("gone:"), "{pretty_stderr}");
+
+    // `--group detgone` checks only `det` (no `inp` errors!) and warns about unreachable `gone`.
+    let group_out = env
+        .cmd(nowhere.path())
+        .args(["check", "--group", "detgone"])
+        .output()
+        .unwrap();
+    assert!(
+        group_out.status.success(),
+        "group without inp errors must exit 0: {}",
+        String::from_utf8_lossy(&group_out.stdout)
+    );
+    let group_json: serde_json::Value = serde_json::from_slice(&group_out.stdout).unwrap();
+    assert!(group_json["errors"].as_array().unwrap().is_empty());
+    let group_warnings = group_json["warnings"].as_array().unwrap();
+    assert!(
+        group_warnings.iter().any(|w| w["project"] == "det"),
+        "{group_json}"
+    );
+    assert!(
+        group_warnings
+            .iter()
+            .any(|w| w["project"] == "gone" && w["kind"] == "project_unreachable"),
+        "{group_json}"
+    );
+    assert!(
+        !group_warnings.iter().any(|w| w["project"] == "inp"),
+        "{group_json}"
+    );
+
+    // Fix errors in `inp` and warning in `det`; `--group both` is now completely clean -> silent JSON.
+    std::fs::remove_file(&bad_file).unwrap();
+    let fixed_text = std::fs::read_to_string(&inp_dangling_path)
+        .unwrap()
+        .replace("depends: [inp-ffffff]", "depends: []");
+    std::fs::write(&inp_dangling_path, fixed_text).unwrap();
+    env.json(&det_code, &["edit", &det_warn_id, "--tldr", "Now set."]);
+    env.cmd(nowhere.path())
+        .args(["check", "--group", "both"])
+        .assert()
+        .success()
+        .stdout("");
+    env.cmd(nowhere.path())
+        .args(["--pretty", "check", "--group", "both"])
+        .assert()
+        .success()
+        .stdout("ok\n\n")
+        .stderr("");
+
+    // Also verify `--all-projects` now exits 0 (only unreachable warning remains).
+    let wide_warn_only = env
+        .cmd(nowhere.path())
+        .args(["check", "--all-projects"])
+        .output()
+        .unwrap();
+    assert!(wide_warn_only.status.success());
+    let wide_warn_json: serde_json::Value = serde_json::from_slice(&wide_warn_only.stdout).unwrap();
+    assert!(wide_warn_json["errors"].as_array().unwrap().is_empty());
+    assert_eq!(wide_warn_json["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(wide_warn_json["warnings"][0]["project"], "gone");
+    let _ = inp_small;
+
+    // Unknown group errors cleanly with `unknown_group`.
+    assert_eq!(
+        env.fail(nowhere.path(), &["check", "--group", "nope"]),
+        "unknown_group"
+    );
+
+    // `--staged` conflicts with scope flags.
+    for flag in [
+        &["check", "--staged", "--all-projects"][..],
+        &["check", "--staged", "--project", "inp"][..],
+        &["check", "--staged", "--group", "both"][..],
+    ] {
+        env.cmd(&inp).args(flag).assert().failure();
+    }
+}
+
+#[test]
+fn check_all_projects_surfaces_registry_and_unregistered_warnings() {
+    let env = TestEnv::new();
+    let nowhere = tempfile::tempdir().unwrap();
+
+    // Empty registry -> `registry_empty` warning, exit 0.
+    let empty_out = env
+        .cmd(nowhere.path())
+        .args(["check", "--all-projects"])
+        .output()
+        .unwrap();
+    assert!(empty_out.status.success());
+    let empty_json: serde_json::Value = serde_json::from_slice(&empty_out.stdout).unwrap();
+    assert!(empty_json["errors"].as_array().unwrap().is_empty());
+    assert_eq!(empty_json["warnings"][0]["kind"], "registry_empty");
+    assert!(empty_json["warnings"][0].get("project").is_none());
+
+    // Unregistered local project -> `project_unregistered` warning naming its prefix.
+    let unreg = tempfile::tempdir().unwrap();
+    std::fs::create_dir(unreg.path().join("tasks")).unwrap();
+    std::fs::write(
+        unreg.path().join("tasks/.config.toml"),
+        "prefix = \"unreg\"\nstage = \"experimental\"\n",
+    )
+    .unwrap();
+    let unreg_out = env
+        .cmd(unreg.path())
+        .args(["check", "--all-projects"])
+        .output()
+        .unwrap();
+    assert!(unreg_out.status.success());
+    let unreg_json: serde_json::Value = serde_json::from_slice(&unreg_out.stdout).unwrap();
+    let warnings = unreg_json["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w["kind"] == "project_unregistered" && w["project"] == "unreg"),
+        "{unreg_json}"
+    );
+}

@@ -545,12 +545,25 @@ fn dispatch(
             blockers::run(open_read_ctx(dir, &args.scope, host.clone())?, args)
         }
         Command::Graph { format, all } => graph::run(open_ctx(dir, host.clone())?, format, all),
-        Command::Check { growth, staged } => {
-            let ctx = context::open_check_ctx(dir, host.clone())?;
+        Command::Check {
+            growth,
+            staged,
+            scope,
+        } => {
             if staged {
+                let ctx = context::open_check_ctx(dir, host.clone())?;
                 check::run_staged(ctx)
             } else {
-                check::run(ctx, growth)
+                match context::open_check_scope(dir, &scope, host.clone())? {
+                    context::CheckScope::Single(ctx) => check::run(*ctx, growth),
+                    context::CheckScope::Wide(wide) => check::run_wide(
+                        wide.projects,
+                        wide.registry,
+                        wide.host,
+                        wide.warnings,
+                        growth,
+                    ),
+                }
             }
         }
         Command::Commit {

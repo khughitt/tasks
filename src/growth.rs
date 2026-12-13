@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 #[derive(Serialize)]
 pub struct GrowthRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub id: String,
     pub record_bytes: u64,
     pub body_bytes: u64,
@@ -36,6 +38,7 @@ pub fn measure(task: &Task, raw: &str, archived_bytes: u64) -> GrowthRow {
         }
     }
     GrowthRow {
+        project: None,
         id: task.id.to_string(),
         record_bytes: raw.len() as u64,
         body_bytes: task.body.len() as u64,

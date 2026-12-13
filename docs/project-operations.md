@@ -410,7 +410,13 @@ the project from that tree's config at its real records path, so relative checko
 paths, registry comparisons and Git reads are those of the project itself. A staged
 config whose prefix differs from the working copy's is refused.
 
-Plain `tasks check` remains the full audit of the working tree. In a Git-backed records
+Plain `tasks check` remains the full audit of the working tree. It also accepts the
+shared read-scope flags (`--project <prefix>`, `--all-projects`, `--group <name>`,
+with or without `--growth`; all conflict with `--staged`): single-project checks match
+local output, while wide scopes combine every reachable active project into one report
+with `project` set on each finding and growth row, unreachable members reported as
+`project_unreachable` warnings, `growth` sorted globally by `record_bytes` then `id`,
+and a non-zero exit when any covered project has errors. In a Git-backed records
 directory it also refuses a task record the index changes from HEAD to an unsupported or
 malformed one. That guard reads the index being committed in the records repository's own
 hook and the repository's own index everywhere else, a code checkout's hook included.

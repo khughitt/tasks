@@ -54,6 +54,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
         changed_task_paths.insert(change.path.clone());
         let Ok(id) = TaskId::parse(stem) else {
             report.errors.push(Finding {
+                project: None,
                 id: None,
                 file: change.path.clone(),
                 kind: "parse".into(),
@@ -63,6 +64,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
         };
         if !matches!(change.new_mode.as_str(), "100644" | "100755") {
             report.errors.push(Finding {
+                project: None,
                 id: Some(id.to_string()),
                 file: change.path.clone(),
                 kind: "parse".into(),
@@ -76,6 +78,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
         let bytes = snapshot::blob(&snap.top, &change.new_oid)?;
         let Ok(text) = String::from_utf8(bytes) else {
             report.errors.push(Finding {
+                project: None,
                 id: Some(id.to_string()),
                 file: change.path.clone(),
                 kind: "parse".into(),
@@ -87,6 +90,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
             Ok(RecordEnvelope::Future(future)) => {
                 if future.id != id || future.id.prefix != project.prefix {
                     report.errors.push(Finding {
+                        project: None,
                         id: Some(id.to_string()),
                         file: change.path.clone(),
                         kind: "parse".into(),
@@ -97,6 +101,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
                     });
                 } else {
                     report.errors.push(Finding {
+                        project: None,
                         id: Some(future.id.to_string()),
                         file: change.path.clone(),
                         kind: "unsupported_record_version".into(),
@@ -112,6 +117,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
                     Ok(physical) => {
                         if physical.id() != &id {
                             report.errors.push(Finding {
+                                project: None,
                                 id: Some(id.to_string()),
                                 file: change.path.clone(),
                                 kind: "parse".into(),
@@ -119,6 +125,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
                             });
                         } else if physical.id().prefix != project.prefix {
                             report.errors.push(Finding {
+                                project: None,
                                 id: Some(id.to_string()),
                                 file: change.path.clone(),
                                 kind: "parse".into(),
@@ -133,6 +140,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
                     }
                     Err(error) => {
                         report.errors.push(Finding {
+                            project: None,
                             id: Some(id.to_string()),
                             file: change.path.clone(),
                             kind: "parse".into(),
@@ -143,6 +151,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
             }
             Err(error) => {
                 report.errors.push(Finding {
+                    project: None,
                     id: Some(id.to_string()),
                     file: change.path.clone(),
                     kind: "parse".into(),
@@ -193,6 +202,7 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
                 && future.id.prefix == project.prefix
             {
                 report.untouched_future_warnings.push(Finding {
+                    project: None,
                     id: Some(future.id.to_string()),
                     file: path.to_string(),
                     kind: "unsupported_record_version".into(),

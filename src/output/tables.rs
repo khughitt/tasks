@@ -1469,7 +1469,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             let mut rendered = String::new();
             if let Some(growth) = &o.growth {
                 use crate::table::{Column, Row};
-                let columns = [
+                let wide = growth.iter().any(|row| row.project.is_some());
+                let mut columns = Vec::with_capacity(if wide { 8 } else { 7 });
+                if wide {
+                    columns.push(Column::fixed("project"));
+                }
+                columns.extend([
                     Column::fixed("id"),
                     Column::right("record bytes"),
                     Column::right("body bytes"),
@@ -1477,11 +1482,15 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     Column::right("note text bytes"),
                     Column::right("duplicate bytes"),
                     Column::right("archived bytes"),
-                ];
+                ]);
                 let rows: Vec<_> = growth
                     .iter()
                     .map(|row| {
-                        Row::new(vec![
+                        let mut cells = Vec::with_capacity(columns.len());
+                        if wide {
+                            cells.push(row.project.clone().unwrap_or_default());
+                        }
+                        cells.extend([
                             row.id.clone(),
                             row.record_bytes.to_string(),
                             row.body_bytes.to_string(),
@@ -1489,7 +1498,8 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                             row.note_text_bytes.to_string(),
                             row.duplicate_note_text_bytes.to_string(),
                             row.archived_bytes.to_string(),
-                        ])
+                        ]);
+                        Row::new(cells)
                     })
                     .collect();
                 let headed = crate::table::Layout {
@@ -1503,10 +1513,16 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             }
 
             for finding in &o.errors {
-                let line = format!(
-                    "error: {} [{}] {}",
-                    finding.file, finding.kind, finding.detail
-                );
+                let line = match &finding.project {
+                    Some(project) => format!(
+                        "error: {project}: {} [{}] {}",
+                        finding.file, finding.kind, finding.detail
+                    ),
+                    None => format!(
+                        "error: {} [{}] {}",
+                        finding.file, finding.kind, finding.detail
+                    ),
+                };
                 rendered.push_str(&painter.paint(Style::Error, &line));
                 rendered.push('\n');
             }

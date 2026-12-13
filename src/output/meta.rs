@@ -92,8 +92,12 @@ impl Output {
                 warnings: o
                     .warnings
                     .iter()
-                    .map(|finding| {
-                        format!("{} [{}] {}", finding.file, finding.kind, finding.detail)
+                    .map(|finding| match &finding.project {
+                        Some(project) => format!(
+                            "{project}: {} [{}] {}",
+                            finding.file, finding.kind, finding.detail
+                        ),
+                        None => format!("{} [{}] {}", finding.file, finding.kind, finding.detail),
                     })
                     .collect(),
             },

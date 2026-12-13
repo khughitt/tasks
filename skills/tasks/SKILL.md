@@ -211,7 +211,7 @@ from this directory, when its trigger occurs and before acting on it.
 7. `tasks check` before committing. A failing check means a task and its plan/spec drifted apart; fix both.
    A records repository's pre-commit hook runs `tasks check --staged`, which judges what the
    commit publishes (the index), not the working tree; see [staged checks](../../docs/project-operations.md#staged-checks).
-   Findings print as JSON; errors exit 1.
+   Findings print as JSON; errors exit 1. `--project`, `--all-projects` and `--group` widen non-staged checks (including `--growth`); wide findings and growth rows carry `project` (see [operations.md](operations.md#growing-records-and-wide-checks)).
 8. When a goal appears under `closeout`, confirm it is met and `tasks done <id> "<verdict>"`,
    or add the children still missing.
 

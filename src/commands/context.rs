@@ -88,6 +88,56 @@ pub fn open_check_ctx(dir: Option<&Path>, host: Arc<HostConfig>) -> Result<Ctx> 
     open_local_ctx(dir, host, true)
 }
 
+pub(crate) struct WideCheckCtx {
+    pub(crate) projects: Vec<Project>,
+    pub(crate) registry: Registry,
+    pub(crate) host: Arc<HostConfig>,
+    pub(crate) warnings: Vec<crate::scope::ScopeWarning>,
+}
+
+pub(crate) enum CheckScope {
+    Single(Box<Ctx>),
+    Wide(Box<WideCheckCtx>),
+}
+
+pub(crate) fn open_check_scope(
+    dir: Option<&Path>,
+    scope: &ScopeArgs,
+    host: Arc<HostConfig>,
+) -> Result<CheckScope> {
+    if scope.all_projects || scope.group.is_some() {
+        let start = start_dir(dir)?;
+        let registry = Registry::load()?;
+        let (opened, warnings) = match &scope.group {
+            Some(name) => Scope::open_group_for_check(&registry, &start, name)?,
+            None => Scope::open_all_for_check(&registry, &start)?,
+        };
+        let Scope::All { projects, .. } = opened else {
+            unreachable!("wide check scope returns Scope::All")
+        };
+        return Ok(CheckScope::Wide(Box::new(WideCheckCtx {
+            projects,
+            registry,
+            host,
+            warnings,
+        })));
+    }
+    if let Some(prefix) = &scope.project {
+        let start = start_dir(dir)?;
+        let registry = Registry::load()?;
+        let project = crate::scope::open_registered_config(&registry, prefix, Origin::Prefix)?;
+        let routing = Routing::Registered(project.prefix.clone());
+        return Ok(CheckScope::Single(Box::new(Ctx::new(
+            project,
+            registry,
+            routing,
+            Shorthand::new(start),
+            host,
+        ))));
+    }
+    Ok(CheckScope::Single(Box::new(open_check_ctx(dir, host)?)))
+}
+
 fn open_local_ctx(dir: Option<&Path>, host: Arc<HostConfig>, checking: bool) -> Result<Ctx> {
     let start = start_dir(dir)?;
     let project = if checking {

@@ -1009,6 +1009,9 @@ summary = "Validate every task file. Prints nothing when there is nothing to rep
 options = [
   { names = ["--growth"], value = "none" },
   { names = ["--staged"], value = "none" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "all_projects", value = "none" },
+  { names = ["--group"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -1771,6 +1774,8 @@ options = [
   { names = ["--exclude-ids"], value = "path" },
   { names = ["--max-date"], value = "string" },
   { names = ["--benchmark-manifest"], value = "path" },
+  { names = ["--cohort"], value = "path" },
+  { names = ["--extract-root"], value = "path" },
 ]
 
 [[cli.lit.commands]]
@@ -1801,6 +1806,16 @@ summary = "Render the human-readable pilot diagnostics and evaluation report"
 options = [
   { names = ["--mode"], value = "string", default = "pilot" },
   { names = ["--output-dir"], value = "path" },
+]
+
+[[cli.lit.commands]]
+path = ["questions", "benchmark"]
+summary = "Score the question pipeline on a frozen evaluation suite"
+options = [
+  { names = ["--suite"], value = "path", required = true },
+  { names = ["--split"], value = "string", default = "dev" },
+  { names = ["--context-dir"], value = "path" },
+  { names = ["--report"], value = "path" },
 ]
 
 [[cli.lit.commands]]
@@ -2004,6 +2019,7 @@ options = [
   { names = ["--file"], value = "string", repeatable = true },
   { names = ["--acquisition"], value = "none" },
   { names = ["--plan"], value = "none" },
+  { names = ["--inventory"], value = "none" },
 ]
 
 [[cli.quarry.commands]]
@@ -2409,6 +2425,7 @@ options = [
   { names = ["--model"], value = "string" },
   { names = ["--registers"], value = "string", repeatable = true },
   { names = ["--dataset"], value = "string", required = true },
+  { names = ["--reads"], value = "string", repeatable = true },
   { names = ["--equivalence-rule"], value = "string", required = true },
   { names = ["--falsification"], value = "string", required = true },
   { names = ["--interpretation-rule"], value = "string", required = true },
@@ -4303,13 +4320,13 @@ args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed"]
-summary = "Exchange questions with a bound agent session"
+summary = "Exchange questions and notices with a bound agent session"
 output = "none"
 
 [[cli.relay.commands]]
 path = ["addressed", "submit"]
 output = "json"
-summary = "Send a question to an exact agent session"
+summary = "Send a question or notice to an exact agent session"
 options = [{ names = ["--file"], value = "path", required = true }]
 
 [[cli.relay.commands]]
@@ -4321,19 +4338,19 @@ options = [{ names = ["--file"], value = "path", required = true }]
 [[cli.relay.commands]]
 path = ["addressed", "get"]
 output = "json"
-summary = "Read the recipient question"
+summary = "Read a question or notice as its recipient"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed", "status"]
 output = "json"
-summary = "Inspect delivery and collection"
+summary = "Inspect delivery, receipt and collection as the sender"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed", "withdraw"]
 output = "json"
-summary = "Withdraw a pending question"
+summary = "Withdraw a pending question or notice"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
@@ -4345,34 +4362,39 @@ args = [{ name = "id", value = "string", required = true }]
 [[cli.relay.commands]]
 path = ["addressed", "receive"]
 output = "json"
-summary = "Acknowledge a question and its revision"
+summary = "Acknowledge a notice, or a question and its revision"
 args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--revision"], value = "string" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "list"]
 output = "json"
-summary = "List the recipient questions"
+summary = "List the recipient questions and notices"
 verb = "list"
 options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "watch"]
-summary = "Watch the recipient question stream"
+summary = "Watch the recipient question and notice stream"
 protocol = "relay socket: newline-delimited addressed entry stream"
 options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "recover"]
 output = "json"
-summary = "Recover an addressed question from a local terminal"
+summary = "Recover an addressed question or notice from a local terminal"
 args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"], required = true }, { name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
-path = ["addressed", "stop"]
-summary = "Present queued addressed questions at an eligible Claude Code Stop"
+path = ["addressed", "context"]
+summary = "Present queued addressed notices before a busy session's next tool call"
 protocol = "relay guard: stdout is the reply"
-options = [{ names = ["--include-broadcasts"], value = "none" }]
+
+[[cli.relay.commands]]
+path = ["addressed", "stop"]
+summary = "Present queued addressed questions and notices at an eligible Claude Code Stop"
+protocol = "relay guard: stdout is the reply"
+options = [{ names = ["--include-broadcasts"], value = "none" }, { names = ["--include-notices"], value = "none" }]
 
 [[cli.relay.commands]]
 path = ["peer"]
@@ -4520,3 +4542,14 @@ path = ["--session-start"]
 summary = "Repair the session checkout index and report its recovery notice"
 protocol = "relay-subscriber-v2"
 exception = "Consumes a relay schema-2 subscriber envelope and writes notice JSON; notice failures use stderr and a nonzero exit. Ignores global --json, --pretty, --color, --headers, --no-headers and -C, their values/conflicts, and ordinary display environment/config; structural usage, help and version remain standard."
+
+[cli.tint]
+project = "tint"
+tier = "automation"
+default_output = "pretty"
+env = "TINT"
+protocol = "pty pass-through: runs <command> [args...] behind a pseudo-terminal, painting bare task ids in their project colour and passing through terminal streams, input, signals, window size and exit status"
+exception = "Single-command wrapper (`tint [--] <command> [args...]`) with no subcommands, no `--json`/`--pretty`/`--color` flags, and no `help` subcommand (`tint help` wraps `help`). Only root `-h`/`--help`, `-V`/`--version`, and `--` are parsed; positional `<command> [args...]` and `TINT_PROJECTS_FILE`/`TINT_TRACE` govern execution."
+
+[[cli.tint.commands]]
+path = []
