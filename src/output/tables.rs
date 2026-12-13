@@ -2569,6 +2569,11 @@ fn quiet_table(rows: &[ParkedRow], painter: &Painter, layout: &crate::table::Lay
             built
                 .details
                 .push(("in", Detail::Whole(park.worktree.clone())));
+            for pin in park.pins.iter().filter(|pin| pin.hold.is_some()) {
+                built
+                    .details
+                    .push(("pin", Detail::Wrap(pin.short_summary())));
+            }
             for check in park.validity.iter().flat_map(|validity| validity.failing()) {
                 built.details.push(("pin", Detail::Wrap(check.describe())));
             }

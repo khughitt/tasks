@@ -486,6 +486,7 @@ mod tests {
             needs: None,
             conditions: None,
             pins: vec![RefPin {
+                hold: None,
                 project: None,
                 ref_name: "main".into(),
                 commit: "5b5be749".repeat(5),

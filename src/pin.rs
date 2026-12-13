@@ -6,7 +6,7 @@
 //! Every Git call goes through `crate::git::at`. See records
 //! docs/specs/2026-12-06-park-run-conditions-design.md §6.
 
-use crate::claims::Park;
+use crate::claims::{Park, Reason};
 use crate::error::{Error, Result};
 use crate::model::TaskId;
 use crate::registry::Registry;
@@ -27,6 +27,9 @@ pub struct RefPin {
     pub ref_name: String,
     /// Full 40-character lowercase commit SHA.
     pub commit: String,
+    /// Full ID of the cooperating merge hold for an exact quiet main pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
 }
@@ -42,6 +45,10 @@ impl RefPin {
         text.push_str(&self.ref_name);
         text.push('@');
         text.push_str(short(&self.commit));
+        if let Some(id) = &self.hold {
+            text.push_str("+hold=");
+            text.push_str(id);
+        }
         if !self.paths.is_empty() {
             text.push('[');
             text.push_str(&self.paths.join(","));
@@ -70,7 +77,10 @@ pub(crate) fn is_short_summary(text: &str) -> bool {
     let Some((name, commit)) = head.rsplit_once('@') else {
         return false;
     };
-    !name.is_empty()
+    let Some((commit, hold)) = split_hold(commit) else {
+        return false;
+    };
+    !(name.is_empty() || hold.is_some() && head != text)
         && commit.len() == 8
         && commit
             .bytes()
@@ -678,6 +688,14 @@ impl PinCache {
     }
 }
 
+/// Only the commit field carries metadata. A watched path may contain "+hold=".
+fn split_hold(field: &str) -> Option<(&str, Option<&str>)> {
+    match field.split_once("+hold=") {
+        None => Some((field, None)),
+        Some((sha, id)) => TaskId::parse(id).ok().map(|_| (sha, Some(id))),
+    }
+}
+
 /// A `--pin` value: `[project:]<ref>@<commit>[:<path>[,<path>...]]`. The commit may still be
 /// short; `validate_pins_for_park` expands it. A named project must be registered, and is
 /// stored under its current prefix.
@@ -721,6 +739,11 @@ fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
         Some((commit, paths)) => (commit, Some(paths)),
         None => (right, None),
     };
+    let (commit, hold) = split_hold(commit)
+        .ok_or_else(|| refuse("use one +hold=<full-task-id> immediately after the commit"))?;
+    if hold.is_some() && paths.is_some() {
+        return Err(refuse("remove +hold from a watched-path pin"));
+    }
     if !(7..=40).contains(&commit.len())
         || !commit
             .bytes()
@@ -745,6 +768,7 @@ fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
             .collect(),
     };
     Ok(RefPin {
+        hold: hold.map(str::to_owned),
         project,
         ref_name: ref_name.to_string(),
         commit: commit.to_string(),
@@ -796,16 +820,123 @@ pub fn validate_pins_for_park(
     task_id: &TaskId,
     local_checkout: &Path,
     host: &str,
+    reason: Option<Reason>,
 ) -> Result<Vec<RefPin>> {
     let mut cache = PinCache::new();
-    parse_pins(specs, registry)?
-        .into_iter()
-        .zip(specs)
-        .map(|(pin, spec)| cache.verify_new_pin(task_id, pin, spec, local_checkout, registry, host))
-        .collect()
+    let mut seen = BTreeSet::new();
+    let mut pins = Vec::new();
+    for (pin, spec) in parse_pins(specs, registry)?.into_iter().zip(specs) {
+        let pin = cache.verify_new_pin(task_id, pin, spec, local_checkout, registry, host)?;
+        let refuse = |why: &str| Error::Validation(format!("--pin {spec:?}: {why}"));
+        if reason == Some(Reason::Quiet) {
+            let prefix = pin.project.as_ref().unwrap_or(&task_id.prefix);
+            let dir = cache
+                .repo_dir(task_id, &pin, local_checkout, registry)
+                .map_err(|_| refuse("restore access to the pinned checkout"))?;
+            let target = cache.quiet_target(&dir, &pin).map_err(refuse)?;
+            if !seen.insert((prefix.clone(), target.clone())) {
+                return Err(refuse("duplicate target, combine its paths in one pin"));
+            }
+            if target == "refs/heads/main" && pin.paths.is_empty() {
+                let id = pin.hold.as_deref().ok_or_else(|| {
+                    refuse("exact quiet main requires +hold=<full-task-id> or use watched paths")
+                })?;
+                cache
+                    .check_hold(registry, prefix, task_id, id)
+                    .map_err(refuse)?;
+            } else if pin.hold.is_some() {
+                return Err(refuse("remove +hold outside an exact quiet main pin"));
+            }
+        } else if pin.hold.is_some() {
+            return Err(refuse("remove +hold outside a quiet park"));
+        }
+        pins.push(pin);
+    }
+    Ok(pins)
 }
 
 impl PinCache {
+    /// Resolve the ref itself, never infer branch identity from a shared commit.
+    fn quiet_target(
+        &mut self,
+        dir: &Path,
+        pin: &RefPin,
+    ) -> std::result::Result<String, &'static str> {
+        let name = &pin.ref_name;
+        let correction = "name a direct, unambiguous ref such as refs/heads/main";
+        let run = self
+            .git(
+                dir,
+                &[
+                    "-c",
+                    "core.warnAmbiguousRefs=true",
+                    "rev-parse",
+                    "--verify",
+                    "--symbolic-full-name",
+                    name,
+                ],
+            )
+            .ok_or(correction)?;
+        let target = std::str::from_utf8(&run.stdout)
+            .map_err(|_| correction)?
+            .trim_end();
+        if !pin.paths.is_empty() {
+            // Existing path pins also admit revision expressions.
+            return Ok(if target.is_empty() {
+                name.clone()
+            } else {
+                target.to_owned()
+            });
+        }
+        let direct = target == name
+            || ["refs/", "refs/heads/", "refs/tags/", "refs/remotes/"]
+                .iter()
+                .any(|prefix| target.strip_prefix(prefix) == Some(name.as_str()));
+        if !run.succeeded()
+            || !run.stderr.is_empty()
+            || !target.starts_with("refs/")
+            || !direct
+            || name == "HEAD"
+            || (name == "main" && target != "refs/heads/main")
+        {
+            return Err(correction);
+        }
+        Ok(target.to_owned())
+    }
+
+    fn check_hold(
+        &mut self,
+        registry: &Registry,
+        prefix: &str,
+        run: &TaskId,
+        raw: &str,
+    ) -> std::result::Result<(), &'static str> {
+        let id = TaskId::parse(raw).map_err(|_| "supply a full hold ID")?;
+        if id.prefix != prefix || &id == run || registry.canonical_id(&id) != id {
+            return Err("use a distinct hold in the pinned project");
+        }
+        if !matches!(
+            self.locate(registry, prefix),
+            Located::Found {
+                kind: Kind::Detached,
+                ..
+            }
+        ) {
+            return Err("exact quiet main needs a registered project with detached records");
+        }
+        let task = crate::resolve::resolve_registered_canonical(registry, &id)
+            .map_err(|_| "restore readable records for the named hold")?
+            .ok_or("create the named hold in the pinned project")?;
+        if task.id != id
+            || task.status != crate::model::Status::Blocked
+            || !task.tags.iter().any(|tag| tag == "merge-hold")
+            || !task.related.contains(run)
+        {
+            return Err("use a blocked merge-hold task related to this run");
+        }
+        Ok(())
+    }
+
     fn verify_new_pin(
         &mut self,
         task_id: &TaskId,
@@ -1026,6 +1157,7 @@ mod tests {
 
         fn pin(&self, commit: &str, paths: &[&str]) -> RefPin {
             RefPin {
+                hold: None,
                 project: None,
                 ref_name: "main".into(),
                 commit: commit.into(),
@@ -1537,6 +1669,7 @@ mod tests {
         assert_eq!(
             parsed(&format!("main@{sha}"), &registry),
             RefPin {
+                hold: None,
                 project: None,
                 ref_name: "main".into(),
                 commit: sha.into(),
@@ -1644,7 +1777,7 @@ mod tests {
 
     fn validated(repo: &Repo, specs: &[&str]) -> Result<Vec<RefPin>> {
         let specs: Vec<String> = specs.iter().map(ToString::to_string).collect();
-        validate_pins_for_park(&specs, &registry(), &id(), repo.path(), HOST)
+        validate_pins_for_park(&specs, &registry(), &id(), repo.path(), HOST, None)
     }
 
     fn write_refusal(repo: &Repo, specs: &[&str]) -> String {
@@ -1695,14 +1828,14 @@ mod tests {
         // A directory that is not itself a checkout root is refused, never its enclosing repo.
         let inside = repo.path().join("src");
         let specs = vec![format!("main@{second}")];
-        match validate_pins_for_park(&specs, &registry(), &id(), &inside, HOST) {
+        match validate_pins_for_park(&specs, &registry(), &id(), &inside, HOST, None) {
             Err(Error::Validation(detail)) => {
                 assert!(detail.contains("not a Git checkout root"), "{detail}")
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
         let gone = repo.path().join("gone");
-        match validate_pins_for_park(&specs, &registry(), &id(), &gone, HOST) {
+        match validate_pins_for_park(&specs, &registry(), &id(), &gone, HOST, None) {
             Err(Error::Validation(_)) => {}
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1736,6 +1869,7 @@ mod tests {
     #[test]
     fn short_summary_round_trips_through_its_recognizer() {
         let pin = RefPin {
+            hold: None,
             project: Some("obs".into()),
             ref_name: "main".into(),
             commit: "5b5be749".repeat(5),
@@ -1743,6 +1877,7 @@ mod tests {
         };
         assert_eq!(pin.short_summary(), "obs:main@5b5be749[src/a.rs,src/b.rs]");
         let bare = RefPin {
+            hold: None,
             project: None,
             paths: Vec::new(),
             ..pin
@@ -1750,6 +1885,8 @@ mod tests {
         assert_eq!(bare.short_summary(), "main@5b5be749");
         assert!(is_short_summary("obs:main@5b5be749[src/a.rs,src/b.rs]"));
         assert!(is_short_summary("main@5b5be749"));
+        assert!(is_short_summary("main@5b5be749+hold=pc-123456"));
+        assert!(!is_short_summary("main@5b5be749+hold=bad"));
         for wrong in [
             "main",
             "main@5b5be7",

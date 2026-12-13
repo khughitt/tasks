@@ -622,16 +622,17 @@ fn park_pin_write_validation_and_quiet_stale_valid_only() {
     assert_eq!(dup["kind"], "validation", "{dup}");
 
     // A short commit expands to the full one; any park reason may pin.
-    fx.quiet_park(&pinned, &["--pin", &format!("main@{}", &moved_past[..10])]);
+    fx.git(&["branch", "topic"]);
+    fx.quiet_park(&pinned, &["--pin", &format!("topic@{}", &moved_past[..10])]);
     let park = fx.park_of(&pinned);
     assert_eq!(park["pins"][0]["commit"], moved_past.as_str(), "{park}");
-    assert_eq!(park["pins"][0]["ref"], "main");
+    assert_eq!(park["pins"][0]["ref"], "topic");
     assert_eq!(park["validity"]["status"], "valid", "{park}");
     let notes = note_texts(&fx.json(&["show", &pinned, "--no-fetch"]));
     assert!(
         notes
             .iter()
-            .any(|note| note.contains("; pin main@") && note.contains("30 min")),
+            .any(|note| note.contains("; pin topic@") && note.contains("30 min")),
         "{notes:?}"
     );
     let waiting = fx.add("Agent wait");
@@ -651,6 +652,7 @@ fn park_pin_write_validation_and_quiet_stale_valid_only() {
     assert!(fx.quiet(&["--stale"]).is_empty());
 
     fx.advance_again();
+    fx.git(&["branch", "-f", "topic", "HEAD"]);
     let stale = fx.park_of(&pinned);
     assert_eq!(stale["validity"]["status"], "invalidated", "{stale}");
     assert_eq!(stale["validity"]["checks"][0]["reason"], "ref_moved");
@@ -914,9 +916,10 @@ fn exact_pin_full_cross_command_lifecycle() {
     let queued = id_of(fx.json(&["add", "Queued run", "--parent", &lane]));
     let other = fx.add("Other work");
     let pinned = fx.head();
+    fx.git(&["branch", "topic"]);
     fx.quiet_park(
         &window,
-        &["--require", "idle", "--pin", &format!("main@{pinned}")],
+        &["--require", "idle", "--pin", &format!("topic@{pinned}")],
     );
     fx.json(&[
         "park",
@@ -928,7 +931,7 @@ fn exact_pin_full_cross_command_lifecycle() {
         &format!("main@{pinned}"),
     ]);
 
-    // While `main` stays put: both pins hold and the quiet entry is offered overnight.
+    // While both branches stay put, both pins hold and the quiet entry is offered overnight.
     assert_verdict(&fx.validity(&window), "valid", None);
     assert_verdict(&fx.validity(&queued), "valid", None);
     assert_eq!(fx.quiet(&["--overnight"]), [window.as_str()]);
@@ -936,6 +939,7 @@ fn exact_pin_full_cross_command_lifecycle() {
     assert!(fx.quiet(&["--stale"]).is_empty());
 
     fx.advance();
+    fx.git(&["branch", "-f", "topic", "HEAD"]);
     let moved = fx.head();
 
     // Every reader reports the same invalidation.
@@ -1074,7 +1078,8 @@ fn stale_quiet_park_frontier_and_store_only_rows() {
     let window = id_of(fx.json(&["add", "Window run", "--parent", &goal]));
     let queued = id_of(fx.json(&["add", "Queued run", "--parent", &goal]));
     let pinned = fx.head();
-    fx.quiet_park(&window, &["--pin", &format!("main@{pinned}")]);
+    fx.git(&["branch", "topic"]);
+    fx.quiet_park(&window, &["--pin", &format!("topic@{pinned}")]);
     fx.json(&[
         "park",
         &queued,
@@ -1108,6 +1113,7 @@ fn stale_quiet_park_frontier_and_store_only_rows() {
     );
 
     fx.advance();
+    fx.git(&["branch", "-f", "topic", "HEAD"]);
     let stale = frontier();
     assert_eq!(
         frontier_kinds(&stale, "actions", &window),
@@ -1628,4 +1634,285 @@ fn shared_checkout_ref_two_park_subprocess_budget() {
             assert_eq!(shim.calls(), two, "{state} {args:?}");
         }
     }
+}
+
+// Detached projects share an isolated records directory. All holds here are disposable.
+fn detached(env: &TestEnv, prefix: &str) -> PathBuf {
+    let home = env.home.path();
+    let dir = home.join(prefix);
+    let records = home.join("records");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
+    git_in(home, &dir, &["init", "-q", "-b", "main"]);
+    git_fixture::assert_repo(home, &dir);
+    git_in(home, &dir, &["commit", "--allow-empty", "-qm", "base"]);
+    env.json(
+        &dir,
+        &[
+            "init",
+            "--prefix",
+            prefix,
+            "--records",
+            records.to_str().unwrap(),
+        ],
+    );
+    dir
+}
+
+impl Fixture {
+    fn detached() -> Self {
+        let env = TestEnv::new();
+        let dir = detached(&env, "pc");
+        Self { env, dir }
+    }
+
+    fn hold(&self, run: &str, project: &Path) -> String {
+        let id = id_of(self.env.json(
+            project,
+            &[
+                "add",
+                "Hold local main",
+                "--related",
+                run,
+                "--tag",
+                "merge-hold",
+            ],
+        ));
+        self.env
+            .json(project, &["block", &id, "Wait for the last read"]);
+        id
+    }
+
+    fn refuse_pin(&self, run: &str, pins: &[&str], quiet: bool) {
+        let task = self
+            .env
+            .home
+            .path()
+            .join(format!("records/pc/tasks/{run}.md"));
+        let store = self.env.claim_store("pc");
+        let snapshot = || {
+            (
+                std::fs::read(&task).unwrap(),
+                std::fs::read(&store).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let mut args = vec!["park", run, "replace it"];
+        if quiet {
+            args.extend(["--reason", "quiet", "--minutes", "5"]);
+        }
+        for pin in pins {
+            args.extend(["--pin", pin]);
+        }
+        let err = self.error(&args);
+        assert_eq!(err["kind"], "validation", "{err}");
+        assert!(err["detail"].as_str().unwrap().contains("--pin"), "{err}");
+        assert_eq!(before, snapshot(), "{args:?}");
+    }
+}
+
+#[test]
+fn quiet_main_requires_the_right_hold_before_writing() {
+    let fx = Fixture::detached();
+    let run = fx.add("Read live main");
+    let head = fx.head();
+    fx.git(&["branch", "topic"]);
+    fx.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    let topic = format!("topic@{head}");
+    let pin = format!("main@{head}");
+    let hold = fx.hold(&run, &fx.dir);
+    let other = fx.add("Another job");
+    let unrelated = fx.hold(&other, &fx.dir);
+    let untagged = id_of(fx.json(&["add", "Missing tag", "--related", &run]));
+    fx.json(&["block", &untagged]);
+    let open = id_of(fx.json(&[
+        "add",
+        "Not blocked",
+        "--tag",
+        "merge-hold",
+        "--related",
+        &run,
+    ]));
+    let closed = fx.hold(&run, &fx.dir);
+    fx.json(&["done", &closed, "Released"]);
+    detached(&fx.env, "ot");
+    let moved = fx.hold(&run, &fx.dir);
+    fx.json(&["move", &moved, "--to", "ot"]);
+    let broken = fx.hold(&run, &fx.dir);
+    let record = fx
+        .env
+        .home
+        .path()
+        .join(format!("records/pc/tasks/{broken}.md"));
+    let good = std::fs::read(&record).unwrap();
+    let held = format!("{pin}+hold={hold}");
+    fx.json(&["start", &run]);
+    for repark in [false, true] {
+        if repark {
+            fx.quiet_park(&run, &["--pin", &topic]);
+        }
+        for bad in [
+            &run,
+            &unrelated,
+            &moved,
+            &untagged,
+            &open,
+            &closed,
+            "pc-000000",
+            "ot-123456",
+            "bad",
+            "",
+            "pc-123",
+            "pc-123456+hold=pc-123456",
+        ] {
+            fx.refuse_pin(&run, &[&topic, &format!("{pin}+hold={bad}")], true);
+        }
+        for bad in [
+            &pin,
+            &format!("refs/heads/main@{head}"),
+            &format!("{held}:src"),
+            &format!("{topic}+hold={hold}"),
+        ] {
+            fx.refuse_pin(&run, &[bad], true);
+        }
+        fx.refuse_pin(&run, &[&held], false);
+        fx.refuse_pin(
+            &run,
+            &[&held, &format!("pc:refs/heads/main@{head}:src")],
+            true,
+        );
+        for name in [
+            "HEAD",
+            "alias",
+            "refs/heads/alias",
+            "main^0",
+            "main~0",
+            "main^{}",
+        ] {
+            fx.refuse_pin(&run, &[&format!("{name}@{head}")], true);
+        }
+        std::fs::write(&record, b"invalid record").unwrap();
+        fx.refuse_pin(&run, &[&format!("{pin}+hold={broken}")], true);
+        std::fs::write(&record, &good).unwrap();
+    }
+    fx.git(&["tag", "main"]);
+    fx.refuse_pin(&run, &[&held], true);
+    fx.quiet_park(
+        &run,
+        &[
+            "--pin",
+            &format!("refs/tags/main@{head}"),
+            "--pin",
+            &format!("refs/heads/main@{head}:src/+hold=literal"),
+        ],
+    );
+    assert_eq!(fx.park_of(&run)["pins"][1]["paths"][0], "src/+hold=literal");
+}
+
+#[test]
+fn held_main_round_trip_release_and_foreign_target() {
+    let fx = Fixture::detached();
+    let run = fx.add("Measure live input");
+    let hold = fx.hold(&run, &fx.dir);
+    let head = fx.head();
+    let pin = format!("main@{}+hold={hold}", &head[..8]);
+    fx.quiet_park(&run, &["--pin", &pin]);
+    fx.json(&["start", &fx.add("Unrelated write")]);
+    let park = fx.park_of(&run);
+    assert_eq!(park["pins"][0]["hold"], hold);
+    assert_eq!(park["pins"][0]["commit"], head);
+    assert_eq!(park["next_step"], "run it");
+    assert_eq!(
+        row(&fx.json(&["quiet"]), &run)["park"]["pins"],
+        park["pins"]
+    );
+    assert!(
+        note_texts(&fx.json(&["show", &run]))
+            .iter()
+            .any(|n| n.contains(&pin))
+    );
+    for stale in [false, true] {
+        if stale {
+            fx.git(&["commit", "--allow-empty", "-qm", "drift"]);
+        }
+        for args in [&["quiet"][..], &["show", &run]] {
+            let pretty = fx.env.pretty(&fx.dir, args);
+            assert!(pretty.contains(&hold), "{pretty}");
+        }
+    }
+    fx.refuse_pin(&run, &[&pin], true);
+    let foreign = detached(&fx.env, "ot");
+    let other = fx.hold(&run, &foreign);
+    let target = git_in(fx.env.home.path(), &foreign, &["rev-parse", "HEAD"]);
+    let base = format!("ot:refs/heads/main@{target}");
+    fx.refuse_pin(&run, &[&format!("{base}+hold={hold}")], true);
+    let held = format!("{base}+hold={other}");
+    fx.quiet_park(&run, &["--pin", &held]);
+    assert_eq!(fx.park_of(&run)["pins"][0]["hold"], other);
+    fx.env.json(&foreign, &["done", &other, "Released"]);
+    assert_eq!(fx.park_of(&run)["validity"]["status"], "valid");
+    fx.refuse_pin(&run, &[&held], true);
+}
+
+#[test]
+fn prime_keeps_open_hold_warnings_when_bounded() {
+    let fx = Fixture::detached();
+    let job = fx.add("Run");
+    let first = fx.hold(&job, &fx.dir);
+    let second = fx.hold(&job, &fx.dir);
+    let foreign = detached(&fx.env, "ot");
+    for n in 0..7 {
+        fx.add(&format!("Ready item {n}"));
+    }
+    for args in [&["prime"][..], &["prime", "--summary"]] {
+        let prime = fx.json(args);
+        for id in [&first, &second] {
+            assert!(
+                prime["warnings"].as_array().unwrap().iter().any(|w| {
+                    let text = w.as_str().unwrap();
+                    text.contains(id) && text.contains("Hold local main")
+                }),
+                "{id}"
+            );
+            if !args.contains(&"--summary") {
+                let pretty = fx
+                    .env
+                    .cmd(&fx.dir)
+                    .arg("--pretty")
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(pretty.status.success());
+                assert!(String::from_utf8_lossy(&pretty.stderr).contains(id));
+            }
+            assert!(!warned(&fx.env.json(&foreign, args), id));
+        }
+    }
+    fx.json(&["done", &first, "Released"]);
+    let after = fx.json(&["prime", "--summary"]);
+    assert!(!warned(&after, &first));
+    assert!(warned(&after, &second));
+}
+
+#[test]
+fn exact_quiet_main_refuses_in_tree_records() {
+    let fx = Fixture::new();
+    let run = fx.add("Live read");
+    let hold = fx.hold(&run, &fx.dir);
+    let error = fx.error(&[
+        "park",
+        &run,
+        "next",
+        "--reason",
+        "quiet",
+        "--minutes",
+        "5",
+        "--pin",
+        &format!("main@{}+hold={hold}", fx.head()),
+    ]);
+    assert!(
+        error["detail"].as_str().unwrap().contains("detached"),
+        "{error}"
+    );
+    assert!(fx.park_of(&run).is_null());
 }

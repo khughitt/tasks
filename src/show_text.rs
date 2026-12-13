@@ -1410,12 +1410,14 @@ mod tests {
             }),
             pins: vec![
                 crate::pin::RefPin {
+                    hold: None,
                     project: Some("obs".into()),
                     ref_name: "main".into(),
                     commit: "5b5be749".repeat(5),
                     paths: vec!["src/a.rs".into()],
                 },
                 crate::pin::RefPin {
+                    hold: None,
                     project: None,
                     ref_name: "dev".into(),
                     commit: "0123abcd".repeat(5),

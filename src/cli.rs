@@ -325,7 +325,9 @@ pub struct ParkArgs {
     pub require: Vec<String>,
     /// A ref the queued work was prepared against (repeatable), as
     /// [PROJECT:]REF@COMMIT[:PATH,...]. The park is flagged stale when the ref moves past
-    /// COMMIT, or touches a PATH when paths are given. Valid with any reason.
+    /// COMMIT, or touches a PATH when paths are given. For an exact quiet main pin
+    /// use [PROJECT:]refs/heads/main@COMMIT+hold=TASK-ID with a blocked merge-hold
+    /// related to this run in the target project (detached records only).
     #[arg(long, value_name = "SPEC")]
     pub pin: Vec<String>,
     /// With --reason quiet: expected wall-clock minutes once started, 1 to 1440.

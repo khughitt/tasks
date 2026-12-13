@@ -2682,12 +2682,14 @@ mod tests {
         );
         let pins = [
             RefPin {
+                hold: None,
                 project: Some("obs".into()),
                 ref_name: "main".into(),
                 commit: "5b5be749".repeat(5),
                 paths: vec!["src/a.rs".into()],
             },
             RefPin {
+                hold: None,
                 project: None,
                 ref_name: "dev".into(),
                 commit: "0123abcd".repeat(5),
@@ -2717,12 +2719,14 @@ mod tests {
         let mut park = sample_park();
         park.pins = vec![
             RefPin {
+                hold: None,
                 project: Some("obs".into()),
                 ref_name: "main".into(),
                 commit: "5b5be749".repeat(5),
                 paths: vec!["src/a.rs".into(), "src/b.rs".into()],
             },
             RefPin {
+                hold: None,
                 project: None,
                 ref_name: "dev".into(),
                 commit: "0123abcd".repeat(5),

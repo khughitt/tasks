@@ -112,6 +112,28 @@ must run it. The store keeps the result as `conditions` (parks written with the 
 `tasks quiet` reports those resume recipes and filters them with `--overnight`,
 `--require`, `--host`, `--stale` and `--valid-only`.
 
+For an exact quiet pin on local main, use
+`--pin [PROJECT:]refs/heads/main@COMMIT+hold=TASK-ID`. Use this only if a
+snapshot or watched paths cannot meet the job's needs. Agree on the target,
+owner, reason and release point. In that registered project with detached
+records, create a separate task tagged `merge-hold`, related to the run,
+and block it. Record the full tip. Each park and re-park checks that the
+task is still blocked, tagged and related before changing any record.
+Use an unambiguous direct ref for exact quiet pins. Short `main` and
+`refs/heads/main` name the same target. The suffix belongs only on that
+exact quiet pin. An old exact quiet main park needs re-parking before use.
+
+The target's `prime` and `prime --summary` warn about open holds. The hold
+is cooperative. Before landing on local main, require a complete successful
+`tasks list --project PREFIX --tag merge-hold --json` with empty tasks and
+warnings. Make a blocked landing depend on each hold. The run stays independent
+of its own release. Close the hold after the last dependent read or on
+cancellation, before landing the job. Other holds still apply.
+
+Capture the full park and checked tips before starting. A claim clears the
+park. Check each hold and live tip again on pickup and before each dependent
+read. A valid Git result alone cannot detect release.
+
 Any park may carry `--pin [<project>:]<ref>@<commit>[:<path>,...]` pins, recorded as
 `pins` with the commit expanded to a full hash. Park refuses a pin whose checkout, commit
 or ref cannot be verified or that is already invalidated. Pins are never written back:

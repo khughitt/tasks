@@ -1413,6 +1413,14 @@ pub fn prime(
         None => crate::hierarchy::view_of(&all, &prefixes, &registry),
     };
     let deps = review_deps(&mut ctx, &all)?;
+    for task in &all {
+        if task.status.is_open() && task.tags.iter().any(|tag| tag == "merge-hold") {
+            ctx.warnings.push(format!(
+                "merge-hold {}: {} (check before landing on main)",
+                task.id, task.title
+            ));
+        }
+    }
     let upcoming: Vec<OffsetDateTime> = all
         .iter()
         .filter_map(crate::periodic::due)

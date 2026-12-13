@@ -108,6 +108,15 @@ tasks quiet --overnight --pretty
 tasks quiet --stale
 ```
 
+When the job really needs a fixed local main, agree on a
+[merge hold](ownership.md#acquire-refresh-and-release) first. For example,
+`--pin "refs/heads/main@$base+hold=$hold"` names the full ID of a blocked
+`merge-hold` task related to the run in the target's detached records.
+Both `show` and `quiet` identify the hold. Check it before starting and
+before each read, even if the pin is valid. Re-park older exact quiet main
+pins with the agreed hold or choose watched paths. Check for open holds
+before integrating and close yours after the final read or on cancellation.
+
 `next`, `ready` and lanes skip a park whose pin is invalidated, and `start` refuses it
 with `park_invalidated`; `tasks start <id> --force --reason "<why>"` starts past it and
 notes the override. See [ownership](ownership.md#acquire-refresh-and-release) for the full grammar.

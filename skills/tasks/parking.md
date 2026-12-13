@@ -74,6 +74,32 @@ park still starts, with a warning, while an invalidated one (`ref_moved`,
 `next`, `ready` and lanes, and `start` and `edit --status doing` refuse it with
 `park_invalidated`. Refresh or re-park it, or start past it deliberately with
 `tasks start <id> --force --reason "<why>"`, which records the override as a note.
+Before booking quiet time, check whether a bounded share or a snapshot
+would do. Rehearse the real Git-dependent runner in a disposable checkout
+through launch and resume, including an unrelated advance and a bad input.
+Record the result and full recipe on the task. For a moving landing pin the
+reviewed topic and watch all changed and validation paths on main.
+Before `start` clears the park, compare it to that recipe and capture each
+valid tip (`observed_commit` or the unchanged pinned commit). Stop on a
+missing, unknown or invalid required check even if you can claim for repair.
+
+Only a truly fixed local main needs `--pin "[PROJECT:]refs/heads/main@COMMIT+hold=TASK-ID"`.
+Omit the optional project and colon for a local target. Agree on the
+target, reason, owner and release point. In that registered project with
+detached records, create a separate task with `--tag merge-hold --related RUN-ID`
+and block it. Record the full tip. Use the hold's full ID. Re-park old
+exact quiet main pins before execution. Check the blocked status, tag,
+run link and tip at pickup and before each dependent read. Git validity
+alone cannot detect release. Close on cancellation or after the final read,
+before the job lands.
+
+Before integrating into a covered main, check
+`tasks list --project PREFIX --tag merge-hold --json`. Proceed only on
+complete success with empty tasks and warnings. Make the blocked landing
+depend on each hold via `tasks dep`. Keep the run independent of its own
+release. Prime warns about open holds. Cooperating writers must recheck
+immediately before landing because a direct Git write can bypass this.
+
 The next step lists the run's phases and their minutes
 (for example build, run, analysis), plus any refusal or hang an earlier attempt of the
 same recipe hit. The person then knows what can go wrong before they give up the

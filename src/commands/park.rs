@@ -211,6 +211,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
             .as_deref()
             .unwrap_or(&ctx.project.checkout),
         &crate::claims::hostname(),
+        reason,
     )?;
     let dep_validation = crate::park_wait::validate_dependency_park(
         &ctx.project,

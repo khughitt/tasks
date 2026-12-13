@@ -631,6 +631,10 @@ false booleans, zero numbers and empty body remain. Response containers such as
 Summary/park/goal rows are projections, not interchangeable full Task objects.
 Park objects (`ParkInfo` on `show`, `list`, `prime`, `list --parked`, `quiet`) include
 `awaited_decision: { task, decision }` when set via `park --reason dependency --on-decision`.
+Each item in `park.pins` may include `hold`, the full merge-hold task ID
+for an exact quiet main pin. Writers omit it on ordinary pins. Git
+`validity` is independent of hold status. Both prime views put open
+merge-hold IDs and titles in `warnings`.
 Parked rows (`ParkedRow` on `prime`, `prime --summary`, `list --parked`, `quiet`) include
 an additive `wait` projection on dependency parks (and on any park whose open dependency
 edges form a return cycle): `{ state, tasks, decision?, cycle?, diagnostics? }`, where
