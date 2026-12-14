@@ -4245,6 +4245,144 @@ fn retained_state_at_and_all_projects_conflict_and_at_scope_none() {
     );
 }
 
+fn resolution_refusal(f: &RetainedEnv, bad: &serde_json::Value, successors: &[u64]) -> String {
+    let basis = f.basis();
+    let resolution = json!({
+        "version": 1,
+        "bad": bad,
+        "successors": successors,
+        "reason": "Repair retained history"
+    });
+    let out = f
+        .cmd()
+        .args([
+            "note",
+            &f.id,
+            &format!("retention resolution: {resolution}"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "retained_input", "{err}");
+    assert_eq!(f.basis(), basis, "the refused note must not commit");
+    err["error"]["detail"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn resolution_refusal_names_missing_host_items_and_wrong_host_successors() {
+    let f = RetainedEnv::new("detached");
+    let mut released = json!({
+        "host": "fixture-host", "kind": "evidence", "path": "/data/legacy-release",
+        "state": "released", "verification": "verified", "purpose": "Old report removed",
+        "next_owner": "none", "cleanup_trigger": "none"
+    });
+    f.note(released.clone());
+    f.seed_note(
+        r#"retained: {"host":"fixture-host","kind":"scratch","path":".worktrees/relative"}"#,
+    );
+    let state = f.state();
+    assert_eq!(state["diagnostics"][0]["scope"], "host", "{state}");
+    let bad = &state["diagnostics"][0]["source"];
+    let ordinal = bad["ordinal"].as_u64().unwrap();
+
+    f.note(f.record());
+    let mut other = f.record();
+    other["host"] = json!("other-host");
+    other["path"] = json!("/data/wrong-host");
+    f.note(other);
+
+    let detail = resolution_refusal(&f, bad, &[ordinal + 1, ordinal + 2]);
+    assert!(
+        detail.contains("retention resolution does not cover all affected identities in scope")
+            && detail.contains("host \"fixture-host\"")
+            && detail.contains("missing successor identities")
+            && detail.contains("kind \"evidence\", path \"/data/legacy-release\"")
+            && detail.contains("wrong-host successor identities")
+            && detail.contains("host \"other-host\", kind \"evidence\", path \"/data/wrong-host\"")
+            && detail.contains("version: 1")
+            && detail.contains("after bad.ordinal"),
+        "{detail}"
+    );
+
+    released["version"] = json!(1);
+    f.note(released);
+    let resolution = json!({
+        "version": 1, "bad": bad, "successors": [ordinal + 1, ordinal + 3],
+        "reason": "Covered every recorded identity on the affected host"
+    });
+    f.json(&[
+        "note",
+        &f.id,
+        &format!("retention resolution: {resolution}"),
+    ]);
+    assert_eq!(f.state()["complete"], true);
+}
+
+#[test]
+fn resolution_refusal_names_target_and_unexpected_identity() {
+    let f = RetainedEnv::new("detached");
+    let mut malformed = f.record();
+    malformed["version"] = json!(2);
+    f.note(malformed);
+    let state = f.state();
+    assert_eq!(state["diagnostics"][0]["scope"], "identity", "{state}");
+    let bad = &state["diagnostics"][0]["source"];
+    let ordinal = bad["ordinal"].as_u64().unwrap();
+
+    let mut unexpected = f.record();
+    unexpected["path"] = json!("/data/unexpected");
+    f.note(unexpected);
+
+    let detail = resolution_refusal(&f, bad, &[ordinal + 1]);
+    assert!(
+        detail.contains("scope (identity)")
+            && detail.contains("missing successor identities")
+            && detail.contains("host \"fixture-host\", kind \"evidence\", path \"/data/report\"")
+            && detail.contains("unexpected successor identities")
+            && detail.contains("path \"/data/unexpected\""),
+        "{detail}"
+    );
+}
+
+#[test]
+fn resolution_refusal_names_missing_task_items_across_hosts() {
+    let f = RetainedEnv::new("detached");
+    f.note(f.record());
+    let mut other = f.record();
+    other["host"] = json!("other-host");
+    other["path"] = json!("/data/other-report");
+    f.note(other);
+    f.seed_note("retained: prose");
+    let state = f.state();
+    assert_eq!(state["diagnostics"][0]["scope"], "task", "{state}");
+    let bad = &state["diagnostics"][0]["source"];
+
+    let detail = resolution_refusal(&f, bad, &[]);
+    assert!(
+        detail.contains("scope (task)")
+            && detail.contains("host \"fixture-host\", kind \"evidence\", path \"/data/report\"")
+            && detail
+                .contains("host \"other-host\", kind \"evidence\", path \"/data/other-report\""),
+        "{detail}"
+    );
+}
+
+#[test]
+fn resolution_refusal_forwards_the_successor_version_rule() {
+    let f = RetainedEnv::new("detached");
+    f.seed_note("retained: prose");
+    let state = f.state();
+    let bad = &state["diagnostics"][0]["source"];
+    let ordinal = bad["ordinal"].as_u64().unwrap();
+    let mut unversioned = f.record();
+    unversioned.as_object_mut().unwrap().remove("version");
+    f.note(unversioned);
+
+    let detail = resolution_refusal(&f, bad, &[ordinal + 1]);
+    assert_eq!(detail, "resolution successor requires version: 1");
+}
+
 #[test]
 fn spaceless_resolution_validates_scope_and_preserves_transfer_admission() {
     // 1. Unresolved historical spaceless note on sender leaves state::replay and transfer admission unchanged.
@@ -4313,6 +4451,12 @@ fn spaceless_resolution_validates_scope_and_preserves_transfer_admission() {
     assert_eq!(
         err_uncovered["error"]["kind"], "retained_input",
         "{err_uncovered}"
+    );
+    let detail = err_uncovered["error"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("scope (identity)")
+            && detail.contains("host \"host-a\", kind \"worktree\", path \".worktrees/old\""),
+        "{detail}"
     );
 
     // 2c. Valid released v1 successor + standalone resolution via `tasks note` on closed holder succeeds.

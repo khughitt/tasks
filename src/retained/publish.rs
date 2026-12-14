@@ -270,10 +270,13 @@ fn validate_appended_resolutions(project: &Project, old: &Task, new: &Task) -> R
         let mut prefix_task = new.clone();
         prefix_task.notes.truncate(res_ordinal_usize);
         let replayed = super::state::replay(project, &prefix_task, &synthetic_basis, None)?;
-        let res_had_diagnostic = replayed
+        if let Some(diagnostic) = replayed
             .diagnostics
             .iter()
-            .any(|d| d.source.as_ref().is_some_and(|s| s.ordinal == res_ordinal));
+            .find(|d| d.source.as_ref().is_some_and(|s| s.ordinal == res_ordinal))
+        {
+            return Err(invalid(&diagnostic.detail));
+        }
         let bad_is_spaceless = !new.notes[bad_ordinal - 1].text.starts_with("retained: ");
         let bad_resolved = replayed.diagnostics.iter().any(|d| {
             d.source
@@ -283,9 +286,9 @@ fn validate_appended_resolutions(project: &Project, old: &Task, new: &Task) -> R
                     .as_ref()
                     .is_some_and(|s| s.ordinal == res_ordinal)
         });
-        if res_had_diagnostic || (!bad_is_spaceless && !bad_resolved) {
+        if !bad_is_spaceless && !bad_resolved {
             return Err(invalid(
-                "retention resolution did not cleanly resolve a diagnostic at bad.ordinal",
+                "retention resolution replay did not mark the diagnostic at bad.ordinal as resolved",
             ));
         }
     }

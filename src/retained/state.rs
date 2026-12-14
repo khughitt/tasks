@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::model::Task;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RetainedItem {
@@ -73,6 +73,70 @@ const RETAINED_DIAGNOSTIC_ACTION: &str = "Recover exact history, append valid ve
 const ENVELOPE_DIAGNOSTIC_ACTION: &str =
     "Publish an explicit source-bound correction after recovering exact history";
 
+fn describe_identities(identities: &[&Identity]) -> String {
+    identities
+        .iter()
+        .map(|id| {
+            format!(
+                "(host {:?}, kind {:?}, path {:?})",
+                id.host, id.kind, id.path
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn resolution_coverage_error(
+    identity: Option<&Identity>,
+    host: Option<&str>,
+    items: &BTreeMap<Identity, RetainedItem>,
+    corrected: &BTreeSet<Identity>,
+    standalone: bool,
+) -> Option<String> {
+    let missing: Vec<_> = match identity {
+        Some(id) if !corrected.contains(id) => vec![id],
+        Some(_) => Vec::new(),
+        None => items
+            .keys()
+            .filter(|id| host.is_none_or(|host| id.host == host) && !corrected.contains(*id))
+            .collect(),
+    };
+    let unexpected: Vec<_> = corrected
+        .iter()
+        .filter(|candidate| match identity {
+            Some(id) => standalone && *candidate != id,
+            None => host.is_some_and(|host| candidate.host != host),
+        })
+        .collect();
+    if missing.is_empty() && unexpected.is_empty() {
+        return None;
+    }
+
+    let scope = match (identity, host) {
+        (Some(_), _) => "identity".into(),
+        (None, Some(host)) => format!("host {host:?}"),
+        (None, None) => "task".into(),
+    };
+    let mut detail =
+        format!("retention resolution does not cover all affected identities in scope ({scope})");
+    if !missing.is_empty() {
+        detail.push_str(
+            ". Append valid version: 1 retained: notes after bad.ordinal and before the resolution \
+             and list their ordinals in successors for these missing successor identities: ",
+        );
+        detail.push_str(&describe_identities(&missing));
+    }
+    if !unexpected.is_empty() {
+        detail.push_str(if identity.is_some() {
+            ". Remove the ordinals for these unexpected successor identities: "
+        } else {
+            ". Remove the ordinals for these wrong-host successor identities: "
+        });
+        detail.push_str(&describe_identities(&unexpected));
+    }
+    Some(detail)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_resolution(
     project: &crate::repo::Project,
@@ -107,9 +171,8 @@ fn apply_resolution(
             "retention resolution may only target a retained: item note",
         ));
     }
-    let mut seen_ordinals = std::collections::BTreeSet::new();
-    let mut seen_identities = std::collections::BTreeSet::new();
-    let mut corrected = Vec::with_capacity(relation.successors.len());
+    let mut seen_ordinals = BTreeSet::new();
+    let mut corrected = BTreeSet::new();
     for &o in &relation.successors {
         if o <= relation.bad.ordinal || o >= source.ordinal || !seen_ordinals.insert(o) {
             return Err(invalid(
@@ -133,77 +196,59 @@ fn apply_resolution(
                 "checkpoint resolution successor must be a kept record on the operation host",
             ));
         }
-        let identity = record.identity();
-        if !seen_identities.insert(identity.clone()) {
+        if !corrected.insert(record.identity()) {
             return Err(invalid(
                 "resolution successors must have distinct item identities",
             ));
         }
-        corrected.push(identity);
     }
-    let mut matched = false;
+    let mut coverage_error = None;
     let mut covered_any = false;
     for d in diagnostics.iter_mut() {
         if d.source
             .as_ref()
             .is_some_and(|p| p.ordinal == relation.bad.ordinal)
         {
-            matched = true;
-            let covered = match (&d.identity, &d.host) {
-                (Some(id), _) => {
-                    !corrected.is_empty()
-                        && if standalone {
-                            corrected.as_slice() == std::slice::from_ref(id)
-                        } else {
-                            corrected.contains(id)
-                        }
-                }
-                (None, Some(h)) => {
-                    corrected.iter().all(|c| c.host == *h)
-                        && items
-                            .keys()
-                            .filter(|i| i.host == *h)
-                            .all(|i| corrected.contains(i))
-                }
-                (None, None) => items.keys().all(|i| corrected.contains(i)),
-            };
-            if covered {
+            if let Some(detail) = resolution_coverage_error(
+                d.identity.as_ref(),
+                d.host.as_deref(),
+                items,
+                &corrected,
+                standalone,
+            ) {
+                coverage_error.get_or_insert(detail);
+            } else {
                 d.resolved_by = Some(source.clone());
                 covered_any = true;
             }
         }
     }
-    if standalone
-        && !matched
-        && let Some(raw) = notes
-            .get(bad_idx)
-            .and_then(|n| n.text.strip_prefix("retained:"))
-            .filter(|r| !r.starts_with(' '))
+    if !standalone || covered_any {
+        return Ok(());
+    }
+    if let Some(detail) = coverage_error {
+        return Err(invalid(detail));
+    }
+    if let Some(raw) = notes
+        .get(bad_idx)
+        .and_then(|n| n.text.strip_prefix("retained:"))
+        .filter(|r| !r.starts_with(' '))
     {
-        matched = true;
-        let (extracted_host, extracted_identity) = extract_partial_scope(raw, task_id);
-        covered_any = match (&extracted_identity, &extracted_host) {
-            (Some(id), _) => {
-                !corrected.is_empty() && corrected.as_slice() == std::slice::from_ref(id)
-            }
-            (None, Some(h)) => {
-                corrected.iter().all(|c| c.host == *h)
-                    && items
-                        .keys()
-                        .filter(|i| i.host == *h)
-                        .all(|i| corrected.contains(i))
-            }
-            (None, None) => items.keys().all(|i| corrected.contains(i)),
+        let (host, identity) = extract_partial_scope(raw, task_id);
+        return match resolution_coverage_error(
+            identity.as_ref(),
+            host.as_deref(),
+            items,
+            &corrected,
+            standalone,
+        ) {
+            Some(detail) => Err(invalid(detail)),
+            None => Ok(()),
         };
     }
-    if standalone && (!matched || !covered_any) {
-        return Err(invalid(if !matched {
-            "retention resolution does not match a diagnostic at bad.ordinal"
-        } else {
-            "retention resolution does not cover all affected identities in scope"
-        }));
-    }
-    Ok(())
+    Err(invalid(
+        "retention resolution does not match a diagnostic at bad.ordinal",
+    ))
 }
 
 pub fn replay(

@@ -405,10 +405,23 @@ admission (`publish::check_write`), `basis::read`, and `proof::validate_history`
 verify `bad.basis` against pinned Git history (`..bad.ordinal` exact note-prefix
 equality across ordinary, renamed `lineage`, and `retention_recovery` histories);
 a forged committed `bad.basis` fails both `tasks retained state` and lifecycle
-mutations with `retained_history_blocked`. Replay evaluates all hosts unfiltered
-before applying `--host`, and enforces scope coverage on `successors` (each must
-be a valid `version: 1` `retained:` note ordinal with `bad.ordinal < s <
-resolution_ordinal`):
+mutations with `retained_history_blocked`. Replay evaluates all hosts before
+applying `--host`. Each entry in `successors` must point to a valid `version: 1`
+`retained:` note strictly after `bad.ordinal` and before the resolution.
+
+- **Identity scope** requires exactly one successor for the diagnostic's
+  `(host, kind, path)`.
+- **Host scope** requires a successor for every recorded identity on the
+  diagnostic's host and allows successors only on that host.
+- **Task scope** requires a successor for every recorded identity across all hosts.
+
+Host and task scope include identities already released, identities whose latest
+record predates `bad.ordinal`, and valid records without `version: 1`. Append a
+fresh versioned successor for any such identity that lacks a qualifying note.
+When coverage fails, `tasks note` names the scope and lists any missing or
+out-of-scope identities.
+
+Common repairs include the following cases.
 
 - **Closed (`done`) tasks and existing attachments:** `tasks note` works directly
   on `done` tasks without reopening implementation (`tasks edit --status todo`)

@@ -196,6 +196,17 @@ out of `state::replay` so `checkpoint`/`transfer` admission is preserved while c
 `version: 1` `retained: ` successor normally; `CheckpointRequest.resolutions` targets
 spaced `retained: ` notes only), and on 0-item accidental `retained:` prose
 (`"successors": []`, or `CheckpointRequest.resolutions` with `"declarations": []`).
+
+For a standalone resolution, list the ordinals of valid `version: 1` `retained:`
+notes strictly after `bad.ordinal` and before the resolution. Identity scope
+requires exactly one successor for the diagnostic's `(host, kind, path)`.
+Host scope requires one for every recorded identity on that host and allows
+only that host's successors. Task scope requires one for every recorded identity
+across all hosts. Include released identities and those whose latest record is
+older than `bad.ordinal` or lacks a version. Append a new versioned successor
+where needed. A refused `tasks note` names the scope and any missing or
+out-of-scope identities when coverage fails.
+
 `verify::preflight` strictly requires integer `version: 1` on existing manifests
 and refuses pre-`Manifest 1` historical formats (`unsupported historical manifest
 format; preserve and migrate it explicitly`). Before `checkpoint` or `transfer` on
