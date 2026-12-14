@@ -57,13 +57,21 @@ fn parse_rest(rest: &str) -> Result<Declaration, String> {
     })
 }
 
+/// Why `text` is a malformed declaration, if it is one.
+pub fn malformed(text: &str) -> Option<String> {
+    match parse(text) {
+        Some(Err(detail)) => Some(format!(
+            "malformed step owner note ({detail}); write 'step owner: <task-id> <exact plan heading>' or 'step owner: none <heading>'"
+        )),
+        _ => None,
+    }
+}
+
 /// Refuses a malformed declaration before it is written.
 pub fn validate(text: &str) -> crate::error::Result<()> {
-    match parse(text) {
-        Some(Err(detail)) => Err(crate::error::Error::Validation(format!(
-            "malformed step owner note ({detail}); write 'step owner: <task-id> <exact plan heading>' or 'step owner: none <heading>'"
-        ))),
-        _ => Ok(()),
+    match malformed(text) {
+        Some(detail) => Err(crate::error::Error::Validation(detail)),
+        None => Ok(()),
     }
 }
 

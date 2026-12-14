@@ -66,6 +66,7 @@ fn a_declared_owner_anywhere_covers_its_heading_and_a_mentioned_id_does_not() {
         ],
     );
     let other = add(&env, &sci, &[]);
+    let second = add(&env, &sci, &["--plan", "p"]);
     // a foreign owner, and a local task that already holds another step
     note(&env, &sci, &goal, &format!("step owner: {far} {T1}"));
     note(&env, &sci, &goal, &format!("step owner: {stepped} {T2}"));
@@ -83,6 +84,8 @@ fn a_declared_owner_anywhere_covers_its_heading_and_a_mentioned_id_does_not() {
         &other,
         &format!("step owner: {far} Task 3: blocked on {far}"),
     );
+    // a broken declaration on a heading another declaration covers is still reported
+    note(&env, &sci, &second, "step owner: zz-000000 Task 4: four");
 
     let check = env.check(&sci);
     assert_eq!(
@@ -92,7 +95,9 @@ fn a_declared_owner_anywhere_covers_its_heading_and_a_mentioned_id_does_not() {
     );
     assert_eq!(
         found(&check, "step_owner_invalid"),
-        Vec::<String>::new(),
+        [format!(
+            "{second} step owner note names zz-000000 for \"Task 4: four\": project zz is not reachable here"
+        )],
         "{check}"
     );
 }
@@ -230,6 +235,15 @@ fn a_malformed_declaration_is_refused_on_write_and_reported_when_hand_edited() {
         "step owner: sci-123456",
     ] {
         assert_eq!(env.fail(&sci, &["note", &id, bad]), "validation", "{bad}");
+        let out = env
+            .cmd(&sci)
+            .args(["note", &id, "--stdin"])
+            .write_stdin(format!("{bad}\n"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad}: {out:?}");
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "validation", "{bad}: {error}");
     }
     let path = sci.join(format!("tasks/{id}.md"));
     let raw = std::fs::read_to_string(&path).unwrap();

@@ -322,6 +322,9 @@ pub(super) fn validate_note_line<'a>(line: &'a str, source: &str) -> Result<&'a 
     let text = crate::format::normalize_note_text(line)
         .map_err(|error| Error::Validation(format!("{source}: {error}")))?;
     refuse_reserved_note(text, source)?;
+    if let Some(detail) = crate::step_owner::malformed(text) {
+        return Err(Error::Validation(format!("{source}: {detail}")));
+    }
     crate::retained::publish::validate_appended_note_syntax(text)
         .map_err(|error| Error::RetainedInput(format!("{source}: {error}")))?;
     Ok(text)
