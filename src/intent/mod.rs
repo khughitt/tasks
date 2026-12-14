@@ -1,5 +1,7 @@
 //! Statements linking pinned work to attributed source passages.
+mod capture;
 mod encoding;
+mod history;
 mod passage;
 mod statement;
 #[cfg(test)]
@@ -14,5 +16,8 @@ pub(crate) enum Failure {
     Source,
     Subject,
     Corrupt,
+    Snapshot,
 }
 type Result<T> = std::result::Result<T, Failure>;
+#[cfg(test)]
+mod capture_tests;
