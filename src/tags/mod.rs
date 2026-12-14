@@ -163,6 +163,10 @@ mod tests {
                     "Feedback category: a proposed improvement to the tool."
                 ),
                 ("keep", "Exempt from decay."),
+                (
+                    "merge-hold",
+                    "A blocked task that holds local main fixed for a quiet run's exact pin; closing it releases the hold."
+                ),
                 ("needs-curation", "Queue this task for sampled curation."),
                 (
                     "positive",

@@ -6,6 +6,7 @@ friction = { meaning = "Feedback category: using the tool was harder than expect
 gap = { meaning = "Feedback category: the tool lacks a capability needed for the work.", color = "#f8bc67" }
 idea = { meaning = "Feedback category: a proposed improvement to the tool.", color = "#a5cd75" }
 keep = { meaning = "Exempt from decay.", color = "#8fcf9b" }
+merge-hold = { meaning = "A blocked task that holds local main fixed for a quiet run's exact pin; closing it releases the hold.", color = "#ef7b8f" }
 needs-curation = { meaning = "Queue this task for sampled curation.", color = "#e5bb73" }
 positive = { meaning = "Feedback category: a specific way the tool helped.", color = "#71d7e9" }
 question = { meaning = "An open question to investigate or answer.", color = "#ffe08c" }
