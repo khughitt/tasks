@@ -171,7 +171,10 @@ Historical reopens without a recorded event have no date to display.
 Repeated values of one filter generally widen selection. Different filters
 narrow it. Repeated `--tag` and `--need` require all named values. An explicit
 status filter replaces a read command's default pool. `none` selects an absent
-size, complexity, process or origin. `--under` selects a parent's descendants.
+size, complexity, process, origin or parent. `--parent none` selects unparented
+(root) tasks across `list` (every mode), `search` and `ready`, follows ambient or
+explicit project scope without ID routing, and cannot be combined with `--under`.
+`--under` selects a parent's descendants.
 Literal source, plan and reference strings do not change project routing.
 
 Use `--exclude-tag TAG` on `list`, `search`, `ready` and ordinary `tree` to hide
@@ -198,18 +201,26 @@ tasks tree --min-priority 3 --since 2h
 includes the entire UTC day when given a bare date. Both accept a UTC date
 (`YYYY-MM-DD`), an RFC3339 timestamp with an explicit offset and up to nine
 fractional digits, a positive duration (`2h`, `5d`, `2w`) measured back from the
-command's invocation, `now`, or `unbounded` to disable that side.
+command's invocation, `now`, or `unbounded` to disable that side. Zero durations
+(`0h`, `0d`, `0w`) are rejected; use `now` for the current instant or `unbounded`
+to remove a bound.
 
-The default timestamp is `updated`. An active bound can use
-`--date-field created|updated|completed|closed`. The field leaves display and sort
-choices independent. `completed` uses stored `completed` on done tasks. `closed`
-uses stored `closed` and falls back to `completed` on done tasks. Records missing
-the applicable timestamp fall outside the window. Reopening clears both closure
-timestamps. For ordinary list, search and tree, these closure fields select the
-applicable closed statuses by default. An explicit `--status` must include at
-least one status that can carry the field. `ready` retains its actionable pool.
-`--deferred`, `--parked` and `--pending` accept `created` and `updated` on the
-task record.
+The default timestamp is `updated`. An active (non-`unbounded`) bound can use
+`--date-field created|updated|completed|closed`; passing `--date-field` without an
+active bound fails early. The field leaves display and sort choices independent.
+`completed` uses stored `completed` on `done` tasks only. `closed` uses stored
+`closed` and falls back to stored `completed` on `done` tasks (never `updated`).
+Records missing the applicable stored timestamp — whether from older schema history,
+imports or reopening (which clears both `completed` and `closed`) — fall outside
+every date window; counting every historical closure requires event history. For
+ordinary `list`, `search` and `tree`, `completed` auto-widens the default pool to
+`done` and `closed` auto-widens to `done` and `dropped` when `--status` is omitted,
+while `created` and `updated` keep the open default pool. An explicit `--status`
+must include at least one status that can carry the field. `ready` permits all four
+fields within its existing actionable pool without widening. `--deferred`,
+`--parked` and `--pending` accept `created` and `updated` on the task record and
+reject `completed` and `closed`. See [Retrospective queries](#retrospective-queries)
+for live corpus window recipes.
 
 Filtered `tree` keeps each match under its direct parent when that parent
 also appears. Other matches appear as roots and retain their stored parent
@@ -298,6 +309,41 @@ array and direct stdout to a file, or repeat the same JSON command without
 `--summary` (for example, `tasks --json show ID > task.json`). This is a fresh
 read. If required detail alone exceeds the limit, the command returns
 `show_summary_too_large` and the same full-read method applies.
+
+### Retrospective queries
+
+Compare tasks created, closed, completed or updated over a UTC calendar window or
+rolling lookback directly against live records:
+
+```sh
+# Tasks created in November 2026 across all projects (include closed tasks too)
+tasks list --all-projects --date-field created --since 2026-11-01 --until 2026-11-30 \
+  --status idea --status todo --status doing --status blocked --status shelved --status done --status dropped
+
+# Tasks closed (done + dropped) in November 2026 (pool auto-widens to done + dropped)
+tasks list --all-projects --date-field closed --since 2026-11-01 --until 2026-11-30
+
+# Successful completions only, sliced by origin
+tasks list --all-projects --date-field completed --since 7d --origin user
+
+# Due recurring tasks whose previous completion is older than 7 days
+tasks ready --date-field completed --until 7d
+
+# Unparented (root) open tasks updated in the last 48 hours
+tasks list --parent none --since 48h
+
+# What changed in the last 2 hours across the hierarchy
+tasks tree --since 2h
+```
+
+`--date-field created` preserves `list`'s open-only default pool when `--status` is
+omitted; pass explicit `--status` values when counting tasks created in the window
+that have since closed. `--date-field closed` uses stored `closed` when present and
+falls back to stored `completed` on `done` tasks (never `updated`); `--date-field
+completed` matches `done` tasks by stored `completed` only. Records missing the
+applicable stored timestamp — whether from older schema history, imports or reopening
+(which clears both `completed` and `closed`) — fall outside every date window and
+require event history to count.
 
 ## Goals, lanes and dependencies
 

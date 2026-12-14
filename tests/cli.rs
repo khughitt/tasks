@@ -34557,3 +34557,433 @@ fn check_all_projects_surfaces_registry_and_unregistered_warnings() {
         "{unreg_json}"
     );
 }
+
+#[test]
+fn retrospective_recipe_commands_return_expected_ids_in_isolated_fixture() {
+    fn rfc3339_utc(dt: time::OffsetDateTime) -> String {
+        dt.replace_nanosecond(0)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_record(
+        dir: &std::path::Path,
+        id: &str,
+        title: &str,
+        status: &str,
+        priority: u8,
+        created: &str,
+        updated: &str,
+        fields: &str,
+    ) {
+        let depends = if fields.lines().any(|line| line.starts_with("depends:")) {
+            ""
+        } else {
+            "depends: []\n"
+        };
+        let tags = if fields.lines().any(|line| line.starts_with("tags:")) {
+            ""
+        } else {
+            "tags: []\n"
+        };
+        std::fs::write(
+            dir.join("tasks").join(format!("{id}.md")),
+            format!(
+                "---\nid: {id}\ntitle: {title}\nstatus: {status}\npriority: {priority}\n\
+                 created: {created}\nupdated: {updated}\n{depends}{tags}{fields}---\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let beta = env.init("beta");
+
+    let now = time::OffsetDateTime::now_utc();
+    let recent_1h = rfc3339_utc(now - time::Duration::hours(1));
+    let recent_24h = rfc3339_utc(now - time::Duration::hours(24));
+    let recent_3d = rfc3339_utc(now - time::Duration::days(3));
+    let older_10d = rfc3339_utc(now - time::Duration::days(10));
+
+    // Project alpha: open roots, child, Nov 2026 closed/legacy records, recurrences, recent user completion.
+    write_record(
+        &alpha,
+        "alpha-000001",
+        "Nov root recently updated",
+        "todo",
+        2,
+        "2026-11-01T00:00:00Z",
+        &recent_1h,
+        "",
+    );
+    write_record(
+        &alpha,
+        "alpha-000002",
+        "Oct root updated 24h ago",
+        "todo",
+        2,
+        "2026-10-31T23:59:59Z",
+        &recent_24h,
+        "",
+    );
+    write_record(
+        &alpha,
+        "alpha-000003",
+        "Dec child updated 1h ago",
+        "todo",
+        2,
+        "2026-12-01T00:00:00Z",
+        &recent_1h,
+        "parent: alpha-000002\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000004",
+        "Older open root",
+        "todo",
+        2,
+        "2026-10-15T00:00:00Z",
+        &recent_3d,
+        "",
+    );
+    write_record(
+        &alpha,
+        "alpha-000005",
+        "Nov done user task",
+        "done",
+        2,
+        "2026-11-10T12:00:00Z",
+        "2026-11-20T12:00:00Z",
+        "origin: user\ncompleted: 2026-11-20T12:00:00Z\nclosed: 2026-11-20T12:00:00Z\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000006",
+        "Nov dropped task",
+        "dropped",
+        2,
+        "2026-11-05T08:00:00Z",
+        "2026-11-30T23:59:59Z",
+        "closed: 2026-11-30T23:59:59Z\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000007",
+        "Legacy done with completed only",
+        "done",
+        2,
+        "2026-10-20T00:00:00Z",
+        &recent_1h,
+        "completed: 2026-11-18T09:00:00Z\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000008",
+        "Legacy done missing both stamps",
+        "done",
+        2,
+        "2026-10-20T00:00:00Z",
+        "2026-11-15T12:00:00Z",
+        "origin: user\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000009",
+        "Legacy dropped missing closed",
+        "dropped",
+        2,
+        "2026-10-20T00:00:00Z",
+        "2026-11-15T12:00:00Z",
+        "",
+    );
+    write_record(
+        &alpha,
+        "alpha-00000b",
+        "Due recurrence older than 7d",
+        "done",
+        2,
+        "2026-10-01T00:00:00Z",
+        &older_10d,
+        &format!(
+            "every: 7d\ncompleted: {older_10d}\nclosed: {older_10d}\nlast_done: {older_10d}\n"
+        ),
+    );
+    write_record(
+        &alpha,
+        "alpha-00000c",
+        "Due recurrence completed 3d ago",
+        "done",
+        2,
+        "2026-10-01T00:00:00Z",
+        &recent_3d,
+        &format!(
+            "every: 1d\norigin: agent\ncompleted: {recent_3d}\nclosed: {recent_3d}\nlast_done: {recent_3d}\n"
+        ),
+    );
+    write_record(
+        &alpha,
+        "alpha-00000d",
+        "Undue recurrence older than 7d",
+        "done",
+        2,
+        "2026-10-01T00:00:00Z",
+        &older_10d,
+        &format!(
+            "every: 30d\ncompleted: {older_10d}\nclosed: {older_10d}\nlast_done: {older_10d}\n"
+        ),
+    );
+    write_record(
+        &alpha,
+        "alpha-00000e",
+        "Blocked due recurrence older than 7d",
+        "done",
+        2,
+        "2026-10-01T00:00:00Z",
+        &older_10d,
+        &format!(
+            "every: 7d\ndepends: [alpha-000004]\ncompleted: {older_10d}\nclosed: {older_10d}\nlast_done: {older_10d}\n"
+        ),
+    );
+    write_record(
+        &alpha,
+        "alpha-00000f",
+        "Recent user completion",
+        "done",
+        2,
+        "2026-12-02T00:00:00Z",
+        &recent_3d,
+        &format!("origin: user\ncompleted: {recent_3d}\nclosed: {recent_3d}\n"),
+    );
+    write_record(
+        &alpha,
+        "alpha-000010",
+        "Closed at Dec 1 midnight",
+        "done",
+        2,
+        "2026-10-15T00:00:00Z",
+        "2026-12-01T00:00:00Z",
+        "completed: 2026-12-01T00:00:00Z\nclosed: 2026-12-01T00:00:00Z\n",
+    );
+    write_record(
+        &alpha,
+        "alpha-000011",
+        "Old user completion updated recently",
+        "done",
+        2,
+        "2026-10-15T00:00:00Z",
+        &recent_1h,
+        &format!("origin: user\ncompleted: {older_10d}\nclosed: {older_10d}\n"),
+    );
+
+    // Project beta: cross-project Nov creation/closure, recent user legacy completion, reopened task.
+    write_record(
+        &beta,
+        "beta-000001",
+        "Beta Nov idea",
+        "idea",
+        3,
+        "2026-11-25T15:30:00Z",
+        &older_10d,
+        "",
+    );
+    write_record(
+        &beta,
+        "beta-000002",
+        "Beta recent user completion without closed",
+        "done",
+        1,
+        "2026-12-02T00:00:00Z",
+        &recent_1h,
+        &format!("origin: user\ncompleted: {recent_24h}\n"),
+    );
+    write_record(
+        &beta,
+        "beta-000003",
+        "Beta recent user drop",
+        "dropped",
+        2,
+        "2026-12-02T00:00:00Z",
+        &recent_24h,
+        &format!("origin: user\nclosed: {recent_24h}\n"),
+    );
+    write_record(
+        &beta,
+        "beta-000004",
+        "Beta legacy user done missing stamps",
+        "done",
+        2,
+        "2026-10-15T00:00:00Z",
+        &recent_1h,
+        "origin: user\n",
+    );
+    write_record(
+        &beta,
+        "beta-000005",
+        "Beta reopened Nov task",
+        "done",
+        2,
+        "2026-10-20T00:00:00Z",
+        "2026-11-15T12:00:00Z",
+        "origin: user\ncompleted: 2026-11-15T12:00:00Z\nclosed: 2026-11-15T12:00:00Z\n",
+    );
+    env.json(&beta, &["edit", "beta-000005", "--status", "todo"]);
+    let reopened = env.json(&beta, &["show", "beta-000005"]);
+    assert!(reopened["task"]["completed"].is_null());
+    assert!(reopened["task"]["closed"].is_null());
+
+    write_record(
+        &beta,
+        "beta-000006",
+        "Beta Nov done task",
+        "done",
+        2,
+        "2026-10-25T00:00:00Z",
+        "2026-11-12T00:00:00Z",
+        "completed: 2026-11-12T00:00:00Z\nclosed: 2026-11-12T00:00:00Z\n",
+    );
+
+    // 1. Tasks created in November 2026 across all projects (explicit statuses include closed).
+    assert_eq!(
+        search_ids(&env.json(
+            &alpha,
+            &[
+                "list",
+                "--all-projects",
+                "--date-field",
+                "created",
+                "--since",
+                "2026-11-01",
+                "--until",
+                "2026-11-30",
+                "--status",
+                "idea",
+                "--status",
+                "todo",
+                "--status",
+                "doing",
+                "--status",
+                "blocked",
+                "--status",
+                "shelved",
+                "--status",
+                "done",
+                "--status",
+                "dropped",
+            ]
+        )),
+        [
+            "alpha-000001",
+            "alpha-000005",
+            "alpha-000006",
+            "beta-000001"
+        ]
+    );
+    // Without --status, --date-field created keeps list's open-only default pool.
+    assert_eq!(
+        search_ids(&env.json(
+            &alpha,
+            &[
+                "list",
+                "--all-projects",
+                "--date-field",
+                "created",
+                "--since",
+                "2026-11-01",
+                "--until",
+                "2026-11-30",
+            ]
+        )),
+        ["alpha-000001", "beta-000001"]
+    );
+
+    // 2. Tasks closed (done + dropped) in November 2026 (auto-widens; recovers legacy done via completed).
+    assert_eq!(
+        search_ids(&env.json(
+            &alpha,
+            &[
+                "list",
+                "--all-projects",
+                "--date-field",
+                "closed",
+                "--since",
+                "2026-11-01",
+                "--until",
+                "2026-11-30",
+            ]
+        )),
+        [
+            "alpha-000005",
+            "alpha-000006",
+            "alpha-000007",
+            "beta-000006"
+        ]
+    );
+
+    // 3. Successful completions in the last 7d sliced by origin=user.
+    assert_eq!(
+        search_ids(&env.json(
+            &alpha,
+            &[
+                "list",
+                "--all-projects",
+                "--date-field",
+                "completed",
+                "--since",
+                "7d",
+                "--origin",
+                "user",
+            ]
+        )),
+        ["alpha-00000f", "beta-000002"]
+    );
+
+    // 4. Due recurring tasks whose previous completion is older than 7 days.
+    assert_eq!(
+        list_ids(&env.json(
+            &alpha,
+            &["ready", "--date-field", "completed", "--until", "7d"]
+        )),
+        ["alpha-00000b"]
+    );
+
+    // 5. Unparented (root) open tasks updated in the last 48 hours.
+    assert_eq!(
+        search_ids(&env.json(&alpha, &["list", "--parent", "none", "--since", "48h"])),
+        ["alpha-000001", "alpha-000002"]
+    );
+
+    // 6. What changed in the last 2 hours across the hierarchy (hoists recent child whose parent missed).
+    let tree = env.json(&alpha, &["tree", "--since", "2h"]);
+    let mut tree_matched = tree_ids(&tree["nodes"]);
+    tree_matched.sort();
+    assert_eq!(tree_matched, ["alpha-000001", "alpha-000003"]);
+    let hoisted = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "alpha-000003")
+        .expect("recent child should be hoisted to root in filtered tree");
+    assert_eq!(hoisted["parent"], "alpha-000002");
+
+    // Verify docs/user-guide.md carries every documented retrospective recipe command verbatim.
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/user-guide.md"),
+    )
+    .unwrap();
+    for snippet in [
+        "tasks list --all-projects --date-field created --since 2026-11-01 --until 2026-11-30 \\\n  --status idea --status todo --status doing --status blocked --status shelved --status done --status dropped",
+        "tasks list --all-projects --date-field closed --since 2026-11-01 --until 2026-11-30",
+        "tasks list --all-projects --date-field completed --since 7d --origin user",
+        "tasks ready --date-field completed --until 7d",
+        "tasks list --parent none --since 48h",
+        "tasks tree --since 2h",
+    ] {
+        assert!(
+            guide.contains(snippet),
+            "docs/user-guide.md missing retrospective recipe command:\n{snippet}"
+        );
+    }
+}

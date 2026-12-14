@@ -26,7 +26,7 @@ from this directory, when its trigger occurs and before acting on it.
 
 | File | Read it when |
 | --- | --- |
-| [selection.md](selection.md) | you are about to file a task (the duplicate check), or need more than `tasks ready`, `next` or `show`: list filters (`--tag`, `--since`, `--under`, `--needs-review`, `-n`), `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
+| [selection.md](selection.md) | you are about to file a task (the duplicate check), or need more than `tasks ready`, `next` or `show`: list filters (`--tag`, `--since`, `--until`, `--date-field`, `--parent none`, `--under`, `--needs-review`, `-n`), retrospective queries, `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
 | [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
 | [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note |
 | [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`, `park --decision-kind`), read `show`'s `actions`, or record a wait on an event or approval instead of a `--defer` date (**Record gates as prerequisites**) |
