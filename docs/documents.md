@@ -23,7 +23,10 @@ and unreadable files fail. Detached code reference documents are not listed here
 searched within those roots, or external references. A configured root list
 replaces defaults. `--step` requires a plan and an exact heading in it. Drift
 checks link plan headings and task steps; moved-only historical links do not
-cover current local plan headings. Missing plans on closed tasks can be historical
+cover current local plan headings. A plan whose every linking task is closed and
+names no step ran inline under one task, so its headings draw no `unlinked_step`
+warning; any open linker, or a closed one holding a step, keeps every uncovered
+heading visible. Missing plans on closed tasks can be historical
 warnings; open work still requires its linked local plan.
 
 Resolution checks records first, then a records main checkout when applicable,

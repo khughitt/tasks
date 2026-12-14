@@ -1505,6 +1505,15 @@ fn check_project(ctx: &CheckEnv<'_>, growth: bool) -> Result<CheckOut> {
     }
 
     for (plan, text) in &plan_bodies {
+        // A plan every linker closed without naming a step ran inline under one task:
+        // its headings were never meant to get tasks, so their coverage is not audited.
+        let mut linkers = tasks
+            .iter()
+            .filter(live)
+            .filter(|task| task.plan.as_ref() == Some(plan));
+        if linkers.all(|task| !task.status.is_open() && task.step.is_none()) {
+            continue;
+        }
         for heading in step_headings(text) {
             let linked = tasks.iter().filter(live).any(|task| {
                 task.plan.as_ref() == Some(plan) && task.step.as_deref() == Some(&heading)

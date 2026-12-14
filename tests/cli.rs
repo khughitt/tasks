@@ -8172,6 +8172,60 @@ fn check_warns_on_plan_headings_without_a_task() {
 }
 
 #[test]
+fn check_skips_heading_coverage_for_closed_stepless_plans() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    write_project_color(&dir, "sci", "#2f9fb1");
+    let two = "### Task 1: one\n\n### Task 2: two\n";
+    for plan in ["done", "dropped", "open", "stepped"] {
+        write_doc(&dir, &format!("docs/plans/2026-12-14-{plan}.md"), two);
+    }
+    let add = |env: &mut TestEnv, plan: &str, step: Option<&str>| -> String {
+        let mut args = vec!["add", "A", "--tldr", "A", "--plan", plan];
+        if let Some(step) = step {
+            args.extend(["--step", step, "--complexity", "low"]);
+        }
+        env.json(&dir, &args)["id"].as_str().unwrap().to_string()
+    };
+    // every linker closed and stepless: the plan ran inline, so no heading warns
+    let done = add(&mut env, "done", None);
+    env.json(&dir, &["done", &done]);
+    let dropped = add(&mut env, "dropped", None);
+    env.json(&dir, &["drop", &dropped, "superseded"]);
+    // an open stepless linker keeps every heading visible
+    let open_done = add(&mut env, "open", None);
+    env.json(&dir, &["done", &open_done]);
+    add(&mut env, "open", None);
+    // a closed linker holding a step keeps the skipped heading visible
+    let stepped = add(&mut env, "stepped", Some("Task 1: one"));
+    env.json(&dir, &["done", &stepped]);
+    let stepless = add(&mut env, "stepped", None);
+    env.json(&dir, &["done", &stepless]);
+
+    let check = env.check(&dir);
+    let mut unlinked: Vec<String> = findings_of(&check, "warnings", "unlinked_step")
+        .iter()
+        .map(|w| {
+            format!(
+                "{} {}",
+                w["file"].as_str().unwrap(),
+                w["detail"].as_str().unwrap()
+            )
+        })
+        .collect();
+    unlinked.sort();
+    assert_eq!(
+        unlinked,
+        [
+            "docs/plans/2026-12-14-open.md heading \"Task 1: one\" has no task",
+            "docs/plans/2026-12-14-open.md heading \"Task 2: two\" has no task",
+            "docs/plans/2026-12-14-stepped.md heading \"Task 2: two\" has no task",
+        ],
+        "{check}"
+    );
+}
+
+#[test]
 fn check_reports_unparsable_foreign_dependency_as_warning() {
     let mut env = TestEnv::new();
     let sci = env.init("sci");
