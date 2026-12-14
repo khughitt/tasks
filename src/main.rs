@@ -35,7 +35,6 @@ mod history;
 mod holds;
 mod hooks;
 mod hq_palette;
-#[cfg(test)]
 mod intent;
 mod inventory;
 mod lanes;

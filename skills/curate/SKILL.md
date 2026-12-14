@@ -5,6 +5,11 @@ description: Use when asked to curate the task corpus, organize unparented tasks
 
 # curate
 
+For a requested read-only intent drift review, follow the
+[goal-first procedure](../../docs/intent.md#run-a-read-only-drift-sweep).
+Include uncited candidates and reassessments. Verify the speaker and surviving
+clauses before judging fit. This separate review does not run automatically.
+
 Choose the procedure from the invocation. Each mode uses the root and commit rules below.
 
 - `/curate --organize [--project <prefix>] [--tag <tag>]` follows [organize.md](organize.md).

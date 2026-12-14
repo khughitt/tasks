@@ -5,28 +5,25 @@ description: Use when working in a project tracked by tasks, including detached 
 
 # tasks
 
-`tasks` is the repository's task tracker: one markdown file per task under `tasks/`,
-managed only through the CLI. Output is JSON unless `--pretty` is given (`check` prints
-nothing when it has nothing to report); agents read JSON and use `--pretty` to show the
-user a table.
-Task objects omit unset optional fields and empty collections; treat missing optional
-keys as unset and missing task arrays as empty. `false`, `0`, and empty strings remain.
-Response containers (`tasks`, `warnings`, etc.) remain present; `next: null` still means
-nothing is eligible. `tasks doc <id> <name>` is the exception: exact UTF-8
-body bytes on stdout in every format, with warnings on stderr and no JSON wrapper.
-Summary and parked rows expose `step` only when set. `check` distinguishes
-`doc_unreachable` (an unavailable reference) from `doc_unchecked` (one summary of
-external checks unfinished at the shared budget); warning-only exit 0 does not
-mean those documents were verified.
+Manage the tracker’s Markdown records under `tasks/` only through the CLI.
+Read JSON by default. Use `--pretty` for human tables. A clean `check` prints
+nothing. `tasks doc <id> <name>` always writes exact UTF-8 body bytes to stdout
+and warnings to stderr.
+
+Task objects omit unset optional keys and empty collections. Treat missing task
+arrays as empty. Preserve false, zero and empty strings. Response containers
+such as `tasks` and `warnings` stay present. `next: null` means nothing eligible.
+Summary and parked rows omit unset `step`. A warning-only `check` exits 0 even
+for `doc_unreachable` (unavailable reference) or `doc_unchecked` (external
+checks unfinished at the shared budget). These remain unverified.
 
 ## Read on trigger
 
-Each sibling below holds operation-specific rules: read it completely, by path
-from this directory, when its trigger occurs and before acting on it.
+Read each linked file completely before acting on its trigger.
 
 | File | Read it when |
 | --- | --- |
-| [selection.md](selection.md) | you are about to file a task (the duplicate check), or need more than `tasks ready`, `next` or `show`: list filters (`--tag`, `--since`, `--under`, `--needs-review`, `-n`), `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
+| [selection.md](selection.md) | you file a task (duplicate check), go beyond `ready`, `next` or `show`, use list filters (`--tag`, `--since`, `--under`, `--needs-review`, `-n`), `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
 | [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
 | [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note |
 | [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`, `park --decision-kind`), read `show`'s `actions`, or record a wait on an event or approval instead of a `--defer` date (**Record gates as prerequisites**) |
@@ -34,11 +31,12 @@ from this directory, when its trigger occurs and before acting on it.
 | [commits.md](commits.md) | a write warns `commit_deferred:`, `commit_failed:`, `commit_unavailable:` or `cleanup needs attention:`, a hook refuses a record commit, a lock wait prints, or you run `tasks commit` |
 | [retention.md](retention.md) | you place reports or bulky evidence (**Artifact placement and retention**), account for retained items at park or done, or run any `tasks retained` command (**Retained-state queries**) |
 | [operations.md](operations.md) | you file anything but a plain scoped task (idea, shelf, goal, lane, cross-project piece, recurrence), pass `--source`, `--agent`, `--follows` or a stamp, edit fields, needs or tags, append notes with `--stdin`, move or archive a record, change hierarchy or dependencies, resolve an id collision, run `tasks decay` or `revive`, or a refusal or `check` finding names a decayed task |
+| [Intent guide](../../docs/intent.md) | you use `tasks intent record`, `behind`, `affected` or `inspect` |
 | [attachments.md](attachments.md) | you run `tasks attach`, `detach`, `export`, `attachments` or `blob`, or attach with `--multipart` |
 | [locations.md](locations.md) | a command reaches another project or path (`--project`, `--group`, `-C`, a foreign id), or you run `where`, `resolve`, `identity`, `notices`, `register`, `init` or `group`, or set a project color |
 | [renames.md](renames.md) | you run `rename`, `--adopt`, `migrate`, `retire` or `unretire`, move a checkout, or reclaim a prefix |
 | [references.md](references.md) | you add or edit `--ref`, `--spec` or `--plan` links, read a document with `tasks doc` or `tasks docs`, or run brainstorming or writing-plans (they attach `--spec`/`--plan` and file one child per plan heading) |
-| [feedback.md](feedback.md) | you file a `tasks feedback` report, or triage reports in a project that accepts them |
+| [feedback.md](feedback.md) | you file or triage `tasks feedback` |
 
 ## Session protocol
 

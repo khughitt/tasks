@@ -376,6 +376,14 @@ decayed dependency target and its branch without `--all`, while a decayed child 
 pruned as a dropped one is. Display counts (`goals` progress, the `work` column,
 forest pruning, `graph`) read a decayed record as dropped.
 
+## Intent citations
+
+[Intent citations and drift review](intent.md) covers the version 1 ordinary
+attachments behind `tasks intent`. Citations bind a committed formulation or
+decision entry to passages and earlier statements. Their graph is independent
+of parent links, goal membership, prerequisites and authorization. The attach
+updates activity through the ordinary ledger.
+
 ## References and notes
 
 Logical `refs` entries contain `handle`, `relation` (`context`, `input`, `output`),

@@ -35,14 +35,27 @@ fn bounded(v: &Value, depth: usize) -> bool {
         _ => true,
     }
 }
-pub(super) fn parse<T: DeserializeOwned>(raw: &[u8]) -> Result<T> {
+pub(super) fn parse<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
     let input = std::str::from_utf8(raw).map_err(|_| Failure::Input)?;
     crate::entries::validate_no_duplicate_json_keys(input).map_err(|_| Failure::Input)?;
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::Input)?;
+    if let Some(sources) = v.get("sources").and_then(Value::as_array) {
+        for s in sources.iter().filter(|s| s.is_object()) {
+            if !s["speaker"].is_string() || !s["marks_pastes"].is_string() {
+                return Err(Failure::Source);
+            }
+        }
+    }
     if !bounded(&v, 0) {
         return Err(Failure::Input);
     }
-    serde_json::from_value(v).map_err(|_| Failure::Input)
+    // Serde accepts a positional array for a named struct. Require the exact
+    // named shape at every level, including selections and nested sources.
+    let parsed = T::deserialize(&v).map_err(|_| Failure::Input)?;
+    if serde_json::to_value(&parsed).map_err(|_| Failure::Input)? != v {
+        return Err(Failure::Input);
+    }
+    Ok(parsed)
 }
 pub(super) fn canonical(v: &Value) -> Result<Vec<u8>> {
     if !bounded(v, 0) {

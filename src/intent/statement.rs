@@ -57,13 +57,13 @@ pub(crate) struct Statement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     source: usize,
     range: [usize; 2],
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
     version: u8,
@@ -74,9 +74,10 @@ struct Draft {
     cites: Vec<Edge<Selection>>,
     context: Vec<Selection>,
     changes: Vec<Change<Selection>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reading: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordRequest {
     statement: Draft,

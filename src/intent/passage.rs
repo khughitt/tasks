@@ -92,15 +92,13 @@ impl Passage {
             }
     }
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     pub of: Occurrence,
     pub path: String,
     pub text: String,
-    #[serde(default)]
     pub speaker: String,
-    #[serde(default)]
     pub marks_pastes: String,
 }
 impl Source {

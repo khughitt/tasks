@@ -1,5 +1,6 @@
 mod contract;
 mod goals;
+mod intent;
 mod links;
 mod meta;
 mod project;

@@ -1937,10 +1937,18 @@ pub struct AttachmentEligibilityOut {
     pub attachments: Vec<crate::attachments::EligibilityRow>,
 }
 
+#[derive(Serialize, serde::Deserialize)]
+pub struct IntentOut {
+    #[serde(flatten)]
+    pub fields: serde_json::Value,
+    pub warnings: Vec<String>,
+}
+
 /// One variant per command payload. Later tasks add variants; `pretty` grows with them.
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Output {
+    Intent(IntentOut),
     Decay(crate::decay::report::DecayReport),
     Revive(crate::decay::report::ReviveReport),
     RecordsPush(crate::records_sync::PushReceipt),

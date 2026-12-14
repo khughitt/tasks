@@ -801,6 +801,38 @@ options = [
 ]
 
 [[cli.tasks.commands]]
+path = ["intent"]
+summary = "Trace the passages that shaped work"
+
+[[cli.tasks.commands]]
+path = ["intent", "record"]
+summary = "Record a citation on a pinned task or entry"
+args = [{ name = "id", value = "ref", required = true }]
+options = [
+  { names = ["--expect-task-revision"], value = "string", required = true },
+]
+
+[[cli.tasks.commands]]
+path = ["intent", "behind"]
+summary = "Show the passages behind a task or entry"
+args = [{ name = "id", value = "ref", required = true }]
+options = [
+  { names = ["--entry"], value = "string" },
+  { shared = "all_projects", value = "none" },
+]
+
+[[cli.tasks.commands]]
+path = ["intent", "affected"]
+summary = "Find work shaped by a passage"
+options = [{ shared = "all_projects", value = "none" }]
+
+[[cli.tasks.commands]]
+path = ["intent", "inspect"]
+summary = "Check the evidence in a citation"
+args = [{ name = "hash", value = "string", required = true }]
+options = [{ shared = "all_projects", value = "none" }]
+
+[[cli.tasks.commands]]
 path = ["attach"]
 summary = "Copy a file into the task's tasks/files/<id>/ and record it in a ledger note; --multipart accepts exactly one source and conflicts with --clipboard"
 args = [{ name = "id", value = "ref", required = true }, { name = "source", value = "string", required = false, variadic = true }]

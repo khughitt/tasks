@@ -10,7 +10,7 @@ use super::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-#[derive(Deserialize)]
+#[derive(serde::Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Request {
     Id {
@@ -52,7 +52,7 @@ impl Query {
         }
     }
     pub(crate) fn inspect(hash: String, raw: &[u8]) -> Result<Self> {
-        #[derive(Deserialize)]
+        #[derive(serde::Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Supplied {
             sources: Vec<Source>,

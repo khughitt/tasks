@@ -8,7 +8,8 @@ mod statement;
 mod tests;
 use encoding::{canonical, digest};
 use passage::{Address, Passage, Source};
-pub(crate) use statement::{RecordRequest, Subject};
+pub(crate) use statement::RecordRequest;
+use statement::Subject;
 use statement::{Statement, decode, encode, entry_object, fingerprint};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -53,7 +54,7 @@ pub(crate) mod admission;
 #[cfg(test)]
 mod capture_tests;
 mod index;
-mod query;
+pub(crate) mod query;
 mod reading;
 #[cfg(test)]
 mod walk_tests;
