@@ -10,10 +10,33 @@ formats: resolution rules are needed to interpret the stored values correctly.
 
 ## Working documents and resolution
 
-`tasks docs` lists Markdown files directly under configured spec/plan roots and
-`docs/notes` in the project's records directory. Repeated `--kind` widens selection;
-kinds are spec, plan, brief, handoff and note (directory first, then brief/handoff
-filename suffix). `--search` matches title/body. Each row contains project, kind,
+`tasks docs` lists working Markdown files in each project's records directory.
+The first matching location determines the kind, independently of task links.
+
+| Location | Kind |
+| --- | --- |
+| Directly under configured spec roots, then plan roots | `spec`, then `plan` |
+| Directly under `docs/notes/` | `brief` for `*-brief.md`, `handoff` for `*-handoff.md`, otherwise `note` |
+| `docs/entities/gene/index.md` | `guide` |
+| `docs/entities/gene/<symbol>-hgnc-<digits>.md` | `gene` |
+| `docs/entities/dataset/geo-gse<digits>/<slug>.md`, including `index.md` | `dataset` |
+| `docs/process/YYYY-MM-DD-<kind>-<task-id>-<slug>.md` | `brief`, `handoff`, `report`, `review`, `decision`, `receipt`, `ledger` or `retro` |
+
+Slugs and filename symbols use lowercase ASCII letters and digits with single
+hyphens between words. Use a valid calendar date and canonical task ID. Paths
+sort by name within each project. Scan `docs/process/` rows for the most recent
+creation day. Editing a document leaves its date and position unchanged.
+Discovery checks names only. It excludes symlinks in the two new trees and
+aliases that escape the records root in flat directories.
+
+Repeat `--kind` to widen selection. Older reports and reviews, including
+`*-report.md` and `*-review-report.md`, remain notes because the suffix cannot
+reliably distinguish their purpose. Filtering by report or review emits one
+coverage notice, even for no matches. Use
+`tasks docs --kind report --kind review --kind note` to include older
+candidates along with other notes.
+
+`--search` matches title or body. Each row contains project, kind,
 stored path, absolute file, first H1 title (else stem), and tasks linking that exact
 path through spec, plan or ref, including closed tasks. A non-UTF8 file is listed
 under its stem with a warning and never matches search; broken `.md` symlinks warn,

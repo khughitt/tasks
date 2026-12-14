@@ -1889,6 +1889,45 @@ fn a_registered_root_without_config_or_pairing_is_records_unpaired_from_every_en
     );
 }
 
+#[test]
+fn nested_doc_and_closed_backlink() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let name = "docs/entities/dataset/geo-gse34/history.md";
+    let content = "# Topic title\n\nÉvidence and archival snapshots.\n";
+    write_file(&l.project.join(name), content);
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "docs: add topic"]);
+    write_file(&l.code.join(name), "# Wrong copy\n");
+    let id = common::id_of(env.json(
+        &l.code,
+        &[
+            "add",
+            "saved topic",
+            "--ref",
+            &format!("topic (input, kind=note): {name}"),
+        ],
+    ));
+    env.json(&l.code, &["start", &id]);
+    env.json(&l.code, &["done", &id, "saved"]);
+    let other = env.init("ot");
+    for phrase in ["topic TITLE", "archival"] {
+        let out = env.json(&other, &["docs", "--project", "det", "--search", phrase]);
+        assert_eq!(out["docs"].as_array().unwrap().len(), 1);
+        let row = &out["docs"][0];
+        assert_eq!(row["path"], name);
+        assert_eq!(row["kind"], "dataset");
+        assert_eq!(row["title"], "Topic title");
+        assert_eq!(row["tasks"][0]["id"], id);
+        assert_eq!(row["tasks"][0]["status"], "done");
+        assert_eq!(row["tasks"][0]["handle"], "topic");
+    }
+    let read = env.cmd(&l.wt).args(["doc", &id, "topic"]).output().unwrap();
+    assert!(read.status.success());
+    assert_eq!(read.stdout, content.as_bytes());
+}
+
 /// Acceptance case 7: `tasks docs --project <p> --kind plan --search <phrase>` lists the
 /// migrated plan with its linking task ids, from anywhere; a reference document kept in
 /// the code tree is not a working document and is not listed.

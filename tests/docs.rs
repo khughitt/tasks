@@ -74,6 +74,270 @@ fn paths(out: &Value) -> Vec<String> {
 }
 
 #[test]
+fn typed_paths_are_bounded() {
+    use std::os::unix::fs::symlink;
+    let mut env = TestEnv::new();
+    let dir = env.init("pa");
+    let other = env.init("pb");
+    let gene = "docs/entities/gene/ab-1-hgnc-123.md";
+    let overlap = "docs/entities/dataset/geo-gse12/index.md";
+    let mut expected = std::collections::BTreeMap::from([
+        (gene.to_string(), "gene"),
+        ("docs/entities/gene/index.md".into(), "guide"),
+        ("docs/entities/dataset/geo-gse01/index.md".into(), "dataset"),
+        (
+            "docs/entities/dataset/geo-gse01/my-topic.md".into(),
+            "dataset",
+        ),
+        (overlap.into(), "spec"),
+    ]);
+    for kind in [
+        "brief", "handoff", "report", "review", "decision", "receipt", "ledger", "retro",
+    ] {
+        expected.insert(
+            format!("docs/process/2024-02-29-{kind}-pa-123abc-one-2.md"),
+            kind,
+        );
+    }
+    for name in expected.keys() {
+        write_doc(&dir, name, "# Local\n");
+    }
+    for path in [
+        "docs/entities/gene/AB-hgnc-12.md",
+        "docs/entities/gene/a--b-hgnc-1.md",
+        "docs/entities/gene/a-hgnc-1/more.md",
+        "docs/entities/gene/a-hgnc-.md",
+        "docs/entities/dataset/index.md",
+        "docs/entities/dataset/geo-gse/index.md",
+        "docs/entities/dataset/geo-gse01/one_two.md",
+        "docs/entities/dataset/geo-gse01/more/index.md",
+        "docs/entities/dataset/other/index.md",
+        "docs/entities/other/index.md",
+        "docs/process/2026-02-29-report-pa-123abc-no.md",
+        "docs/process/2026-01-2-report-pa-123abc-no.md",
+        "docs/process/2026-01-01-gene-pa-123abc-no.md",
+        "docs/process/2026-01-01-report-pa-123ABC-no.md",
+        "docs/process/2026-01-01-report-pa-123abc-.md",
+        "docs/process/2026-01-01-report-pa-123abc-a--b.md",
+        "docs/process/2026-01-01-report-pa-123abc-more/index.md",
+        "docs/process/ééééé-report-pa-123abc-no.md",
+    ] {
+        write_doc(&dir, path, "# Irrelevant\n");
+    }
+    write_doc(&other, gene, "# Outside\n");
+    write_doc(&other, "hidden/index.md", "# Outside\n");
+    symlink(
+        other.join(gene),
+        dir.join("docs/entities/gene/escape-hgnc-2.md"),
+    )
+    .unwrap();
+    symlink(
+        other.join("hidden"),
+        dir.join("docs/entities/dataset/geo-gse9"),
+    )
+    .unwrap();
+    symlink(
+        other.join(gene),
+        dir.join("docs/entities/dataset/geo-gse12/linked.md"),
+    )
+    .unwrap();
+    symlink("gone.md", dir.join("docs/entities/gene/gone-hgnc-3.md")).unwrap();
+    let config = dir.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("prefix = \"pa\"\n",
+        "prefix = \"pa\"\nspec_dirs = [\"docs/entities/dataset/geo-gse12\", \"docs/entities/dataset/geo-gse9\"]\nplan_dirs = [\"docs/entities/dataset/geo-gse12\"]\n")).unwrap();
+    let out = env.json(&dir, &["docs"]);
+    assert_eq!(paths(&out), expected.keys().cloned().collect::<Vec<_>>());
+    for row in out["docs"].as_array().unwrap() {
+        assert_eq!(row["kind"], expected[row["path"].as_str().unwrap()]);
+        assert_eq!(row["tasks"], json!([]));
+    }
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("gone-hgnc-3.md"))
+    );
+    assert!(paths(&env.json(&dir, &["docs", "--search", "Outside"])).is_empty());
+    assert_eq!(paths(&env.json(&dir, &["docs", "--project", "pb"])), [gene]);
+    std::fs::rename(dir.join("docs/entities"), dir.join("old")).unwrap();
+    symlink(other.join("docs/entities"), dir.join("docs/entities")).unwrap();
+    assert!(paths(&env.json(&dir, &["docs", "--kind", "gene"])).is_empty());
+}
+
+#[test]
+fn flat_links_must_stay_in_records() {
+    use std::os::unix::fs::symlink;
+    let mut env = TestEnv::new();
+    let dir = env.init("pa");
+    let other = env.init("pb");
+    write_doc(&other, "secret.md", "# Elsewhere\n");
+    write_doc(&dir, "archive/original.md", "# Original\n");
+    std::fs::create_dir_all(dir.join("docs/notes")).unwrap();
+    symlink(
+        "../../archive/original.md",
+        dir.join("docs/notes/alias-brief.md"),
+    )
+    .unwrap();
+    symlink(other.join("secret.md"), dir.join("docs/notes/escaped.md")).unwrap();
+    std::fs::remove_dir(dir.join("docs/specs")).unwrap();
+    symlink("../archive", dir.join("docs/specs")).unwrap();
+    let out = env.json(&dir, &["docs"]);
+    assert_eq!(
+        paths(&out),
+        ["docs/notes/alias-brief.md", "docs/specs/original.md"]
+    );
+    assert_eq!(out["docs"][0]["kind"], "brief");
+    assert_eq!(out["docs"][1]["title"], "Original");
+}
+
+#[test]
+fn creation_day_orders_process_rows() {
+    let mut env = TestEnv::new();
+    let dir = env.init("pa");
+    let plan = "docs/plans/plan.md";
+    let spec = "docs/specs/spec.md";
+    let process = [
+        "docs/process/2026-12-12-brief-pa-ff1345-earlier.md",
+        "docs/process/2026-12-12-report-pa-123abc-prototype.md",
+        "docs/process/2026-12-13-report-pa-88ffbb-options.md",
+        "docs/process/2026-12-14-brief-pa-123abc-follow-up.md",
+    ];
+    for name in [plan, spec, "docs/notes/options-report.md"]
+        .into_iter()
+        .chain(process)
+    {
+        write_doc(&dir, name, "# Options\n");
+    }
+    for edited in [false, true] {
+        if edited {
+            write_doc(&dir, process[1], "# Prototype revised today\n");
+        }
+        let mut disk: Vec<_> = std::fs::read_dir(dir.join("docs/process"))
+            .unwrap()
+            .map(|e| {
+                e.unwrap()
+                    .path()
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        disk.sort();
+        assert_eq!(disk, process);
+        let rows: Vec<_> = paths(&env.json(&dir, &["docs"]))
+            .into_iter()
+            .filter(|p| p.starts_with("docs/process/"))
+            .collect();
+        assert_eq!(rows, process);
+        let pretty = env.pretty(&dir, &["docs"]);
+        let positions: Vec<_> = [plan]
+            .into_iter()
+            .chain(process)
+            .chain([spec])
+            .map(|name| pretty.find(name).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{pretty}");
+    }
+}
+
+#[test]
+fn older_report_coverage() {
+    let mut env = TestEnv::new();
+    let dir = env.init("pa");
+    let other = env.init("pb");
+    let old = "docs/notes/old-report.md";
+    let reviewed = "docs/notes/old-review-report.md";
+    let brief = "docs/notes/work-brief.md";
+    let handoff = "docs/notes/work-handoff.md";
+    let report = "docs/process/2026-12-10-report-pa-123abc-state.md";
+    let review = "docs/process/2026-12-11-review-pa-123abc-state.md";
+    let second = "docs/process/2026-12-12-report-pb-3300aa-state.md";
+    for name in [old, reviewed, brief, handoff, report, review] {
+        write_doc(&dir, name, "# Report\n");
+    }
+    write_doc(&other, second, "# Report\n");
+    let id = id_of(env.json(
+        &dir,
+        &[
+            "add",
+            "link both",
+            "--ref",
+            &format!("old (input): {old}"),
+            "--ref",
+            &format!("new (input): {report}"),
+        ],
+    ));
+    env.json(&dir, &["start", &id]);
+    env.json(&dir, &["done", &id, "recorded"]);
+    let notice = "Report and review filters cover dated files in docs/process/. Older reports and reviews in docs/notes/ are listed under note. Include --kind note to see those candidates too.";
+    for (args, expected, warn) in [
+        (
+            vec!["docs"],
+            vec![old, reviewed, brief, handoff, report, review],
+            false,
+        ),
+        (vec!["docs", "--kind", "note"], vec![old, reviewed], false),
+        (vec!["docs", "--kind", "report"], vec![report], true),
+        (vec!["docs", "--kind", "review"], vec![review], true),
+        (
+            vec!["docs", "--kind", "review", "--search", "absent"],
+            vec![],
+            true,
+        ),
+        (
+            vec!["docs", "--kind", "report", "--kind", "note"],
+            vec![old, reviewed, report],
+            true,
+        ),
+        (
+            vec![
+                "docs",
+                "--kind",
+                "report",
+                "--kind",
+                "review",
+                "--kind",
+                "report",
+                "--all-projects",
+            ],
+            vec![report, review, second],
+            true,
+        ),
+    ] {
+        let out = env.json(&dir, &args);
+        assert_eq!(paths(&out), expected);
+        assert_eq!(
+            out["warnings"],
+            if warn { json!([notice]) } else { json!([]) }
+        );
+        let pretty = env.cmd(&dir).arg("--pretty").args(&args).output().unwrap();
+        assert!(pretty.status.success());
+        assert_eq!(
+            String::from_utf8(pretty.stderr)
+                .unwrap()
+                .matches(notice)
+                .count(),
+            usize::from(warn)
+        );
+        for row in out["docs"].as_array().unwrap() {
+            if row["path"] == old || row["path"] == report {
+                let handle = if row["path"] == old { "old" } else { "new" };
+                assert_eq!(
+                    row["tasks"],
+                    json!([{"id":id,"status":"done","via":"ref","handle":handle}])
+                );
+            } else {
+                assert_eq!(row["tasks"], json!([]));
+            }
+        }
+    }
+}
+
+#[test]
 fn docs_lists_each_document_with_its_kind_title_and_linking_tasks() {
     let mut env = TestEnv::new();
     let (dir, spec, plan, referenced) = fixture(&mut env);

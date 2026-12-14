@@ -602,7 +602,7 @@ pub fn validate_retirement(r: &Retirement) -> Result<()> {
 }
 
 /// `YYYY-MM-DD` naming a real calendar day from year 1: digits only, so no sign.
-fn is_iso_date(text: &str) -> bool {
+pub(crate) fn is_iso_date(text: &str) -> bool {
     let b = text.as_bytes();
     let digits = b
         .iter()
