@@ -17,7 +17,15 @@ pub(crate) enum Failure {
     Subject,
     Corrupt,
     Snapshot,
+    Incomplete,
+    Ambiguous,
+    Reference,
 }
 type Result<T> = std::result::Result<T, Failure>;
 #[cfg(test)]
 mod capture_tests;
+mod index;
+mod query;
+mod reading;
+#[cfg(test)]
+mod walk_tests;

@@ -60,6 +60,7 @@ pub(crate) struct Fact {
 }
 #[derive(Default)]
 pub(crate) struct Resolved {
+    pub limited: bool,
     pub facts: BTreeMap<String, Fact>,
     pub projects: BTreeMap<String, ProjectSummary>,
     pub gaps: BTreeSet<Gap>,
