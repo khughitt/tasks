@@ -1288,7 +1288,7 @@ fn show_warns_about_a_leftover_temp_file_and_does_not_list_it() {
     let mut env = TestEnv::new();
     let dir = env.init("dot");
     common::configure_color(&dir);
-    let id = id_of(env.json(&dir, &["add", "T", "-p", "2"]));
+    let id = id_of(env.json(&dir, &["add", "T", "--tldr", "T", "-p", "2"]));
     write(&stored(&dir, &id, ".a.png.tmp-123"), b"partial");
     let show = env.json(&dir, &["show", &id]);
     assert!(show.get("files").is_none());

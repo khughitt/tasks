@@ -229,12 +229,12 @@ fn progress_metadata_json_shapes() {
     check_tree_nodes(tree["nodes"].as_array().unwrap());
 
     // Prime --summary size-limiting and recovery command behavior unchanged:
-    // add tasks with long titles to exceed the 12,288-byte summary budget.
-    for i in 0..35 {
+    // add enough tasks to exceed the 12,288-byte summary budget.
+    for i in 0..60 {
         let _ = add(
             &fixture.env,
             &fixture.main_aa,
-            &format!("Bulk summary leaf {i:02} {}", "x".repeat(220)),
+            &format!("Bulk summary leaf {i:02}"),
             &[],
         );
     }
@@ -969,7 +969,14 @@ fn progress_display_empty_fixed_floor() {
     let aa = env.init("aa");
     let long_title =
         "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
-    let leaf = add(&env, &aa, long_title, &[]);
+    // add refuses titles over 48 cells; a record written before that limit keeps one.
+    let leaf = add(&env, &aa, "Legacy title fixture", &[]);
+    let path = aa.join(format!("tasks/{leaf}.md"));
+    let record = std::fs::read_to_string(&path).unwrap().replace(
+        "title: Legacy title fixture",
+        &format!("title: {long_title}"),
+    );
+    std::fs::write(&path, record).unwrap();
     // Mark leaf `doing` so it is unadorned (`needs_review == false`, process `-`):
     // id(9) + P(2) + size(1) + cx(1) + process(1) + status("doing"=5) + work(max(0,1)=1) + date(10) + title(20) + 8*gap(16) = 66.
     env.json(&aa, &["start", &leaf]);

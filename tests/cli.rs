@@ -10167,7 +10167,8 @@ fn strip_ansi(text: &str) -> String {
 // way to white in OKLab, computed outside tasks.
 const SCI_ID: &str = "\x1b[38;2;84;108;135m";
 const DOTS_ID: &str = "\x1b[38;2;196;220;244m";
-// Independent B title references; project prefix/show colors and ID shades stay fixed.
+// Independent B title references; project show colors and ID shades stay fixed, while
+// `projects` prefixes follow recent activity along the title scale.
 const SCI_HOT_TITLE: &str = "\x1b[38;2;198;225;255m";
 const DOTS_HOT_TITLE: &str = "\x1b[38;2;197;226;255m";
 
@@ -10211,11 +10212,11 @@ fn project_colors_paint_prefixes_and_titles_and_reach_only_projects_json() {
         assert_eq!(strip_ansi(&colored), env.pretty(&sci, args));
         if args[0] == "projects" {
             assert!(
-                colored.contains("\x1b[38;2;18;52;86msci\x1b[0m"),
+                colored.contains(&format!("{SCI_HOT_TITLE}sci\x1b[0m")),
                 "{colored:?}"
             );
             assert!(
-                colored.contains("\x1b[38;2;171;205;239mdots\x1b[0m"),
+                colored.contains(&format!("{DOTS_HOT_TITLE}dots\x1b[0m")),
                 "{colored:?}"
             );
             assert!(colored.contains("\x1b[2mplain\x1b[0m"), "{colored:?}");
@@ -10868,16 +10869,15 @@ fn project_colors_survive_reinit_and_rename_and_can_be_removed() {
     );
     let colored = env.pretty(&sci, &["--color=always", "projects"]);
     assert!(
-        colored.contains("\x1b[38;2;18;52;86mscience\x1b[0m"),
+        colored.contains(&format!("{SCI_HOT_TITLE}science\x1b[0m")),
         "{colored:?}"
     );
     std::fs::write(sci.join("tasks/.config.toml"), "prefix = \"science\"\n").unwrap();
     let restored = env.pretty(&sci, &["--color=always", "projects"]);
     assert!(restored.contains("\x1b[2mscience\x1b[0m"), "{restored:?}");
-    assert!(
-        !env.pretty(&sci, &["--color=always", "list", "--all-projects"])
-            .contains("38;2;18;52;86")
-    );
+    let listed = env.pretty(&sci, &["--color=always", "list", "--all-projects"]);
+    assert!(!listed.contains(SCI_HOT_TITLE), "{listed:?}");
+    assert!(!listed.contains(SCI_ID), "{listed:?}");
 }
 
 #[test]
