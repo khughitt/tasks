@@ -267,6 +267,78 @@ fn an_open_child_holds_its_goal() {
 }
 
 #[test]
+fn an_open_parent_holds_its_stale_child() {
+    // The goal stays open (exempt as P1), so it leaves the set and holds its child. A
+    // fresh goal would not show this: its attention keeps its children fresh too.
+    let selection = run(&snapshot(vec![
+        stale("aa-000001", "priority: 1\n"),
+        stale("aa-000002", "parent: aa-000001\n"),
+    ]));
+    assert!(selection.set.is_empty(), "{:?}", decayed(&selection));
+    assert_eq!(
+        hold_of(&selection, "aa-000002"),
+        Some((Hold::Parent, Some("aa-000001".into())))
+    );
+}
+
+#[test]
+fn a_doing_parent_holds_its_stale_child() {
+    let selection = run(&snapshot(vec![
+        record("aa-000001", "doing", "", &[(OLD, "started")]),
+        stale("aa-000002", "parent: aa-000001\n"),
+    ]));
+    assert_eq!(
+        hold_of(&selection, "aa-000002"),
+        Some((Hold::Parent, Some("aa-000001".into())))
+    );
+}
+
+#[test]
+fn a_closed_parent_does_not_hold() {
+    let closed = format!("completed: {OLD}\nclosed: {OLD}\n");
+    let selection = run(&snapshot(vec![
+        record("aa-000001", "done", &closed, &[]),
+        stale("aa-000002", "parent: aa-000001\n"),
+        record("aa-000003", "dropped", &closed, &[]),
+        stale("aa-000004", "parent: aa-000003\n"),
+    ]));
+    assert_eq!(decayed(&selection), ["aa-000002", "aa-000004"]);
+}
+
+#[test]
+fn a_parent_naming_a_pre_move_id_holds() {
+    let snap = snapshot_with(
+        vec![
+            (
+                "aa",
+                true,
+                vec![
+                    stale("aa-000001", "priority: 1\n"),
+                    stale("aa-000002", "parent: bb-000001\n"),
+                ],
+            ),
+            (
+                "bb",
+                true,
+                vec![record(
+                    "bb-000001",
+                    "moved",
+                    &format!("moved_to: aa-000001\nclosed: {OLD}\n"),
+                    &[],
+                )],
+            ),
+        ],
+        ClaimSnapshot::default(),
+        BTreeMap::new(),
+    );
+    let selection = run(&snap);
+    assert_eq!(
+        hold_of(&selection, "aa-000002"),
+        Some((Hold::Parent, Some("aa-000001".into())))
+    );
+}
+
+#[test]
 fn an_open_piece_holds_its_goal() {
     let selection = run(&snapshot(vec![
         stale("aa-000001", "depends: [aa-000002]\npieces: [aa-000002]\n"),
@@ -332,6 +404,19 @@ fn the_first_hold_in_order_is_reported() {
 }
 
 #[test]
+fn a_dependent_is_reported_before_a_parent() {
+    let selection = run(&snapshot(vec![
+        stale("aa-000001", "priority: 1\n"),
+        stale("aa-000002", "parent: aa-000001\n"),
+        stale("aa-000003", "depends: [aa-000002]\npriority: 1\n"),
+    ]));
+    assert_eq!(
+        hold_of(&selection, "aa-000002"),
+        Some((Hold::Dependent, Some("aa-000003".into())))
+    );
+}
+
+#[test]
 fn a_stale_goal_decays_with_its_stale_children_and_is_held_by_one_that_stays() {
     let child = "parent: aa-000001\n";
     let together = run(&snapshot(vec![
@@ -341,16 +426,21 @@ fn a_stale_goal_decays_with_its_stale_children_and_is_held_by_one_that_stays() {
     ]));
     assert_eq!(decayed(&together), ["aa-000001", "aa-000002", "aa-000003"]);
 
-    // One child that stays open (here exempt as P1) holds the goal.
+    // One child that stays open (here exempt as P1) holds the goal, and the held goal
+    // holds its other stale child.
     let held = run(&snapshot(vec![
         stale("aa-000001", ""),
         stale("aa-000002", child),
         stale("aa-000003", &format!("{child}priority: 1\n")),
     ]));
-    assert_eq!(decayed(&held), ["aa-000002"]);
+    assert!(held.set.is_empty(), "{:?}", decayed(&held));
     assert_eq!(
         hold_of(&held, "aa-000001"),
         Some((Hold::Child, Some("aa-000003".into())))
+    );
+    assert_eq!(
+        hold_of(&held, "aa-000002"),
+        Some((Hold::Parent, Some("aa-000001".into())))
     );
 }
 
