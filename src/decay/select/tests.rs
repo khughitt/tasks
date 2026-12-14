@@ -294,6 +294,16 @@ fn a_doing_parent_holds_its_stale_child() {
 }
 
 #[test]
+fn a_lane_parent_does_not_hold() {
+    // A lane is always exempt; holding would keep its whole subtree from decaying.
+    let selection = run(&snapshot(vec![
+        stale("aa-000001", "lane: true\n"),
+        stale("aa-000002", "parent: aa-000001\n"),
+    ]));
+    assert_eq!(decayed(&selection), ["aa-000002"]);
+}
+
+#[test]
 fn a_closed_parent_does_not_hold() {
     let closed = format!("completed: {OLD}\nclosed: {OLD}\n");
     let selection = run(&snapshot(vec![

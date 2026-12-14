@@ -619,10 +619,13 @@ impl Snapshot {
         {
             return Some((Hold::Child, Some(holder)));
         }
+        // A lane organizes work rather than doing it, and it is always exempt, so it never
+        // holds its children (the user's ruling on tasks-714f36).
         let parent: Vec<usize> = self.all[i]
             .parent
             .iter()
             .filter_map(|parent| self.index(parent))
+            .filter(|&j| !self.all[j].lane)
             .collect();
         if let Some(holder) = outside(&parent, &open) {
             return Some((Hold::Parent, Some(holder)));
