@@ -525,7 +525,9 @@ their references. Follows never acts as a migration prerequisite.
 
 ## Goal pieces
 
-A goal is a record with children, a lane, or a record that declares `pieces`. `pieces`
+A goal is a record with children, a lane, or a record that declares `pieces`. Task rows
+in JSON carry that answer as `goal`, always present; a parked row whose record could not
+be resolved omits it. `pieces`
 lists foreign tasks that are part of the goal: every id is in another project (a
 same-project piece is a child), every piece is also one of the record's `depends`, and
 there are no self-links or canonical duplicates. A lane cannot carry pieces. Parsing

@@ -8437,6 +8437,47 @@ fn ready_never_lists_a_task_with_children_and_summaries_carry_counts() {
 }
 
 #[test]
+fn json_rows_carry_the_goal_flag() {
+    fn flag<'a>(rows: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+        let rows = rows.as_array().unwrap();
+        &rows.iter().find(|row| row["id"] == id).unwrap()["goal"]
+    }
+
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let other = env.init("aa");
+    let pieces: Vec<String> = (1..=7)
+        .map(|n| id_of(env.json(&other, &["add", &format!("Piece {n}")])))
+        .collect();
+    let mut args = vec!["add", "Hub"];
+    for piece in &pieces {
+        args.extend(["--piece", piece.as_str()]);
+    }
+    let hub = id_of(env.json(&sci, &args));
+    let lane = id_of(env.json(&sci, &["add", "Lane", "--lane"]));
+    let leaf = id_of(env.json(&sci, &["add", "Leaf"]));
+
+    for command in ["tree", "list"] {
+        let out = env.json(&sci, &[command]);
+        let rows = if command == "tree" {
+            &out["nodes"]
+        } else {
+            &out["tasks"]
+        };
+        assert_eq!(flag(rows, &hub), true, "{command}: {out}");
+        assert_eq!(flag(rows, &lane), true, "{command}: {out}");
+        assert_eq!(flag(rows, &leaf), false, "{command}: {out}");
+    }
+    assert_eq!(flag(&env.json(&sci, &["prime"])["ready"], &leaf), false);
+    let lanes = env.json(&sci, &["lanes"]);
+    assert_eq!(lanes["lanes"][0]["lane"]["goal"], true, "{lanes}");
+
+    env.json(&sci, &["park", &hub, "coordinate the pieces"]);
+    let parked = env.json(&sci, &["list", "--parked"]);
+    assert_eq!(flag(&parked["tasks"], &hub), true, "{parked}");
+}
+
+#[test]
 fn check_warns_on_open_child_of_closed_parent() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");

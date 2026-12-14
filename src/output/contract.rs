@@ -967,9 +967,8 @@ pub struct TaskSummary {
     pub activity: Option<crate::style::Activity>,
     #[serde(skip)]
     pub goal_work: Option<GoalWork>,
-    /// `hierarchy::is_goal` against the scan the row came from; drives the pretty type
-    /// mark only, so JSON is unchanged.
-    #[serde(skip)]
+    /// `hierarchy::is_goal` against the scan the row came from; always present, like
+    /// `lane`, so a consumer need not rederive it from child counts.
     pub goal: bool,
     pub status: Status,
     pub priority: u8,
@@ -1321,6 +1320,9 @@ pub struct ParkedRow {
     pub parallel: bool,
     /// Marked as a lane; always present, like `parallel`.
     pub lane: bool,
+    /// As on `TaskSummary`; omitted on an unresolved row, whose record is unread.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<bool>,
     /// From the record; omitted on an unresolved row (docs/user-guide.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewed: Option<bool>,
