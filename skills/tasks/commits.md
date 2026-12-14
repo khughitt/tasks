@@ -2,6 +2,35 @@
 
 Part of the [tasks skill](SKILL.md). Read this file when a write warns `commit_deferred:`, `commit_failed:`, `commit_unavailable:` or `cleanup needs attention:`, a hook refuses a record commit, a lock wait prints, or you run `tasks commit`.
 
+### Working document check
+
+The committer checks the complete resulting records tree immediately before
+adopting [working documents v1](references.md#choosing-a-working-document)
+and before **every** `tasks commit` that adds, edits, moves or deletes files
+under `docs/process/` or `docs/entities/`. Include combined document and task
+commits, deferred commits and retries. This is a manual check.
+
+1. Run `tasks where --json` from the chosen project. Require a registered project,
+   set `PREFIX` to its canonical prefix and check its records location. Resolve
+   `tasks resolve ops --json` once. Require one resolved result for `ops` and set
+   `OPS_ROOT` to its `root`. Verify `tasks resolve "$PREFIX" --json` resolves that
+   exact prefix and records root. Stop on errors, missing roots or mismatches.
+2. Check `python3 -c 'from markdown_it import MarkdownIt'`. Stop if unavailable.
+   Finish the proposed tree on disk including related indexes and owner outputs.
+   Ensure the intended commit will contain the changes the check depends on.
+   Run the registered checker by explicit path.
+
+       "$OPS_ROOT/bin/check-working-docs" --project "$PREFIX"
+
+3. Record the command and result on the owning task with `tasks note <id> --stamp "<command and result>"`.
+   Only silent exit 0 passes. On failure include diagnostics, stop the commit,
+   correct and rerun. Rerun and record after any document or reference edit,
+   even a typo. Then commit by the paths below. Inspect exit status and warnings.
+
+For a rehearsal add `--records DIR` with a complete proposed copy including
+`tasks/.config.toml`. It still reads registered task references. Check the actual
+resulting tree at commit time. Check fragments and evidence separately.
+
 ### Record commits
 
 Prefix and records commit-lock waits print stderr notices after 2 seconds and

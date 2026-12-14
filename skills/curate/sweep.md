@@ -58,6 +58,11 @@ and runs `tasks -C <swept root> start <sweep-id>`.
 
 ## Where the ledger and report live
 
+This Markdown report and TSV ledger are one prescribed bundle, even where the
+project adopted working documents v1. Preserve both destinations and names
+below. Only separate standalone documents follow the
+[working document route](../tasks/references.md#choosing-a-working-document).
+
 Their names are fixed, with `<YYYY-MM-DD>` the UTC date of the snapshot, so they do not
 change across sessions:
 

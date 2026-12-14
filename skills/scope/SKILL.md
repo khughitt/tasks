@@ -309,8 +309,25 @@ on `decision open` above. A re-scoped task's priority changes only with the user
 
 ## 4. Write the handoff
 
-For unresolved cluster decisions, write or update one roughly one-page brief at
-`<records>/docs/notes/YYYY-MM-DD-<topic>-brief.md` with exactly these sections:
+For unresolved cluster decisions, write or update one roughly one-page brief.
+Apply [working document placement](../tasks/references.md#choosing-a-working-document)
+within the fixed root (§1). Keep an existing brief's path, date, owner, kind and
+handle. Keep specific project destinations. Otherwise use the authorized
+`docs/notes/YYYY-MM-DD-<topic>-brief.md` route unless the project adopted v1.
+Never put the brief in unauthorized records.
+
+For a new v1 brief use the first member that passes §6 revalidation as the
+owner before naming the file. This works even when a new goal needs the path
+as its source. Do not start the idea. Choose an unused slug and handle and
+declare the output on the owner **before** writing, using the actual ID and
+local creation day.
+
+    tasks -C <root> edit <owner-id> --ref 'brief (output, kind=brief): docs/process/YYYY-MM-DD-brief-<owner-id>-<topic>.md'
+
+Put `Owner <owner-id>` in the first paragraph below the single H1 for v1.
+On a rerun verify the owner and reuse the output. If its owner cannot be
+revalidated for writing, leave the brief untouched and report the blocker.
+Both routes use the same six sections.
 
 1. **Problem** — the ideas' shared outcome in the reader's terms.
 2. **Current behaviour and evidence** — observed behavior, paths, and commits.
@@ -321,17 +338,23 @@ For unresolved cluster decisions, write or update one roughly one-page brief at
 
 Use `<records>/docs/specs/` with `Status: draft` only when the handoff already presents one
 reviewable design; attach that document through `--spec`. Write at most three briefs or
-draft specs in one pass. A brief is not attached as a spec. Add a brief the pass
-writes as a reference on each task it scopes, including follow-ups that use it:
+draft specs in one pass. A brief is not attached as a spec. Link the existing
+file as an input on every task scoped with it, including follow-ups that use it.
+On a task that owns the output, keep that output instead and mark it required
+for mandatory reading.
 
-    tasks -C <root> edit <id> --ref 'brief (input, required, kind=brief): docs/notes/YYYY-MM-DD-<topic>-brief.md — context and questions for this work'
+    tasks -C <root> edit <id> --ref 'brief (input, required, kind=brief): <brief-path> — context and questions for this work'
 
-The stored reference stays `docs/notes/...`, relative to `records`, even when the
+Use the actual handle and records-relative `<brief-path>`, even when the
 file is outside the code checkout. `add` and `edit` require a local `input` or `context`
 reference target to exist when the task write runs, and a records repository's
 staged check (`tasks check --staged`) requires any linked records document to be in
-the git index, so commit a new brief before linking it or together with the linking
-records. Use a two-stage write order:
+the git index, so commit a new brief before input links or together with the linking
+records. The prospective output may precede its file. Apply the
+[committer's check](../tasks/commits.md#working-document-check) before each v1
+document commit, including any initial draft and the final real-ID revision.
+Stamp the command and result separately from the single scope audit note.
+Use a two-stage write order:
 first write or update the brief on disk with named follow-up roles and clearly marked
 pending ids (such as `<pending>`, never fabricated task ids) — and under `[git] commit = true`,
 either commit that initial brief first so subsequent `--ref` writes auto-commit
@@ -341,7 +364,8 @@ follow-up tasks with `--ref` pointing at that existing brief; then replace the p
 ids in **Proposed decomposition** with the returned real follow-up ids before committing
 the brief (together with any deferred linking records via `tasks -C <root> commit <id>... <doc-path>... -m "..."`) in the repository holding `records`.
 Reuse the existing handle on reruns; mark `required` only when the brief must be read
-first. In a body the pass rewrites, cite `[ref:brief]` and say why it matters.
+first. In a body the pass rewrites, cite the actual handle (for example
+`[ref:brief]`) and say why it matters.
 
 Reuse a parent shared by all members. Otherwise create one priority-2 `todo` goal whose
 source is the brief path, and parent only previously unparented members beneath it.
@@ -476,19 +500,22 @@ not say they were processed. If every member is skipped, create no goal or docum
 Revalidation comes once, before all of a member's writes, so its own writes cannot trip
 the comparison. Once at least one member is confirmed unskipped, execute writes in this
 order:
-1. Write or reuse the brief (within the three-document ceiling) with named follow-up
+1. Follow §4 for placement and any owner output first. Write or reuse the brief
+   (within the three-document ceiling) with named follow-up
    roles and pending ids for any new follow-ups, and create or reuse the cluster goal.
 2. File or reuse follow-ups with valid `--ref` links to the existing brief, replace
    pending ids in the brief's decomposition with the returned real ids, and record
    `Ideas it wakes` instructions and `dep <idea> --on <follow-up>` edges.
 3. Land each cross-project finding (§5): note an existing foreign record after its own
    `show` check, or file a new one, then add any local `dep` edge on the new id.
-4. Apply each unskipped member's verdict edits (including `--ref` to the brief and any
+4. Apply each unskipped member's verdict edits (including any missing brief input
+   under §4 without replacing an owner's output, and any
    `--origin <value>` or `--no-origin` correction planned in §2, in the same `edit` as
    its other field changes when it has them), then write its `--stamp` audit note last,
    whose `origin:` segment names the stage outcomes and the evidence for the correction,
    and whose `cross-project:` segment names any foreign id noted or filed for it.
-5. Commit the pass's writes in the project's records repository: commit any new brief
+5. Apply the [working document check](../tasks/commits.md#working-document-check)
+   to every affected commit including retries. Commit any new brief
    or draft spec before or together with the task records that link it (never commit a
    linking record ahead of an uncommitted document, which `tasks check --staged`
    refuses). Under `[git] commit = true`, the CLI commits each task write as it lands
