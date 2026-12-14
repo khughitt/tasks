@@ -170,6 +170,7 @@ fn reserved_retained_error(detail: impl std::fmt::Display) -> Error {
 }
 
 pub fn validate_appended_note_syntax(text: &str) -> Result<()> {
+    crate::step_owner::validate(text)?;
     if text.starts_with("retention operation:")
         || text
             .strip_prefix("retention checkpoint:")

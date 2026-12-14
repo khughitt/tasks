@@ -131,6 +131,11 @@ fetch configuration, limits and binary-before-config rollout order.
   on an open step without a rating and a doing record without process.
   `tasks check` warns on any heading left without a task; a moved tombstone neither
   draws that warning for its plan nor covers a heading, and a plan whose linking
-  tasks are all closed with no step (executed inline) draws none.
+  tasks are all closed with no step (executed inline) draws none. When a step is
+  delivered by a task that cannot link it (one in another project, or one already
+  holding another step), add `tasks note <goal> "step owner: <owner-id> Task N: <full heading>"`
+  on the plan's linking task; `step owner: none Task N: <full heading>` retracts it
+  on that task. An id merely written in a heading never counts as its owner, and
+  the plan file is never edited to record one.
 - **executing-plans / subagent-driven-development**: `tasks start` a step before implementing, `tasks done` when its commit lands.
 - Plan headings are the drift contract: renaming or removing a heading under an open task fails `tasks check`. Update the task in the same change.

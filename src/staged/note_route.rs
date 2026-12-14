@@ -55,6 +55,7 @@ fn structured(note: &Note) -> bool {
         || note.text.starts_with("archived-notes:")
         || note.text.starts_with("moved from ")
         || note.text.starts_with("moved to ")
+        || note.text.starts_with(crate::step_owner::PREFIX)
 }
 
 fn record_id(path: &str) -> Option<TaskId> {

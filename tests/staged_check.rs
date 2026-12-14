@@ -305,6 +305,10 @@ fn anything_but_an_ordinary_appended_note_takes_the_full_audit() {
             Box::new(|| fx.append_note(&a, "retained: {}")),
         ),
         (
+            "step owner note",
+            Box::new(|| fx.append_note(&a, "step owner: none Task 1: x")),
+        ),
+        (
             "field change",
             Box::new(|| {
                 let raw = fx.read(&a);

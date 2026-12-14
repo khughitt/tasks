@@ -26,7 +26,17 @@ checks link plan headings and task steps; moved-only historical links do not
 cover current local plan headings. A plan whose every linking task is closed and
 names no step ran inline under one task, so its headings draw no `unlinked_step`
 warning; any open linker, or a closed one holding a step, keeps every uncovered
-heading visible. Missing plans on closed tasks can be historical
+heading visible. A heading delivered by a task that cannot link it (in another
+project, or already holding another step) is covered by a `step owner: <id> <exact
+heading>` note on a live task that links the plan, when that id resolves to a live
+task; the latest such note on a task wins and `step owner: none <heading>` retracts
+it on that task. `tasks note` refuses a malformed declaration. An uncovered declared
+heading's warning names each declared owner and why it does not count (`project <prefix>
+is not reachable here`, `no such task`, `moved to <id>`, `lookup failed: <error>`),
+and `step_owner_invalid` reports, on the declaring task, a malformed note, a declaration
+naming a heading that is not a step heading of the plan, or one whose owner does not
+resolve; a plan whose coverage is not audited judges no declaration. A commit appending
+a declaration takes the full staged audit. Missing plans on closed tasks can be historical
 warnings; open work still requires its linked local plan.
 
 Resolution checks records first, then a records main checkout when applicable,

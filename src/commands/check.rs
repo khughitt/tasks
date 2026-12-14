@@ -503,6 +503,34 @@ pub(crate) fn run_wide(
     }))
 }
 
+/// Why a step owner note's task does not count as the heading's owner, or `None` when it
+/// resolves to a live task. Reachability is tested first so an absent project reads apart
+/// from a missing task in a reachable one.
+fn step_owner_cause(ctx: &CheckEnv<'_>, resolver: &Resolver, owner: &TaskId) -> Option<String> {
+    let canonical = ctx.registry.canonical_id(owner);
+    if canonical.prefix != ctx.project.prefix {
+        match crate::scope::is_reachable(ctx.registry, &canonical.prefix) {
+            Ok(false) => {
+                return Some(format!(
+                    "project {} is not reachable here",
+                    canonical.prefix
+                ));
+            }
+            Err(error) => return Some(format!("lookup failed: {error}")),
+            Ok(true) => {}
+        }
+    }
+    match resolver.resolve_task(owner) {
+        Ok(None) => Some("no such task".into()),
+        Ok(Some(task)) if task.status == Status::Moved => Some(match &task.moved_to {
+            Some(to) => format!("moved to {to}"),
+            None => "moved".into(),
+        }),
+        Ok(Some(_)) => None,
+        Err(error) => Some(format!("lookup failed: {error}")),
+    }
+}
+
 fn check_project(ctx: &CheckEnv<'_>, growth: bool) -> Result<CheckOut> {
     // A code tree whose index still holds the config is on the pre-move side of the
     // migration: the walk missed it only because the working tree lost it.
@@ -1504,28 +1532,90 @@ fn check_project(ctx: &CheckEnv<'_>, growth: bool) -> Result<CheckOut> {
         }
     }
 
+    // Step owner notes (src/step_owner.rs). A malformed one is reported wherever it is;
+    // effective declarations are judged only for the plans whose coverage is audited.
+    for task in tasks.iter().filter(live) {
+        for (text, detail) in crate::step_owner::declarations(task).malformed {
+            warnings.push(finding(
+                Some(task),
+                format!("tasks/{}.md", task.id),
+                "step_owner_invalid",
+                format!("malformed step owner note {text:?}: {detail}"),
+            ));
+        }
+    }
+    let mut owner_causes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (plan, text) in &plan_bodies {
-        // A plan every linker closed without naming a step ran inline under one task:
-        // its headings were never meant to get tasks, so their coverage is not audited.
-        let mut linkers = tasks
+        let mut linkers: Vec<&Task> = tasks
             .iter()
             .filter(live)
-            .filter(|task| task.plan.as_ref() == Some(plan));
-        if linkers.all(|task| !task.status.is_open() && task.step.is_none()) {
+            .filter(|task| task.plan.as_ref() == Some(plan))
+            .collect();
+        // A plan every linker closed without naming a step ran inline under one task:
+        // its headings were never meant to get tasks, so their coverage is not audited.
+        if linkers
+            .iter()
+            .all(|task| !task.status.is_open() && task.step.is_none())
+        {
             continue;
         }
-        for heading in step_headings(text) {
-            let linked = tasks.iter().filter(live).any(|task| {
-                task.plan.as_ref() == Some(plan) && task.step.as_deref() == Some(&heading)
-            });
-            if !linked {
-                warnings.push(finding(
-                    None,
-                    plan.clone(),
-                    "unlinked_step",
-                    format!("heading {heading:?} has no task"),
-                ));
+        linkers.sort_by_key(|task| task.id.to_string());
+        let headings = step_headings(text);
+        let mut declared_owner = BTreeSet::new();
+        let mut broken: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for linker in &linkers {
+            for (heading, owner) in crate::step_owner::declarations(linker).effective {
+                if !headings.contains(&heading) {
+                    warnings.push(finding(
+                        Some(linker),
+                        format!("tasks/{}.md", linker.id),
+                        "step_owner_invalid",
+                        format!(
+                            "step owner note names {heading:?}, which is not a step heading of {plan}"
+                        ),
+                    ));
+                    continue;
+                }
+                let cause = owner_causes
+                    .entry(owner.to_string())
+                    .or_insert_with(|| step_owner_cause(ctx, &resolver, &owner))
+                    .clone();
+                match cause {
+                    None => {
+                        declared_owner.insert(heading);
+                    }
+                    Some(cause) => {
+                        warnings.push(finding(
+                            Some(linker),
+                            format!("tasks/{}.md", linker.id),
+                            "step_owner_invalid",
+                            format!("step owner note names {owner} for {heading:?}: {cause}"),
+                        ));
+                        broken
+                            .entry(heading)
+                            .or_default()
+                            .push(format!("{owner}: {cause}"));
+                    }
+                }
             }
+        }
+        for heading in headings {
+            let linked = linkers
+                .iter()
+                .any(|task| task.step.as_deref() == Some(&heading));
+            if linked || declared_owner.contains(&heading) {
+                continue;
+            }
+            let names = broken
+                .get(&heading)
+                .map(|causes| format!(" (names {})", causes.join("; ")))
+                .unwrap_or_default();
+            warnings.push(finding(
+                None,
+                plan.clone(),
+                "unlinked_step",
+                format!("heading {heading:?} has no task{names}"),
+            ));
         }
     }
 
