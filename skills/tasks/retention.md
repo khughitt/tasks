@@ -10,9 +10,11 @@ Put long reports, transcripts, inventories and repeated tables in artifacts:
 
 - Small immutable evidence: use `tasks attach` and a `files:<name>` reference.
   Preserve changed versions under new names; verify the ledger and exact bytes.
-- Evolving reports, ledgers and receipts: use the authorized records/overlay
-  document home under `docs/notes/`, or persistent task storage when that home is
-  not authorized for the content. Specs and plans keep their profile destination.
+- For evolving reports, ledgers and receipts, [choose the working document home](references.md#choosing-a-working-document)
+  first. Use dated `docs/process/` paths for new standalone documents in v1
+  projects. Keep prescribed bundles and existing destinations elsewhere, including
+  `docs/notes/`. Use persistent task storage when the records home is unauthorized
+  for the content. Specs and plans keep their profile destination.
 - Large, mutable or layout-refused raw evidence: use persistent task storage with
   its location, hash and ownership discoverable from the task.
 
@@ -22,8 +24,9 @@ same task and name in both commands:
     tasks edit <id> --ref 'report (output, kind=report): files:execution-report.md'
     tasks attach <id> <report-path> --name execution-report.md
 
-For an authorized evolving report, declare a records-relative output such as
-`report (output, kind=report): docs/notes/execution-report.md`.
+For an authorized evolving report, declare the owner's exact records-relative
+output before writing. Keep the same handle and path on edit. Follow the
+[working document check](commits.md#working-document-check) before each affected commit.
 
 For a host-only report covered by a parent workspace manifest, cite the owning
 parent and the manifest member path in the child task. For example, record that
