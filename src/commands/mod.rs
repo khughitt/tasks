@@ -24,6 +24,8 @@ pub mod group;
 pub(crate) mod hooks;
 pub mod identity;
 pub mod init;
+#[cfg(test)]
+pub(crate) mod intent;
 pub mod lanes;
 pub mod list;
 mod migrate;

@@ -52,13 +52,13 @@ fn line(dir: &Path, args: &[&str]) -> Option<String> {
         .strip_suffix('\n')
         .map(String::from)
 }
-pub(super) struct Local {
+pub(crate) struct Local {
     root: PathBuf,
     prefix: String,
     pub head: String,
     cap: u64,
 }
-pub(super) struct Pin {
+pub(crate) struct Pin {
     pub path: String,
     pub commit: String,
 }

@@ -98,7 +98,9 @@ pub(crate) struct Source {
     pub of: Occurrence,
     pub path: String,
     pub text: String,
+    #[serde(default)]
     pub speaker: String,
+    #[serde(default)]
     pub marks_pastes: String,
 }
 impl Source {

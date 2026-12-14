@@ -83,6 +83,15 @@ pub(crate) struct RecordRequest {
     sources: Vec<Source>,
 }
 impl RecordRequest {
+    pub(crate) fn needs_references(&self) -> bool {
+        self.statement
+            .cites
+            .iter()
+            .any(|e| matches!(e.to, Link::Hash { .. }))
+    }
+    pub(crate) fn target(&self) -> &str {
+        &self.statement.target
+    }
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         let request: Self = encoding::parse(bytes)?;
         validate_sources(&request.sources)?;
