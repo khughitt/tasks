@@ -442,6 +442,38 @@ fn docs_search_matches_title_or_body_case_insensitively() {
 }
 
 #[test]
+fn docs_search_matches_the_filename_stem() {
+    let mut env = TestEnv::new();
+    let dir = env.init("pa");
+    // Only canonical lowercase slugs are dated records, so the mixed case lives in notes.
+    let note = "docs/notes/Calibration-Sweep.md";
+    let old = "docs/process/2026-03-01-brief-pa-123abc-exposure.md";
+    let report = "docs/process/2026-03-01-report-pa-88ffbb-options.md";
+    let prose = "docs/process/2026-03-05-report-pa-ff1345-later.md";
+    write_doc(&dir, old, "# First\n");
+    write_doc(&dir, report, "# Second\n");
+    write_doc(&dir, prose, "# Third\n\nFollows the work of 2026-03-01.\n");
+    write_doc(&dir, note, "# Fourth\n");
+    let search = |phrase: &str| paths(&env.json(&dir, &["docs", "--search", phrase]));
+
+    assert_eq!(search("2026-03-01"), [old, report, prose]);
+    assert_eq!(search("calibration-sweep"), [note]);
+    assert_eq!(search("EXPOSURE"), [old]);
+    // Title and stem both match: still one row.
+    write_doc(&dir, report, "# Options\n\noptions\n");
+    assert_eq!(search("options"), [report]);
+    // An edit does not move an older record out of its creation-day place.
+    write_doc(&dir, old, "# First, revised\n");
+    assert_eq!(search("2026-03-01"), [old, report, prose]);
+    // Directories and the extension are not part of the stem.
+    for phrase in ["docs", "process", "notes", ".md", "process/2026"] {
+        assert!(search(phrase).is_empty(), "{phrase}");
+    }
+    let out = env.json(&dir, &["docs", "--kind", "brief", "--search", "2026-03-01"]);
+    assert_eq!(paths(&out), [old]);
+}
+
+#[test]
 fn docs_follows_configured_spec_and_plan_dirs() {
     let mut env = TestEnv::new();
     let dir = env.init("pc");
@@ -594,6 +626,7 @@ fn docs_search_says_a_non_utf8_document_was_left_out() {
     let path = dir.join("docs/notes/binary.md");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, [0xff, 0xfe, b'#']).unwrap();
+    // The phrase is the file's stem: an unreadable document still never matches.
     let out = env.json(&dir, &["docs", "--search", "binary"]);
     assert_eq!(out["docs"], json!([]));
     let warning = out["warnings"][0].as_str().unwrap();

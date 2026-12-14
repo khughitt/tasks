@@ -1132,8 +1132,9 @@ pub enum Command {
             value_parser = ValueSet
         )]
         kinds: Vec<String>,
-        /// Only documents whose title or body contains this phrase, matched as `search`
-        /// matches tasks: literal and case-insensitive.
+        /// Only documents whose title, body or filename (without `.md` or directories)
+        /// contains this phrase, matched as `search` matches tasks: literal and
+        /// case-insensitive.
         #[arg(long, value_name = "PHRASE")]
         search: Option<String>,
         #[command(flatten)]
