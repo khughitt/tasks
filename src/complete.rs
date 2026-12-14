@@ -219,7 +219,7 @@ pub fn require(current: &OsStr) -> Vec<CompletionCandidate> {
     )
 }
 
-/// The five `docs --kind` accepts.
+/// All document kinds accepted by `docs --kind`.
 pub fn doc_kinds() -> Vec<CompletionCandidate> {
     plain(
         crate::commands::docs::Kind::ALL

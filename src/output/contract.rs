@@ -1676,7 +1676,7 @@ pub struct DocLink {
 #[derive(Serialize)]
 pub struct DocRow {
     pub project: String,
-    /// spec, plan, brief, handoff, or note.
+    /// Document kind from the configured root or the stored path. See `docs --kind`.
     pub kind: &'static str,
     /// Relative to the project's records directory, as a task stores the link.
     pub path: String,

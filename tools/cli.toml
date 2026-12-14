@@ -568,7 +568,7 @@ options = [
 path = ["docs"]
 summary = "Working documents under each project's records, with the tasks that link them"
 options = [
-  { names = ["--kind"], value = "enum", values = ["spec", "plan", "brief", "handoff", "note"], repeatable = true },
+  { names = ["--kind"], value = "enum", values = ["spec", "plan", "brief", "handoff", "note", "gene", "dataset", "guide", "report", "review", "decision", "receipt", "ledger", "retro"], repeatable = true },
   { names = ["--search"], value = "string" },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },

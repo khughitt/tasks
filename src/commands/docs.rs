@@ -1,8 +1,8 @@
 //! `tasks docs`: the working documents under each project's records, with the tasks that
 //! link them (docs/project-operations.md).
 //!
-//! A project's working documents are the Markdown files directly under its spec and plan
-//! directories and `docs/notes`, read from its records directory: the project root for an
+//! A project's working documents include flat specs, plans and notes, subject pages
+//! and dated task records. Read them from its records directory: the project root for an
 //! in-tree project, the overlay for a linked one, `<records>/<prefix>` for a detached
 //! one. Reference documents a detached project keeps in its code tree are not working
 //! documents and are not listed. Listing never fetches, and never reads a task's links
@@ -11,16 +11,20 @@
 use super::ReadCtx;
 use crate::error::{Error, Result};
 use crate::filter::TextQuery;
-use crate::model::Task;
+use crate::model::{Task, TaskId};
 use crate::output::{DocLink, DocRow, DocsOut, Output};
-use crate::repo::Project;
+use crate::repo::{Project, is_iso_date};
 use crate::scope::Scope;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where briefs, handoffs and other notes live; specs and plans follow the project's
 /// configured directories.
 const NOTES_DIR: &str = "docs/notes";
+const GENES: &str = "docs/entities/gene";
+const DATASETS: &str = "docs/entities/dataset";
+const PROCESS: &str = "docs/process";
+const COVERAGE: &str = "Report and review filters cover dated files in docs/process/. Older reports and reviews in docs/notes/ are listed under note. Include --kind note to see those candidates too.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -29,15 +33,33 @@ pub enum Kind {
     Brief,
     Handoff,
     Note,
+    Gene,
+    Dataset,
+    Guide,
+    Report,
+    Review,
+    Decision,
+    Receipt,
+    Ledger,
+    Retro,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Spec,
         Kind::Plan,
         Kind::Brief,
         Kind::Handoff,
         Kind::Note,
+        Kind::Gene,
+        Kind::Dataset,
+        Kind::Guide,
+        Kind::Report,
+        Kind::Review,
+        Kind::Decision,
+        Kind::Receipt,
+        Kind::Ledger,
+        Kind::Retro,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +69,15 @@ impl Kind {
             Kind::Brief => "brief",
             Kind::Handoff => "handoff",
             Kind::Note => "note",
+            Kind::Gene => "gene",
+            Kind::Dataset => "dataset",
+            Kind::Guide => "guide",
+            Kind::Report => "report",
+            Kind::Review => "review",
+            Kind::Decision => "decision",
+            Kind::Receipt => "receipt",
+            Kind::Ledger => "ledger",
+            Kind::Retro => "retro",
         }
     }
 
@@ -56,7 +87,8 @@ impl Kind {
             .find(|kind| kind.as_str() == value)
             .ok_or_else(|| {
                 Error::Validation(format!(
-                    "unknown document kind {value:?}; expected spec, plan, brief, handoff, or note"
+                    "unknown document kind {value:?}; expected one of {}",
+                    Kind::ALL.map(Kind::as_str).join(", ")
                 ))
             })
     }
@@ -79,6 +111,12 @@ pub fn run(ctx: ReadCtx, kinds: &[String], text: Option<TextQuery>) -> Result<Ou
         .map(|kind| Kind::parse(kind))
         .collect::<Result<Vec<_>>>()?;
     let mut warnings = ctx.warnings;
+    if kinds
+        .iter()
+        .any(|kind| matches!(kind, Kind::Report | Kind::Review))
+    {
+        warnings.push(COVERAGE.into());
+    }
     let mut docs = Vec::new();
     for (project, mut tasks) in ctx.scope.scan_each()? {
         tasks.sort_by(|a, b| a.id.cmp(&b.id));
@@ -132,64 +170,163 @@ pub fn run(ctx: ReadCtx, kinds: &[String], text: Option<TextQuery>) -> Result<Ou
     }))
 }
 
-/// Every working document of `project`, path -> kind, in path order. Directories are read
-/// flat, as bare spec and plan names are searched. A path under two directories (a spec
-/// directory that is also a plan directory) takes the first kind: spec, plan, then notes.
+fn digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn slug(value: &str) -> bool {
+    value.split('-').all(|word| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
+fn accession(name: &str) -> bool {
+    name.strip_prefix("geo-gse").is_some_and(digits)
+}
+
+/// Classify by the stored path alone. The checker owns the document contents and owner ref.
+fn typed_kind(path: &str) -> Option<Kind> {
+    let (dir, file) = path.rsplit_once('/')?;
+    let name = file.strip_suffix(".md")?;
+    match dir {
+        GENES if name == "index" => Some(Kind::Guide),
+        GENES => {
+            let (symbol, id) = name.rsplit_once("-hgnc-")?;
+            (slug(symbol) && digits(id)).then_some(Kind::Gene)
+        }
+        PROCESS => {
+            let (day, rest) = name.split_at_checked(10)?;
+            if !is_iso_date(day) {
+                return None;
+            }
+            let mut parts = rest.strip_prefix('-')?.splitn(4, '-');
+            let kind = Kind::parse(parts.next()?).ok()?;
+            let (prefix, hex, topic) = (parts.next()?, parts.next()?, parts.next()?);
+            TaskId::parse(&format!("{prefix}-{hex}")).ok()?;
+            (slug(topic)
+                && matches!(
+                    kind,
+                    Kind::Brief
+                        | Kind::Handoff
+                        | Kind::Report
+                        | Kind::Review
+                        | Kind::Decision
+                        | Kind::Receipt
+                        | Kind::Ledger
+                        | Kind::Retro
+                ))
+            .then_some(kind)
+        }
+        _ => {
+            let (parent, series) = dir.rsplit_once('/')?;
+            (parent == DATASETS && accession(series) && slug(name)).then_some(Kind::Dataset)
+        }
+    }
+}
+
+fn typed_dir(dir: &str) -> bool {
+    let path = Path::new(dir);
+    path.starts_with("docs/entities") || path.starts_with(PROCESS)
+}
+
+/// Keep existing aliases in flat roots when their targets stay in records.
+fn local_alias(root: &Path, path: &Path) -> Result<bool> {
+    let target = path.canonicalize().map_err(io_at(path))?;
+    Ok(target.starts_with(root.canonicalize().map_err(io_at(root))?))
+}
+
+/// Each root is a normalized relative path. Reject links in typed paths even
+/// when a configured spec or plan root overlaps a subject directory.
+fn directory(root: &Path, dir: &str) -> Result<Option<PathBuf>> {
+    let mut path = root.to_path_buf();
+    for component in dir.split('/') {
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(meta)
+                if meta.is_symlink()
+                    && !typed_dir(dir)
+                    && path.exists()
+                    && local_alias(root, &path)?
+                    && path.is_dir() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_at(&path)(e)),
+        }
+    }
+    Ok(Some(path))
+}
+
+/// Visit only flat configured roots, notes, the two fixed v1 directories and one
+/// level of GEO series. First match wins. BTreeMap keeps the original path order.
 fn documents(project: &Project, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Kind>> {
     let mut found = BTreeMap::new();
-    let dirs = project
+    let mut dirs: Vec<_> = project
         .spec_dirs
         .iter()
-        .map(|dir| (dir.as_str(), Some(Kind::Spec)))
+        .map(|d| (d.clone(), Some(Kind::Spec)))
         .chain(
             project
                 .plan_dirs
                 .iter()
-                .map(|dir| (dir.as_str(), Some(Kind::Plan))),
+                .map(|d| (d.clone(), Some(Kind::Plan))),
         )
-        .chain([(NOTES_DIR, None)]);
-    for (dir, kind) in dirs {
-        let (files, dangling) = markdown_files(&project.records.join(dir))?;
-        for file in files {
-            let kind = kind.unwrap_or_else(|| Kind::of_note(&file));
-            found.entry(format!("{dir}/{file}")).or_insert(kind);
+        .chain([NOTES_DIR, GENES, PROCESS].map(|d| (d.to_owned(), None)))
+        .collect();
+    if let Some(root) = directory(&project.records, DATASETS)? {
+        for entry in std::fs::read_dir(&root).map_err(io_at(&root))? {
+            let entry = entry.map_err(io_at(&root))?;
+            if let Some(series) = entry.file_name().to_str()
+                && accession(series)
+            {
+                dirs.push((format!("{DATASETS}/{series}"), None));
+            }
         }
-        for file in dangling {
-            let line = format!(
-                "{}: {dir}/{file} is a symlink to nothing; not listed",
-                project.prefix
-            );
-            if !warnings.contains(&line) {
-                warnings.push(line);
+    }
+    for (dir, configured) in dirs {
+        let Some(root) = directory(&project.records, &dir)? else {
+            continue;
+        };
+        for entry in std::fs::read_dir(&root).map_err(io_at(&root))? {
+            let entry = entry.map_err(io_at(&root))?;
+            let name = entry.file_name();
+            let Some(file) = name.to_str().filter(|s| s.ends_with(".md")) else {
+                continue;
+            };
+            let path = format!("{dir}/{file}");
+            let kind = match configured {
+                Some(kind) => kind,
+                None if dir == NOTES_DIR => Kind::of_note(file),
+                None => match typed_kind(&path) {
+                    Some(kind) => kind,
+                    None => continue,
+                },
+            };
+            let file_type = entry.file_type().map_err(io_at(&entry.path()))?;
+            if file_type.is_symlink() && !entry.path().exists() {
+                let line = format!(
+                    "{}: {path} is a symlink to nothing; not listed",
+                    project.prefix
+                );
+                if !warnings.contains(&line) {
+                    warnings.push(line);
+                }
+            }
+            if file_type.is_file()
+                || (file_type.is_symlink()
+                    && !typed_dir(&dir)
+                    && entry.path().exists()
+                    && local_alias(&project.records, &entry.path())?
+                    && entry.path().is_file())
+            {
+                found.entry(path).or_insert(kind);
             }
         }
     }
     Ok(found)
-}
-
-/// The names of the regular `.md` files directly in `dir`, and of the `.md` symlinks there
-/// whose target is missing; none when `dir` is not a directory. A name that is not UTF-8
-/// cannot be a stored link and is skipped, as are directories and special files.
-fn markdown_files(dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
-    let (mut files, mut dangling) = (Vec::new(), Vec::new());
-    if !dir.is_dir() {
-        return Ok((files, dangling));
-    }
-    for entry in std::fs::read_dir(dir).map_err(io_at(dir))? {
-        let path = entry.map_err(io_at(dir))?.path();
-        let Some(file) = path.file_name().and_then(|file| file.to_str()) else {
-            continue;
-        };
-        if !file.ends_with(".md") {
-            continue;
-        }
-        if path.is_file() {
-            files.push(file.to_string());
-        } else if path.is_symlink() && !path.exists() {
-            dangling.push(file.to_string());
-        }
-    }
-    Ok((files, dangling))
 }
 
 /// An io error that names the path it happened at, so a failure in one of many projects

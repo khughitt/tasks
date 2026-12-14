@@ -1119,11 +1119,11 @@ pub enum Command {
     },
     /// Working documents under each project's records, with the tasks that link them.
     #[command(
-        after_help = "Lists the Markdown files directly under the project's spec and plan directories and\ndocs/notes. Kind comes from the directory, then the filename: *-brief.md, *-handoff.md,\nelse note. A task links a document through its spec, its plan, or a --ref entry.\n\nExamples:\n  tasks docs --kind plan\n  tasks docs --all-projects --search \"records root\""
+        after_help = "Lists flat specs, plans and docs/notes plus gene and GEO pages in docs/entities and\ndated task records in docs/process. Paths sort by name within each project. Configured\nspec and plan directories take precedence. Flat *-brief.md and *-handoff.md retain\ntheir kinds. Older reports and reviews in docs/notes remain note because filenames\nalone cannot distinguish them. Include --kind note to see those candidates too.\nA task links a document through its spec, its plan, or a --ref entry.\n\nExamples:\n  tasks docs --kind report --kind review --kind note\n  tasks docs --all-projects --search \"records root\""
     )]
     Docs {
-        /// Only documents of this kind (repeatable; repeats widen): spec, plan, brief,
-        /// handoff, or note.
+        /// Select one or more kinds by repeating this option. Accepts spec, plan, brief,
+        /// handoff, note, gene, dataset, guide, report, review, decision, receipt, ledger and retro.
         #[arg(
             long = "kind",
             value_name = "KIND",
