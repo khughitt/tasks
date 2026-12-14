@@ -59,7 +59,7 @@ pub(super) fn render(v: &Value) -> String {
         names
             .get(text(h))
             .cloned()
-            .unwrap_or_else(|| format!("unresolved {}", text(h)))
+            .unwrap_or_else(|| text(h).to_owned())
     };
     let passages = rows(v, "passages");
     let mut ids = BTreeMap::new();

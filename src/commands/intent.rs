@@ -38,6 +38,10 @@ fn locked(
 ) -> Result<(Ctx, Task, HarnessProvenance)> {
     let mut ctx = open_id_write_ctx(dir, id, host)?;
     super::reject_pending_operations(Some(&ctx.project.root), &ctx.project.prefix)?;
+    if let attachments::DirState::Unsafe(detail) = attachments::dir_state(&ctx.project.tasks_dir())?
+    {
+        return Err(Error::AttachmentUnsafe(detail));
+    }
     let t = load_at_revision(&mut ctx, id, Writer::Command, revisions)?;
     attachments::check_storage(&ctx.project, &t.id)?;
     Ok((ctx, t, native()?))

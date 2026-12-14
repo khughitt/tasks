@@ -6,7 +6,6 @@ use super::{
     index::{Index, lookup},
     passage::validate_sources,
     reading::Reading,
-    statement::Link,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -127,11 +126,7 @@ pub(crate) fn read(data: &Resolved, q: Query, as_of: &str) -> Result<Value> {
     let roots = out
         .statements
         .iter()
-        .flat_map(|h| &data.facts[h].statement.cites)
-        .filter_map(|e| match &e.to {
-            Link::Direct(p) => Some(&p.address),
-            _ => None,
-        })
+        .flat_map(|h| data.facts[h].statement.direct().map(|p| &p.address))
         .collect();
     i.changes(roots, false, &mut out.statements);
     Reading::render(i, out, as_of)

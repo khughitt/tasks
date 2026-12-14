@@ -168,13 +168,14 @@ fn distinct<T: Serialize>(values: &[T]) -> bool {
         .all(|x| serde_json::to_vec(x).is_ok_and(|v| seen.insert(v)))
 }
 impl Statement {
+    pub(super) fn direct(&self) -> impl Iterator<Item = &Passage> {
+        self.cites.iter().filter_map(|e| match &e.to {
+            Link::Direct(p) => Some(p),
+            _ => None,
+        })
+    }
     pub(crate) fn passages(&self) -> impl Iterator<Item = &Passage> {
-        self.cites
-            .iter()
-            .filter_map(|e| match &e.to {
-                Link::Direct(p) => Some(p),
-                _ => None,
-            })
+        self.direct()
             .chain(&self.context)
             .chain(self.changes.iter().flat_map(|c| [&c.earlier, &c.later]))
     }

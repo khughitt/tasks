@@ -150,7 +150,7 @@ impl<'a> Index<'a> {
         }
         seen
     }
-    pub fn changes(&self, roots: Vec<&Address>, prior: bool, reports: &mut Set) -> Set {
+    pub fn changes<'b>(&'b self, roots: Vec<&'b Address>, prior: bool, reports: &mut Set) -> Set {
         let mut pending = roots;
         let mut seen = BTreeSet::new();
         let mut seeds = Set::new();
@@ -162,7 +162,12 @@ impl<'a> Index<'a> {
             let links = if prior { &field.later } else { &field.earlier };
             for (p, other, h) in links {
                 if p.overlaps(a) {
-                    reports.insert(h.to_string());
+                    // A new report exposes all its direct intent, including
+                    // passages unrelated to this edge. Only follow those for
+                    // corrections, never for the earlier-work reassessment.
+                    if reports.insert(h.to_string()) && !prior {
+                        pending.extend(self.data.facts[*h].statement.direct().map(|p| &p.address));
+                    }
                     pending.push(other);
                     if prior {
                         seeds.extend(self.uses(other))

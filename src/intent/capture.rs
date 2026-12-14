@@ -122,19 +122,43 @@ fn logical(p: &Project, id: &TaskId, bytes: &[u8]) -> Result<Option<Task>> {
 }
 
 // File names have a reserved shape only for ordinary attachments. Never consult a blob provider.
-fn names(p: &Project, id: &TaskId) -> Result<BTreeSet<String>> {
+fn citation_names(dir: &Path) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    if attachments::check_storage(p, id).map_err(|_| Failure::Corrupt)? {
-        for file in fs::read_dir(attachments::task_dir(p, id)).map_err(|_| Failure::Corrupt)? {
-            let file = file.map_err(|_| Failure::Corrupt)?;
-            if let Some(name) = file.file_name().to_str()
-                && hash_of(name).is_some()
-            {
-                names.insert(name.to_owned());
-            }
+    for file in fs::read_dir(dir).map_err(|_| Failure::Corrupt)? {
+        let file = file.map_err(|_| Failure::Corrupt)?;
+        if let Some(name) = file.file_name().to_str()
+            && hash_of(name).is_some()
+        {
+            names.insert(name.to_owned());
         }
     }
     Ok(names)
+}
+
+// Check the storage side against this pass's membership, even for an empty
+// project. Unrelated ordinary attachments are outside the citation scan.
+fn audit_owners(p: &Project, rows: &BTreeMap<String, Physical>) -> Result<()> {
+    let root = attachments::files_root(p);
+    match attachments::dir_state(&root).map_err(|_| Failure::Corrupt)? {
+        attachments::DirState::Absent => return Ok(()),
+        attachments::DirState::Unsafe(_) => return Err(Failure::Corrupt),
+        attachments::DirState::Directory => (),
+    }
+    for entry in fs::read_dir(root).map_err(|_| Failure::Corrupt)? {
+        let entry = entry.map_err(|_| Failure::Corrupt)?;
+        if !entry.file_type().map_err(|_| Failure::Corrupt)?.is_dir() {
+            return Err(Failure::Corrupt);
+        }
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|id| rows.contains_key(id))
+            && !citation_names(&entry.path())?.is_empty()
+        {
+            return Err(Failure::Corrupt);
+        }
+    }
+    Ok(())
 }
 type Manifest = BTreeMap<String, String>;
 fn scan(p: &Project) -> Result<(BTreeMap<String, Physical>, Manifest)> {
@@ -153,7 +177,11 @@ fn scan(p: &Project) -> Result<(BTreeMap<String, Physical>, Manifest)> {
                     archive.sha256.clone(),
                 );
             }
-            let disk = names(p, &id)?;
+            let disk = if attachments::check_storage(p, &id).map_err(|_| Failure::Corrupt)? {
+                citation_names(&attachments::task_dir(p, &id))?
+            } else {
+                BTreeSet::new()
+            };
             let ledger = attachments::ledger(t);
             let expected: BTreeSet<_> = ledger
                 .iter()
@@ -184,6 +212,7 @@ fn scan(p: &Project) -> Result<(BTreeMap<String, Physical>, Manifest)> {
             },
         );
     }
+    audit_owners(p, &rows)?;
     Ok((rows, manifest))
 }
 pub(crate) fn capture(p: &Project) -> Result<Capture> {
@@ -342,7 +371,11 @@ pub(crate) fn finalize(mut captures: Vec<Capture>, registry: &Registry) -> Resul
                     gap(&mut out, "ownership_unknown", &id, Some(hash));
                     continue;
                 }
-                let state = match proof.and_then(|g| g.task_at(&s.subject.commit, &initial)) {
+                let state = match proof
+                    .map(|g| g.task_at(&s.subject.commit, &initial))
+                    .transpose()?
+                    .flatten()
+                {
                     None => {
                         gap(&mut out, "history_unavailable", &id, Some(hash.clone()));
                         "unknown"

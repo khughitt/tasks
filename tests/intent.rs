@@ -743,3 +743,190 @@ fn intent_write_refuses_linked_record() {
     assert!(file.is_symlink());
     assert_eq!(before, revision(&dir, A));
 }
+
+#[test]
+fn intent_review_redirected_store() {
+    let (env, dir) = solo();
+    let before = revision(&dir, A);
+    let owned = tempfile::tempdir().unwrap();
+    let target = owned.path().join("tasks");
+    fs::rename(dir.join("tasks"), &target).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("tasks")).unwrap();
+    let out = pipe(
+        &env,
+        &dir,
+        &["intent", "record", A, GUARD, &before],
+        request().to_string(),
+    );
+    err(out, "attachment_unsafe");
+    assert_eq!(before, revision(owned.path(), A));
+    assert!(!target.join("files").join(A).exists());
+}
+
+#[test]
+fn intent_review_detached_rename() {
+    let env = TestEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let code = tmp.path().join("code");
+    let records = tmp.path().join("records");
+    for dir in [&code, &records] {
+        fs::create_dir(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["commit", "-qm", "init", "--allow-empty"]);
+    }
+    env.json(
+        &code,
+        &[
+            "init",
+            "--prefix",
+            "demo",
+            "--records",
+            records.to_str().unwrap(),
+        ],
+    );
+    let old = records.join("demo");
+    seed(&old, A, P);
+    git(&records, &["add", "-A"]);
+    git(&records, &["commit", "-qm", "seed"]);
+    let hash = publish(&env, &old, A, request());
+    env.json(&code, &["rename", "demo", "next"]);
+    git(&records, &["add", "-A"]);
+    git(&records, &["commit", "--allow-empty", "-qm", "rename"]);
+    let next = "next-000001";
+    for id in [A, next] {
+        let v = env.json(&code, &["intent", "behind", id]);
+        rows(&v, &[next], 1, 0);
+        assert_eq!(v["works"][0]["statement_hash"], hash);
+        assert_eq!(v["works"][0]["state"], "current");
+        assert_eq!(
+            v["works"][0]["subject"]["path"],
+            "demo/tasks/demo-000001.md"
+        );
+    }
+    let v = ok(pipe(
+        &env,
+        &code,
+        &["intent", "affected"],
+        json!({"id":SHORT}).to_string(),
+    ));
+    rows(&v, &[next], 1, 0);
+    assert_eq!(v["coverage"]["complete"], true);
+}
+#[test]
+fn intent_review_noncommit_subject() {
+    let (env, dir) = solo();
+    seed(&dir, B, "Downstream");
+    save(&dir);
+    let a = publish(&env, &dir, A, request());
+    let v = env.json(&dir, &["intent", "inspect", &a]);
+    assert_eq!(v["works"][0]["state"], "current");
+    let mut s = v["statements"][0]["value"].clone();
+    let commit = s["subject"]["commit"].as_str().unwrap();
+    let out = common::git_fixture::command(env.home.path(), &dir)
+        .args(["rev-parse", &format!("{commit}^{{tree}}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    s["subject"]["commit"] = json!(String::from_utf8(out.stdout).unwrap().trim());
+    s.sort_all_objects();
+    let bytes = serde_json::to_vec(&s).unwrap();
+    let bad = format!("{:x}", Sha256::digest(&bytes));
+    ok(pipe(
+        &env,
+        &dir,
+        &["attach", A, "-", "--name", &format!("intent-v1-{bad}.json")],
+        bytes,
+    ));
+    let q = json!({"id":SHORT}).to_string();
+    err(
+        pipe(&env, &dir, &["intent", "affected"], q),
+        "intent_corrupt",
+    );
+    let rev = revision(&dir, B);
+    let bad_link = links("serves", &[&format!("sha256:{bad}")], "formulation");
+    err(
+        pipe(
+            &env,
+            &dir,
+            &["intent", "record", B, GUARD, &rev],
+            bad_link.to_string(),
+        ),
+        "intent_corrupt",
+    );
+    assert_eq!(revision(&dir, B), rev);
+}
+#[test]
+fn intent_review_missing_owner() {
+    let (env, dir) = solo();
+    publish(&env, &dir, A, request());
+    fs::remove_file(path(&dir, A)).unwrap();
+    let q = json!({"sources":request()["sources"],"source":0,"range":[0,38]});
+    err(
+        pipe(&env, &dir, &["intent", "affected"], q.to_string()),
+        "intent_corrupt",
+    );
+}
+#[test]
+fn intent_review_pretty_hash_target() {
+    let (env, dir) = solo();
+    seed(&dir, B, "Downstream");
+    save(&dir);
+    let a = publish(&env, &dir, A, request());
+    let b = publish(&env, &dir, B, links("serves", &[&a], "formulation"));
+    let inspect = || {
+        let v = pipe(&env, &dir, &["--pretty", "intent", "inspect", &b], "");
+        assert!(v.status.success());
+        String::from_utf8(v.stdout).unwrap()
+    };
+    let text = inspect();
+    assert!(text.contains(&a) && !text.contains("unresolved") && !text.contains(P));
+    env.json(
+        &dir,
+        &[
+            "detach",
+            A,
+            &format!("intent-v1-{}.json", &a[7..]),
+            "withdrawn",
+        ],
+    );
+    let broken = inspect();
+    assert!(broken.contains("Coverage gap") && broken.contains(&a));
+}
+
+#[test]
+fn intent_review_report_roots() {
+    let (env, dir) = solo();
+    seed(&dir, B, &format!("{P} {Q} {R}"));
+    seed(&dir, C, &format!("{Q} Four"));
+    save(&dir);
+    let a = publish(&env, &dir, A, request());
+    let mut first = correction();
+    first["statement"]["target"] = json!("formulation");
+    first["sources"].as_array_mut().unwrap().push(source(1, Q));
+    first["statement"]["cites"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"shaped_by","to":{"source":2,"range":[0,19]},"kinds":[]}));
+    publish(&env, &dir, B, first);
+    let mut second = correction();
+    second["statement"]["target"] = json!("formulation");
+    second["sources"] = json!([source(1, Q), source(3, "Four")]);
+    second["statement"]["changes"][0]["earlier"]["range"] = json!([0, 19]);
+    second["statement"]["changes"][0]["later"]["range"] = json!([0, 4]);
+    second["statement"]["cites"][0]["to"]["range"] = json!([0, 4]);
+    publish(&env, &dir, C, second);
+    rows(&env.json(&dir, &["intent", "inspect", &a]), &[A], 1, 0);
+    let behind = env.json(&dir, &["intent", "behind", A]);
+    let affected = ok(pipe(
+        &env,
+        &dir,
+        &["intent", "affected"],
+        json!({"id":SHORT}).to_string(),
+    ));
+    for v in [&affected, &behind] {
+        rows(v, &[A], 5, 2);
+        assert_eq!(v["statements"].as_array().unwrap().len(), 3);
+        assert_eq!(v["coverage"]["complete"], true);
+    }
+    assert_eq!(behind["changes"], affected["changes"]);
+}

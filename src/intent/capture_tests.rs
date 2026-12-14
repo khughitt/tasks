@@ -235,7 +235,10 @@ fn intent_capture_original_local_objects() {
     let pin = git_proof.pin(&t.id, &text).unwrap();
     assert_eq!(pin.commit, old);
     assert_eq!(pin.path, "demo/tasks/demo-000001.md");
-    assert_eq!(git_proof.task_at(&old, &t.id).unwrap().notes.len(), 2);
+    assert_eq!(
+        git_proof.task_at(&old, &t.id).unwrap().unwrap().notes.len(),
+        2
+    );
     let captures = vec![capture(&p).unwrap()];
     git(&["commit", "--allow-empty", "-m", "unrelated"]);
     let r = Registry::default();
@@ -259,7 +262,14 @@ fn intent_capture_original_local_objects() {
     git(&["commit", "-m", "second"]);
     let current = git(&["rev-parse", "HEAD"]);
     git(&["replace", &current, &old]);
-    assert!(git_proof.task_at(&current, &t.id).unwrap().notes.is_empty());
+    assert!(
+        git_proof
+            .task_at(&current, &t.id)
+            .unwrap()
+            .unwrap()
+            .notes
+            .is_empty()
+    );
     let oid = git(&["rev-parse", &format!("{old}:{}", pin.path)]);
     let log = dir.join("fetch-attempt");
     git(&[
@@ -270,7 +280,7 @@ fn intent_capture_original_local_objects() {
     git(&["config", "remote.origin.promisor", "true"]);
     git(&["config", "extensions.partialClone", "origin"]);
     fs::remove_file(dir.join(".git/objects").join(&oid[..2]).join(&oid[2..])).unwrap();
-    assert!(git_proof.task_at(&old, &t.id).is_none());
+    assert!(git_proof.task_at(&old, &t.id).unwrap().is_none());
     assert!(!log.exists());
 }
 #[test]
@@ -308,4 +318,18 @@ fn intent_capture_copied_statement_cannot_create_a_route() {
             .iter()
             .any(|g| g.task.as_deref() == Some("demo-000002") && g.kind == "ownership_unknown")
     );
+}
+
+#[test]
+fn intent_review_orphan_during_capture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = project(tmp.path(), "demo");
+    let mut other = task();
+    write(&p, &other);
+    other.id = TaskId::parse("demo-000002").unwrap();
+    let bytes = encode(&statement(sample()).unwrap()).unwrap();
+    let name = format!("intent-v1-{:x}.json", Sha256::digest(&bytes));
+    let changed = capture_with(&p, || put(&p, &other, &name, &bytes));
+    assert!(matches!(changed, Err(Failure::Snapshot)));
+    assert!(matches!(capture(&p), Err(Failure::Corrupt)));
 }

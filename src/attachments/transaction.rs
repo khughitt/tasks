@@ -8,7 +8,7 @@ use crate::state_store::digest;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const LINK_PROBE: &str = ".link-probe";
@@ -38,11 +38,31 @@ fn journal_path(project: &Project) -> Option<PathBuf> {
     )
 }
 
+fn open_root(project: &Project) -> Result<File> {
+    Ok(OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(project.tasks_dir())?)
+}
+
+// A blocked lock acquisition can outlive the directory at this name.
+fn verify_root(project: &Project, dir: &File) -> Result<()> {
+    let named = fs::symlink_metadata(project.tasks_dir())?;
+    let held = dir.metadata()?;
+    if !named.is_dir() || (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+        return Err(Error::AttachmentUnsafe(
+            "Task directory changed during attachment transaction".into(),
+        ));
+    }
+    Ok(())
+}
+
 // Independent of the project mutation lock, which the opener may already own.
 // Only raw file operations run under this lock, and none opens a Project.
 fn lock(project: &Project) -> Result<File> {
-    let dir = File::open(project.tasks_dir())?;
+    let dir = open_root(project)?;
     dir.lock().map_err(|e| Error::Io(e.to_string()))?;
+    verify_root(project, &dir)?;
     Ok(dir)
 }
 
@@ -170,13 +190,15 @@ impl Journal {
 // Keep the snapshot lock only while reading the record and its files. Providers
 // and Git hooks may themselves call tasks and must run outside the lock.
 pub(crate) fn read_guard(project: &Project, requested: impl Fn(&TaskId) -> bool) -> Result<File> {
-    let dir = File::open(project.tasks_dir())?;
+    let dir = open_root(project)?;
     dir.lock_shared()?;
+    verify_root(project, &dir)?;
     if let Some(path) = journal_path(project)
         && path.try_exists()?
     {
         dir.unlock()?;
         dir.lock()?;
+        verify_root(project, &dir)?;
         recover_locked(project, &path, requested)?;
     }
     Ok(dir)
@@ -230,7 +252,7 @@ pub(crate) fn publish_with_removals(
     files: &[(String, Vec<u8>)],
     removals: &[(String, String)],
 ) -> Result<()> {
-    let _guard = lock(project)?;
+    let guard = lock(project)?;
     if files.is_empty() && removals.is_empty() {
         return atomic_write(record, raw);
     }
@@ -282,10 +304,12 @@ pub(crate) fn publish_with_removals(
             stop("probed");
             fs::remove_file(probe)?;
         }
+        verify_root(project, &guard)?;
         atomic_write(record, raw)?;
         stop("saved");
         Ok(())
     })();
+    verify_root(project, &guard)?;
     journal.finish(project, id, &path)?;
     result
 }

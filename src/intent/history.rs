@@ -55,6 +55,7 @@ fn line(dir: &Path, args: &[&str]) -> Option<String> {
 pub(crate) struct Local {
     root: PathBuf,
     prefix: String,
+    detached_parent: Option<String>,
     pub head: String,
     cap: u64,
 }
@@ -72,16 +73,34 @@ impl Local {
         } else {
             format!("{rel}/")
         };
+        let detached_parent = if p.kind == crate::repo::Kind::Detached && !rel.is_empty() {
+            let parent = prefix.strip_suffix(&format!("{}/", p.prefix))?;
+            if !parent.is_empty() && !parent.ends_with('/') {
+                return None;
+            }
+            Some(parent.to_owned())
+        } else {
+            None
+        };
         let head = line(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
         entries::is_git_commit_hex(&head).then_some(Self {
             root,
             prefix,
+            detached_parent,
             head,
             cap: p.attachments_max_bytes,
         })
     }
+    // Only detached renames move the records directory. The caller verifies
+    // the original ID against the registry before looking up its history.
+    fn tasks_path(&self, id: &TaskId) -> String {
+        match &self.detached_parent {
+            Some(parent) => format!("{parent}{}/tasks", id.prefix),
+            None => format!("{}tasks", self.prefix),
+        }
+    }
     pub fn path(&self, id: &TaskId) -> String {
-        format!("{}tasks/{id}.md", self.prefix)
+        format!("{}/{id}.md", self.tasks_path(id))
     }
     fn tree(&self, commit: &str, path: &str) -> Option<Vec<u8>> {
         if !entries::is_git_commit_hex(commit) {
@@ -104,7 +123,19 @@ impl Local {
         let oid = metadata.split_whitespace().nth(2)?;
         run(&self.root, &["cat-file", "blob", oid])
     }
-    pub fn task_at(&self, commit: &str, id: &TaskId) -> Option<Task> {
+    pub fn task_at(&self, commit: &str, id: &TaskId) -> Result<Option<Task>> {
+        // ls-tree also accepts trees and tags. A missing object leaves a gap,
+        // but an available non-commit is a malformed claim.
+        if !entries::is_git_commit_hex(commit) || commit.len() != self.head.len() {
+            return Err(Failure::Corrupt);
+        }
+        match line(&self.root, &["cat-file", "-t", commit]).as_deref() {
+            Some("commit") => Ok(self.read_task(commit, id)),
+            Some(_) => Err(Failure::Corrupt),
+            None => Ok(None),
+        }
+    }
+    fn read_task(&self, commit: &str, id: &TaskId) -> Option<Task> {
         let path = self.path(id);
         let raw = self.bytes(commit, &path)?;
         let physical =
@@ -113,7 +144,7 @@ impl Local {
             return None;
         }
         load_logical(physical, |a| {
-            let path = format!("{}tasks/files/{id}/{}", self.prefix, a.file_name());
+            let path = format!("{}/files/{id}/{}", self.tasks_path(id), a.file_name());
             self.bytes(commit, &path)
                 .filter(|b| b.len() as u64 <= self.cap)
                 .ok_or_else(|| crate::error::Error::Validation("Missing historical notes".into()))
@@ -123,7 +154,7 @@ impl Local {
     pub fn pin(&self, id: &TaskId, raw: &str) -> Result<Pin> {
         let path = self.path(id);
         if self.bytes(&self.head, &path).as_deref() != Some(raw.as_bytes())
-            || self.task_at(&self.head, id).is_none()
+            || self.task_at(&self.head, id)?.is_none()
         {
             return Err(Failure::Subject);
         }
