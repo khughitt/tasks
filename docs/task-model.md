@@ -730,7 +730,7 @@ is ordered by project, then oldest `last_attention` first; `status` is the statu
 before decay, `class` the lifetime class, `age_days` the whole days since last
 attention and `lifetime_days` the class lifetime in days. With `--apply`,
 `applied` is true and `tasks` lists what was written. `held[].by` is `dependent`,
-`child`, `piece`, `closeout`, `wake` or `cycle`; `holder` names the holding task
+`child`, `parent`, `piece`, `closeout`, `wake` or `cycle`; `holder` names the holding task
 (the shelf for `wake`) and is absent for `closeout` and `cycle`. `exempt[].reason`
 is `claim`, `park`, `decision`, `deferred`, `recurring`, `retained`, `keep`,
 `halt`, `lane` or `priority`. `held`, `exempt` and `skipped` sort by id. `skipped`

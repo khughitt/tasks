@@ -4,9 +4,9 @@
 //!
 //! Everything a decision reads is captured once in a `Snapshot`: every registered,
 //! unretired project's scan, the claim store read without repair, last attention, and
-//! the inverse edges (dependents, children, wake targets) resolved through moves. The
-//! retained clearance of a candidate is evaluated only when the candidate reaches that
-//! test, and then once.
+//! the inverse edges (dependents, children, wake targets) resolved through moves, as
+//! each task's parent is. The retained clearance of a candidate is evaluated only when
+//! the candidate reaches that test, and then once.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -62,6 +62,7 @@ impl Exemption {
 pub(crate) enum Hold {
     Dependent,
     Child,
+    Parent,
     Piece,
     Closeout,
     Wake,
@@ -73,6 +74,7 @@ impl Hold {
         match self {
             Hold::Dependent => "dependent",
             Hold::Child => "child",
+            Hold::Parent => "parent",
             Hold::Piece => "piece",
             Hold::Closeout => "closeout",
             Hold::Wake => "wake",
@@ -576,7 +578,18 @@ impl Snapshot {
         goal && matches!(self.closeout(i), Closeout::OnCycle)
     }
 
-    fn hold(&self, i: usize, set: &BTreeSet<TaskId>) -> Option<(Hold, Option<TaskId>)> {
+    /// Whether the task at `j` stays open on its own: not a candidate, within its
+    /// lifetime, or exempt. Such a task is a better-named holder than one only held.
+    fn stays_open(&self, j: usize, lifetimes: &Lifetimes) -> bool {
+        !self.candidate(j) || self.due(j, lifetimes).is_none() || self.exemption(j).is_some()
+    }
+
+    fn hold(
+        &self,
+        i: usize,
+        lifetimes: &Lifetimes,
+        set: &BTreeSet<TaskId>,
+    ) -> Option<(Hold, Option<TaskId>)> {
         // Candidates on a cycle with this one are held together as `cycle`, not by each
         // other.
         let cycled = self.on_cycle(i);
@@ -594,8 +607,28 @@ impl Snapshot {
             return Some((Hold::Dependent, Some(holder)));
         }
         let open = |t: &Task| t.status.is_open();
-        if let Some(holder) = outside(&self.children[i], &open) {
+        // A stale child the goal holds by `parent` is named only when no child stays open
+        // on its own, so a goal and its child do not name each other.
+        let standing: Vec<usize> = self.children[i]
+            .iter()
+            .copied()
+            .filter(|&j| self.stays_open(j, lifetimes))
+            .collect();
+        if let Some(holder) =
+            outside(&standing, &open).or_else(|| outside(&self.children[i], &open))
+        {
             return Some((Hold::Child, Some(holder)));
+        }
+        // A lane organizes work rather than doing it, and it is always exempt, so it never
+        // holds its children (the user's ruling on tasks-714f36).
+        let parent: Vec<usize> = self.all[i]
+            .parent
+            .iter()
+            .filter_map(|parent| self.index(parent))
+            .filter(|&j| !self.all[j].lane)
+            .collect();
+        if let Some(holder) = outside(&parent, &open) {
+            return Some((Hold::Parent, Some(holder)));
         }
         let pieces: Vec<usize> = self.all[i]
             .pieces
@@ -638,7 +671,7 @@ impl Snapshot {
         if let Some(exemption) = self.exemption(i) {
             return Decision::Exempt(exemption);
         }
-        if let Some((by, holder)) = self.hold(i, set) {
+        if let Some((by, holder)) = self.hold(i, lifetimes, set) {
             return Decision::Held { by, holder };
         }
         Decision::Decay(due)

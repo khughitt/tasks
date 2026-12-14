@@ -617,7 +617,8 @@ applies, named first-applying in `held[].by`, with the holding task in `holder`:
 | Hold | The task |
 | --- | --- |
 | `dependent` | has a live dependent outside the run's set, in any project: open, or `done` with `every` |
-| `child` | has an open child outside the run's set |
+| `child` | has an open child outside the run's set; `holder` prefers a child that stays open on its own over one this goal holds |
+| `parent` | has an open parent outside the run's set, other than a lane, so a goal's members decay only together with the goal |
 | `piece` | has an open piece outside the run's set |
 | `closeout` | is a goal `prime` would offer for closeout, or one whose closeout evaluation fails (with a warning naming the error) |
 | `wake` | is a `wake_on` target of a shelved task, in any project (`holder` is the shelf) |
