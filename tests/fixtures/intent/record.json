@@ -1,0 +1,41 @@
+{
+  "statement": {
+    "version": 1,
+    "target": "formulation",
+    "author": "codex:demo",
+    "at": "2026-12-14T00:00:00Z",
+    "basis": "claimed",
+    "cites": [
+      {
+        "role": "shaped_by",
+        "to": {
+          "source": 0,
+          "range": [
+            0,
+            38
+          ]
+        },
+        "kinds": [
+          "constraint",
+          "goal"
+        ]
+      }
+    ],
+    "context": [],
+    "changes": []
+  },
+  "sources": [
+    {
+      "of": [
+        "turn",
+        "codex",
+        "demo",
+        0
+      ],
+      "path": "",
+      "speaker": "person",
+      "marks_pastes": "unknown",
+      "text": "Keep the export offline and write CSV."
+    }
+  ]
+}
