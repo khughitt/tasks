@@ -2257,6 +2257,7 @@ fn tag_definitions_lists_unused_shared_entries_without_a_registry() {
             "gap",
             "idea",
             "keep",
+            "merge-hold",
             "needs-curation",
             "positive",
             "question",
