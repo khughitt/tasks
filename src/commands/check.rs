@@ -204,6 +204,8 @@ fn lifecycle_findings(
 /// every other commit gets the full audit. A passing check records the staged tree.
 pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
     use crate::staged::{content::Content, note_route, snapshot, validated};
+    use crate::timing::{StagedOutcome, StagedRoute};
+    let started = std::time::Instant::now();
     let index = snapshot::staged_index(&ctx.project.records)?;
     let snap = snapshot::read(&ctx.project.records, &index)?;
     let config = snapshot::tree_entry(&snap.top, &snap.tree, crate::repo::CONFIG_REL)?
@@ -231,6 +233,9 @@ pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
         )));
     }
     project.worktree = ctx.project.worktree.clone();
+    let log_prefix = project.prefix.clone();
+    let log_repo = snap.top.to_string_lossy().into_owned();
+    let log_tree = snap.tree.clone();
     let slot = validated::Slot::open(&snap.common, &project.records, &project.prefix)?;
     let accepted = validated::Passed {
         head: snap.head.as_ref().map(|head| head.commit.clone()),
@@ -238,16 +243,33 @@ pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
         tree: snap.tree.clone(),
     };
     let guard = crate::staged::guard::check_index(&project, &snap)?;
-    if guard.errors.is_empty()
-        && let Ok(qualified) = note_route::qualify(&project, &snap, &slot.passed()?)?
-        && note_route::check(&project, &qualified).is_ok()
-    {
+    let full_reason = if !guard.errors.is_empty() {
+        Some("guard_error")
+    } else {
+        match note_route::qualify(&project, &snap, &slot.passed()?)? {
+            Ok(qualified) => match note_route::check(&project, &qualified) {
+                Ok(()) => None,
+                Err(_) => Some("note_check_failed"),
+            },
+            Err(why) => Some(why.as_str()),
+        }
+    };
+    if full_reason.is_none() {
         let warnings = crate::staged::guard::untouched_future_warnings(
             &project,
             &snap,
             &guard.changed_task_paths,
         )?;
         slot.record(accepted)?;
+        crate::timing::log_staged_check(
+            &log_prefix,
+            &log_repo,
+            StagedRoute::Note,
+            None,
+            started.elapsed(),
+            &log_tree,
+            StagedOutcome::Passed,
+        );
         return Ok(Output::Check(CheckOut {
             growth: None,
             errors: Vec::new(),
@@ -261,15 +283,27 @@ pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
     let copy = content.root().display().to_string();
     let records = snap.top.join(&snap.subdir);
     let records = records.display().to_string();
-    let out = run(ctx, false).map_err(|error| {
-        if error.to_string().contains(&copy) {
-            error.with_suffix(&format!(
-                " (paths under {copy} name the staged copy of {records})"
-            ))
-        } else {
-            error
+    let out = match run(ctx, false) {
+        Ok(out) => out,
+        Err(error) => {
+            crate::timing::log_staged_check(
+                &log_prefix,
+                &log_repo,
+                StagedRoute::Full,
+                full_reason,
+                started.elapsed(),
+                &log_tree,
+                StagedOutcome::Error,
+            );
+            return Err(if error.to_string().contains(&copy) {
+                error.with_suffix(&format!(
+                    " (paths under {copy} name the staged copy of {records})"
+                ))
+            } else {
+                error
+            });
         }
-    })?;
+    };
     let Output::Check(mut out) = out else {
         unreachable!("check returns a check report")
     };
@@ -289,6 +323,20 @@ pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
     if out.errors.is_empty() {
         slot.record(accepted)?;
     }
+    let outcome = if out.errors.is_empty() {
+        StagedOutcome::Passed
+    } else {
+        StagedOutcome::Failed
+    };
+    crate::timing::log_staged_check(
+        &log_prefix,
+        &log_repo,
+        StagedRoute::Full,
+        full_reason,
+        started.elapsed(),
+        &log_tree,
+        outcome,
+    );
     Ok(Output::Check(out))
 }
 

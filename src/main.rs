@@ -89,6 +89,7 @@ mod surface;
 mod table;
 mod tags;
 mod time;
+mod timing;
 mod tombstone;
 mod when;
 mod whoami;

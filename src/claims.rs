@@ -767,6 +767,7 @@ impl ClaimStore {
 #[derive(Debug)]
 pub struct MutationLock {
     _file: std::fs::File,
+    wait: std::time::Duration,
 }
 
 impl MutationLock {
@@ -779,16 +780,22 @@ impl MutationLock {
         Self::path_with(prefix, |key| std::env::var_os(key))
     }
 
+    pub fn wait(&self) -> std::time::Duration {
+        self.wait
+    }
+
     pub fn acquire(prefix: &str) -> Result<MutationLock> {
         Self::acquire_project(prefix, None)
     }
 
     pub fn acquire_project(prefix: &str, records: Option<&Path>) -> Result<MutationLock> {
-        Self::acquire_with_notice(
+        let lock = Self::acquire_with_notice(
             &Self::path_for(prefix)?,
             &format!("prefix {prefix}"),
             records,
-        )
+        )?;
+        crate::timing::record_prefix_wait(lock.wait);
+        Ok(lock)
     }
 
     pub fn acquire_with_notice(
@@ -797,16 +804,19 @@ impl MutationLock {
         records: Option<&Path>,
     ) -> Result<MutationLock> {
         let file = Self::open(path)?;
-        wait::lock(&file, path, scope, records)
+        let wait = wait::lock(&file, path, scope, records)
             .map_err(|error| Error::Io(format!("locking {}: {error}", path.display())))?;
-        Ok(MutationLock { _file: file })
+        Ok(MutationLock { _file: file, wait })
     }
 
     pub fn acquire_at(path: &Path) -> Result<MutationLock> {
         let file = Self::open(path)?;
         file.lock()
             .map_err(|error| Error::Io(format!("locking {}: {error}", path.display())))?;
-        Ok(MutationLock { _file: file })
+        Ok(MutationLock {
+            _file: file,
+            wait: std::time::Duration::ZERO,
+        })
     }
 
     fn open(path: &Path) -> Result<std::fs::File> {
