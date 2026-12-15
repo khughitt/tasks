@@ -698,6 +698,7 @@ pub fn run(
     paint_tags: bool,
 ) -> Result<Output> {
     crate::history::begin_metrics();
+    crate::timing::begin_command();
     let started = std::time::Instant::now();
     crate::written::begin(cli.command.commit_verb());
     let result = dispatch(cli, host, format, paint_tags);

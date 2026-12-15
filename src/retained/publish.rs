@@ -838,6 +838,7 @@ fn repository_identity(project: &Project) -> Result<Vec<u8>> {
 
 struct PhaseGuard {
     locks: BTreeMap<std::path::PathBuf, crate::record_commit::CommitLock>,
+    pending_timings: Vec<crate::timing::PendingRecordWrite>,
 }
 impl PhaseGuard {
     fn acquire(records: &[std::path::PathBuf]) -> Result<Self> {
@@ -849,6 +850,7 @@ impl PhaseGuard {
         }
         let mut guard = Self {
             locks: BTreeMap::new(),
+            pending_timings: Vec::new(),
         };
         for (common, records) in repositories {
             super::test_observer::event("lock_wait", &common.to_string_lossy())?;
@@ -888,6 +890,9 @@ impl PhaseGuard {
     }
     fn release(&mut self) -> Result<()> {
         if self.locks.is_empty() {
+            for entry in std::mem::take(&mut self.pending_timings) {
+                entry.write();
+            }
             return Ok(());
         }
         let mut error = None;
@@ -898,6 +903,9 @@ impl PhaseGuard {
             {
                 error.get_or_insert(failure);
             }
+        }
+        for entry in std::mem::take(&mut self.pending_timings) {
+            entry.write();
         }
         if let Err(failure) = super::test_observer::event("guard_released", "") {
             error.get_or_insert(failure);
@@ -1036,7 +1044,7 @@ fn batch_inner(
         }
     }
     super::test_observer::event("before_write", &id.to_string())?;
-    let published = batch_guarded(ctx, id, artifacts, notes, &guard);
+    let published = batch_guarded(ctx, id, artifacts, notes, &mut guard);
     let released = guard.release();
     match published {
         Err(error) => Err(error),
@@ -1052,7 +1060,7 @@ fn batch_guarded(
     id: &crate::model::TaskId,
     artifacts: &[NewArtifact],
     notes: &[GeneratedNote],
-    guard: &PhaseGuard,
+    guard: &mut PhaseGuard,
 ) -> Result<Published> {
     let expected = &ctx
         .tasks
@@ -1207,15 +1215,20 @@ fn batch_guarded(
         .unwrap_or_default();
     let common = crate::record_commit::common_dir(&context.project.records)
         .map_err(Error::RetainedPublicationUnsupported)?;
-    let (refused, warnings) = guard
+    let (refused, warnings, pending_timing) = guard
         .locks
         .get(&common)
         .ok_or_else(|| invalid("publication repository changed under held lock"))?
-        .commit_paths(
+        .commit_paths_pending(
             &context.project.records,
             &paths,
             &format!("chore(tasks): retained {} {}", id, operation.phase),
+            "retained",
+            &context.project.prefix,
         );
+    if let Some(entry) = pending_timing {
+        guard.pending_timings.push(entry);
+    }
     ctx.warnings.extend(warnings);
     if !refused.is_empty() {
         return Err(Error::RetainedHistoryBlocked(format!(

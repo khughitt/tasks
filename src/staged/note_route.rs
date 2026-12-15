@@ -42,6 +42,19 @@ pub(crate) enum Full {
     Structured,
 }
 
+impl Full {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Full::Recovery => "recovery",
+            Full::NoHead => "no_head",
+            Full::Unvalidated => "unvalidated",
+            Full::NotOneRecord => "not_one_record",
+            Full::NotAppend => "not_append",
+            Full::Structured => "structured",
+        }
+    }
+}
+
 /// A commit the note route may accept, once [`check`] passes.
 #[derive(Debug)]
 pub(crate) struct Qualified {

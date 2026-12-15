@@ -462,6 +462,39 @@ directory whose index holds files but no config, skips a directory removed whole
 runs `tasks check --staged -C <project>` with an absolute `GIT_INDEX_FILE`. Every host
 writing the repository needs a `tasks` that knows `--staged` before the hook calls it.
 
+## Record-write timing log
+
+Every record write that reaches the commit path and every `tasks check --staged` run
+appends one JSON line to `$XDG_STATE_HOME/tasks/timing/record-writes.jsonl` (or
+`~/.local/state/tasks/timing/record-writes.jsonl`), beside `claims/` and
+`staged-checks/`. Record-write lines are appended only after the repository commit lock
+is released, so logging adds nothing to the lock hold. Appends are non-blocking and
+best-effort: a failed or refused log write never fails, delays or warns on the command
+and never enters JSON output. When appending would push the active file past 10 MiB, a
+non-blocking rotation shifts up to two backup files (`record-writes.1.jsonl`,
+`record-writes.2.jsonl`), bounding host-local storage to at most ~30 MiB.
+
+The log holds verbs, IDs, the records repository root, timestamps and durations only:
+no note text, titles, commit messages or paths outside the records root.
+
+Every line carries `v` (`1`), `kind`, `at` (UTC RFC 3339 with millisecond precision,
+`YYYY-MM-DDTHH:MM:SS.mmmZ`), `prefix` (project prefix, or comma-separated sorted
+prefixes when one commit covers multiple projects) and `records_repo` (canonical
+records repository top-level path):
+
+- `kind: "record_write"` — `verb` (command verb, such as `"note"`, `"add"`, `"commit"`,
+  `"identity refresh"`, `"retained"`), `prefix_lock_wait_ms`, `commit_lock_wait_ms`,
+  `hold_ms` (total commit-lock hold), `staging_ms`, `commit_ms` (`git commit`, including
+  hooks and staged checks), `cleanup_ms` (ledger removal, post-commit verification or
+  failure unstaging), `outcome` (`"committed"`, `"deferred"`, `"failed"` or
+  `"nothing_to_commit"`), and optional `commit` (Git commit SHA when `outcome` is
+  `"committed"`).
+- `kind: "staged_check"` — `route` (`"note"` or `"full"`), optional `reason` (present
+  when `route` is `"full"`: `"guard_error"`, `"recovery"`, `"no_head"`,
+  `"unvalidated"`, `"not_one_record"`, `"not_append"`, `"structured"` or
+  `"note_check_failed"`), `wall_ms`, `tree` (staged records tree Git object ID), and
+  `outcome` (`"passed"`, `"failed"` or `"error"`).
+
 ## Move tasks and resume
 
 `tasks move <id> --to <prefix> --explain` diagnoses without locks/writes. Fresh
