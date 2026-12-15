@@ -1488,9 +1488,6 @@ fn lineage_audit_batch_matches_raw_tree_blob_size_and_errors() {
     let raw_p = start(&p).unwrap();
     let batch_p = start_lineage_audit(&p).unwrap();
 
-    let ls_before = starts("ls-tree");
-    let cat_before = starts("cat-file");
-
     let paths = [
         "tasks/.config.toml",
         "a/b/reg.txt",
@@ -1542,6 +1539,23 @@ fn lineage_audit_batch_matches_raw_tree_blob_size_and_errors() {
         }
     }
 
+    // Bare tree OID on `cat-file blob` exercises drain_payload and must leave the stream usable.
+    let tree_oid = git(dir.path(), &["rev-parse", "HEAD^{tree}"]);
+    assert!(
+        !run(&batch_p, &["cat-file", "blob", &tree_oid])
+            .unwrap()
+            .output
+            .status
+            .success()
+    );
+    let after_drain = run(
+        &batch_p,
+        &["cat-file", "blob", &format!("{head}:a/b/reg.txt")],
+    )
+    .unwrap();
+    assert!(after_drain.output.status.success());
+    assert_eq!(after_drain.output.stdout, b"regular bytes\n");
+
     let ctx = at(&batch_p, &batch_p.records).unwrap();
     let mut bytes_read = 0;
     assert_eq!(
@@ -1571,7 +1585,6 @@ fn lineage_audit_batch_matches_raw_tree_blob_size_and_errors() {
     );
 
     // Count only the batched session's spawns by running a clean check in a fresh audit session.
-    let _ = (ls_before, cat_before);
     drop(batch_p);
     let batch2 = start_lineage_audit(&p).unwrap();
     let ls_before2 = starts("ls-tree");
@@ -1669,11 +1682,20 @@ fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
     commit_file(dir.path(), "tasks/a.md", "v3-main");
 
     let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    // Ensure batched log is immune to user Git config that alters merge/root diffs.
+    git(dir.path(), &["config", "log.diffMerges", "combined"]);
+    git(dir.path(), &["config", "log.showRoot", "false"]);
     let raw_p = start(&p).unwrap();
     let batch_p = start_lineage_audit(&p).unwrap();
 
     let log_before = starts("log");
-    for path in ["tasks/a.md", "tasks/b.md", "tasks/c.md", "tasks/missing.md"] {
+    for path in [
+        "tasks/.config.toml",
+        "tasks/a.md",
+        "tasks/b.md",
+        "tasks/c.md",
+        "tasks/missing.md",
+    ] {
         let got = run(
             &batch_p,
             &[
@@ -1707,8 +1729,8 @@ fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
     }
     assert_eq!(
         starts("log") - log_before,
-        5,
-        "1 batched dir log + 4 raw comparison logs"
+        6,
+        "1 batched dir log + 5 raw comparison logs"
     );
 }
 

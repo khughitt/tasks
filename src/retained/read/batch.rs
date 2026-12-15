@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+/// Bounds raw binary Git tree bytes cached in memory per repository.
 const MAX_TREE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TREE_CACHE_ENTRIES: usize = 4096;
 
@@ -121,13 +122,25 @@ impl BatchChild {
         Ok(buf)
     }
 
-    fn drain_payload(&mut self, size: u64) -> Result<()> {
+    fn drain_payload(&mut self, size: u64, spec: &str) -> Result<()> {
         let stdout = self
             .stdout
             .as_mut()
             .ok_or_else(|| invalid("cat-file batch stdout closed"))?;
-        let mut take = stdout.take(size.saturating_add(1));
-        io::copy(&mut take, &mut io::sink())?;
+        let mut take = stdout.by_ref().take(size);
+        let copied = io::copy(&mut take, &mut io::sink())?;
+        if copied != size {
+            return Err(invalid(format!(
+                "cat-file --batch truncated payload while draining {spec}"
+            )));
+        }
+        let mut nl = [0u8; 1];
+        stdout.read_exact(&mut nl)?;
+        if nl != *b"\n" {
+            return Err(invalid(format!(
+                "cat-file --batch missing trailing newline while draining {spec}"
+            )));
+        }
         Ok(())
     }
 }
@@ -191,11 +204,20 @@ fn parse_raw_tree(bytes: &[u8], oid_hex_len: usize) -> Result<TreeEntries> {
         };
         let mode_raw = std::str::from_utf8(&bytes[pos..pos + sp])
             .map_err(|_| invalid("non-UTF-8 mode in raw tree"))?;
+        if mode_raw.is_empty()
+            || mode_raw.len() > 6
+            || !mode_raw.bytes().all(|b| (b'0'..=b'7').contains(&b))
+        {
+            return Err(invalid(format!("invalid mode {mode_raw:?} in raw tree")));
+        }
         pos += sp + 1;
         let Some(nul) = bytes[pos..].iter().position(|&b| b == 0) else {
             return Err(invalid("malformed raw tree entry: missing name terminator"));
         };
         let name = bytes[pos..pos + nul].to_vec();
+        if name.is_empty() || name.contains(&b'/') {
+            return Err(invalid("invalid entry name in raw tree"));
+        }
         pos += nul + 1;
         if pos + oid_bytes > bytes.len() {
             return Err(invalid("truncated OID in raw tree entry"));
@@ -338,7 +360,7 @@ impl RepoBatch {
                 HeaderInfo::Missing => Ok(None),
                 HeaderInfo::Object { oid, kind, size } => {
                     if kind != expected_kind {
-                        child.drain_payload(size)?;
+                        child.drain_payload(size, spec)?;
                         return Ok(None);
                     }
                     let bytes = child.read_payload(size, spec)?;
@@ -513,6 +535,10 @@ impl RepoBatch {
         Ok(None)
     }
 
+    /// Returns first-parent commit history for a file `path` under its parent directory
+    /// by running one directory-scoped `--name-only` log per `(tip, parent_dir)`.
+    /// Callers must pass a file path (`basis::publication_basis` passes task `.md` paths);
+    /// directory paths are not indexed by `--name-only`.
     fn first_parent_log(&mut self, tip: &str, path: &str) -> Result<Option<ReadOutput>> {
         if !oid_is_full(tip) || normalized_components(path).is_none() {
             return Ok(None);
@@ -530,7 +556,8 @@ impl RepoBatch {
                 &[
                     "log",
                     "--first-parent",
-                    "-m",
+                    "--diff-merges=first-parent",
+                    "--root",
                     "--reverse",
                     "--name-only",
                     "--no-renames",

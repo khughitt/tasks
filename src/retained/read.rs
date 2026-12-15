@@ -671,6 +671,20 @@ fn cacheable(args: &[&str]) -> bool {
             "--",
             _,
         ] => oid_is_full(oid),
+        [
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--root",
+            "--reverse",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "--format=%x01%H",
+            oid,
+            "--",
+            _,
+        ] => oid_is_full(oid),
         _ => false,
     }
 }
