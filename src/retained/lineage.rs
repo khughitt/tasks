@@ -896,7 +896,7 @@ pub fn check_live(project: &Project, tasks: &[Task]) -> Result<()> {
     if project.retention_lineage.is_empty() {
         return validate(project);
     }
-    let scoped = super::read::start_lineage_check(project)?;
+    let scoped = super::read::start_lineage_audit(project)?;
     let project = &scoped;
     validate(project)?;
     for task in tasks {
@@ -941,7 +941,7 @@ pub(crate) fn check_head(project: &Project, ids: &[TaskId]) -> Result<()> {
     if project.retention_lineage.is_empty() {
         return validate(project);
     }
-    let scoped = super::read::start_lineage_check(project)?;
+    let scoped = super::read::start_lineage_audit(project)?;
     let project = &scoped;
     validate(project)?;
     for id in ids {
