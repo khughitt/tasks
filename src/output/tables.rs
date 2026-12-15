@@ -724,10 +724,11 @@ fn append_actions<'a>(
 
 /// The `projects` table with each body row [`crate::style::PROJECT_SCALE`] terminal rows
 /// tall, as its sized prefix is: the rows are reserved before the row is drawn, so a row
-/// on the last line scrolls first. The prefix (`prefixes`, one painted cell per body row,
-/// in order) draws from the top row down; the other columns draw on the bottom row, where
-/// a sized prefix's baseline falls, so a row's name and numbers share one line.
-fn project_rows_tall(table: &str, prefixes: &[String]) -> String {
+/// on the last line scrolls first. A sized prefix (`sized`, one per body row in order:
+/// its painted cell, or `None` for a prefix drawn at normal size) draws from the top row
+/// down; the rest of the row draws on the bottom row, where a sized prefix's baseline
+/// falls, so a row's name and numbers share one line.
+fn project_rows_tall(table: &str, sized: &[Option<String>]) -> String {
     let rows = crate::style::PROJECT_SCALE;
     let mut lines = table.lines();
     let mut tall = String::new();
@@ -736,16 +737,21 @@ fn project_rows_tall(table: &str, prefixes: &[String]) -> String {
         tall.push('\n');
     }
     let body: Vec<&str> = lines.collect();
-    assert_eq!(body.len(), prefixes.len(), "one prefix per projects row");
-    for (line, prefix) in body.into_iter().zip(prefixes) {
-        let rest = line
-            .strip_prefix(prefix.as_str())
-            .expect("a projects row starts with its prefix cell");
+    assert_eq!(body.len(), sized.len(), "one prefix per projects row");
+    for (line, prefix) in body.into_iter().zip(sized) {
         tall.push_str(&"\n".repeat(rows));
-        tall.push_str(&format!(
-            "\x1b[{rows}A{prefix}\x1b[{down}B{rest}\n",
-            down = rows - 1
-        ));
+        match prefix {
+            Some(prefix) => {
+                let rest = line
+                    .strip_prefix(prefix.as_str())
+                    .expect("a projects row starts with its prefix cell");
+                tall.push_str(&format!(
+                    "\x1b[{rows}A{prefix}\x1b[{down}B{rest}\n",
+                    down = rows - 1
+                ));
+            }
+            None => tall.push_str(&format!("\x1b[{up}A{line}\n", up = rows - 1)),
+        }
     }
     tall
 }
@@ -1045,9 +1051,12 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 });
             match tall {
                 Some(table) => {
-                    let prefixes: Vec<String> =
-                        o.projects.iter().map(|row| prefix_at(row, true)).collect();
-                    project_rows_tall(&table, &prefixes)
+                    let sized: Vec<Option<String>> = o
+                        .projects
+                        .iter()
+                        .map(|row| row.total.is_some().then(|| prefix_at(row, true)))
+                        .collect();
+                    project_rows_tall(&table, &sized)
                 }
                 None => render(false),
             }
@@ -4973,6 +4982,46 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             "{narrow:?}"
         );
         assert_eq!(narrow, projects_text_at(&normal, Some(needed - 1)));
+    }
+
+    #[test]
+    fn an_unsized_prefix_draws_on_the_bottom_row_with_its_columns() {
+        let out = Output::Projects(crate::output::ProjectsOut {
+            projects: vec![
+                project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
+                crate::output::ProjectRow {
+                    reachable: false,
+                    counts: None,
+                    total: None,
+                    last_activity: None,
+                    ..project_row("gone", 0, "2026-09-06T10:00:00Z")
+                },
+            ],
+            warnings: vec![],
+            closed: false,
+            paths: false,
+        });
+        let layout = crate::table::Layout {
+            width: None,
+            headers: true,
+        };
+        let text = pretty(&out, &sized(), &layout);
+        let (_, gone) = text
+            .split_once("\x1b[1A")
+            .expect("a bottom-row line: {text:?}");
+        assert!(
+            gone.contains("gone") && gone.contains("unreachable"),
+            "{text:?}"
+        );
+        assert!(
+            !gone.contains("\x1b]66;") && !gone.contains("\x1b[1B"),
+            "{text:?}"
+        );
+        assert_eq!(text.matches("\x1b[2A").count(), 1, "{text:?}");
+        assert!(
+            text.ends_with("unreachable\x1b[0m\n") || text.ends_with("unreachable\n"),
+            "{text:?}"
+        );
     }
 
     #[test]
