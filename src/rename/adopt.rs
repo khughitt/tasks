@@ -289,13 +289,17 @@ fn classify_registry(
     let root = root_identity(&project.root)?;
     let source = registry.project_root(old);
     let target = registry.project_root(new);
-    if let Some(old_root) = source
-        && root_identity(old_root)? != root
-        && old_root.join(crate::repo::CONFIG_REL).is_file()
+    // The old registration still holding a tasks project is a refusal whatever the
+    // project's shape: for a detached project the config lives in the old records
+    // directory (`scope::config_dir`), not the code root, so the check reads the
+    // registration's config directory and compares it with this project's records.
+    if let Some(old_dir) = crate::scope::config_dir(registry, old)
+        && crate::rename::dir_identity(&old_dir)? != project.records
+        && old_dir.join(crate::repo::CONFIG_REL).is_file()
     {
         return Ok(Stage::Refuse(format!(
-            "old root {} still holds a tasks project",
-            old_root.display()
+            "old registration {} still holds a tasks project",
+            old_dir.display()
         )));
     }
     if let Some(target_root) = target

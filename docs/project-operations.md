@@ -307,11 +307,19 @@ or refuses a commit, and check does not refresh or write the snapshot.
 Remove in-tree tasks/config from working tree and index before detached init;
 otherwise `records_in_tree` refuses. A staged removal with HEAD still tracking
 it is permitted so the removal commit can pass checks. Code main roots cannot
-overlap other projects or share their common git directory. Init refuses a
-linked worktree, nonexistent records root and duplicate checkout declarations.
+overlap other projects or share their common git directory; the records root
+obeys the same rule, so a records root nested in another registered project's
+tree is refused. Init refuses a linked worktree, a records root that is a file,
+a derived path that exists as a file, a nonexistent records root and duplicate
+checkout declarations.
+
+The records directory is `<records-root>/<prefix>`: the registry's `[records]`
+value's name is the prefix, and a key that is an alias instead of a live prefix
+is a registry load error naming the live prefix.
 
 Run detached init on each host after records sync. A missing pairing yields
-`records_unpaired`; an old branch still keeping in-tree records yields
+`records_unpaired`; a paired records directory that exists without a config
+names the re-pair command; an old branch still keeping in-tree records yields
 `records_moved` and is read-only history until merged/rebased. Plain init in a
 paired checkout cannot undo detachment. Present invalid configuration never
 falls back to another layout.
@@ -728,8 +736,9 @@ parks remain source-keyed. Power-loss recovery is not promised.
 
 ## Retirement and backfills
 
-`retire --reason "<why>" [--successor <prefix>]` runs in registered checkout and
-refuses open work in any checkout, live claims or unreadable linked worktrees.
+`retire --reason "<why>" [--successor <prefix>]` runs in the registered records
+directory (the project root for in-tree and linked projects) and refuses open
+work in any checkout, live claims or unreadable linked worktrees.
 It writes retired date/reason/canonical successor. Writes from old worktrees then
 refuse retired_project. Explicit reads warn; group/all-project reads omit it,
 projects keeps the row and old ids still resolve. Explicit config and document

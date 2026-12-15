@@ -42,6 +42,24 @@ pub(crate) fn dir_identity(path: &std::path::Path) -> Result<std::path::PathBuf>
     }
 }
 
+/// The directory a rename of the project at `records` to `target` moves its records to:
+/// the target's name under the records root (the records directory's parent). A records
+/// directory with no parent (the filesystem root) is a `Config` error naming it, never a
+/// silent same-directory fallback: the inventory, the snapshot, the classifier and
+/// `--adopt`'s lookup all derive the destination this one way.
+pub(crate) fn target_records_dir(
+    records: &std::path::Path,
+    target: &str,
+) -> Result<std::path::PathBuf> {
+    let parent = records.parent().ok_or_else(|| {
+        Error::Config(format!(
+            "records directory {} has no parent",
+            records.display()
+        ))
+    })?;
+    Ok(parent.join(target))
+}
+
 /// The command holds both prefix locks and the registry lock for mutating calls.
 /// Observation is repeated here after lock acquisition; explain needs none of the locks.
 pub fn run(
@@ -110,7 +128,7 @@ pub fn run(
         }
         Recovery::Refuse(error.to_string())
     } else {
-        classify(&snapshot)
+        classify(&snapshot)?
     };
     let mut warnings = Vec::new();
     let verdict = match &recovery {

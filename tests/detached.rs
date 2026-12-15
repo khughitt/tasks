@@ -1007,8 +1007,30 @@ fn init_records_refusals() {
     assert!(detail.contains("does not exist"), "{detail}");
     assert!(!missing.exists());
     // a records directory inside the checkout
-    assert_eq!(env.fail(&l.code, &init_records("det", &l.code)), "config");
+    let detail = fail_detail(&env, &l.code, &init_records("det", &l.code), "config");
+    assert!(
+        detail.contains("is in this checkout's repository; records must live outside"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&l.code.join("det").display().to_string()),
+        "{detail}"
+    );
     assert!(!l.code.join("det").exists());
+    // a records root that is a file, and a derived directory that exists as a file
+    let file_root = l.base.join("not-a-dir");
+    std::fs::write(&file_root, "x\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &file_root), "config");
+    assert!(detail.contains("is not a directory"), "{detail}");
+    let det_as_file = l.records.join("det");
+    std::fs::write(&det_as_file, "x\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &l.records), "config");
+    assert!(detail.contains("exists and is not a directory"), "{detail}");
+    assert!(
+        detail.contains(&det_as_file.display().to_string()),
+        "{detail}"
+    );
+    std::fs::remove_file(&det_as_file).unwrap();
     // a bad prefix never becomes a path
     assert_eq!(
         env.fail(&l.code, &init_records("../x", &l.records)),
@@ -1221,6 +1243,12 @@ fn resolve_matches_a_path_under_records_via_records_and_under_the_checkout_via_r
     let r = env.json(&l.base, &["resolve", "det"])["results"][0].clone();
     assert_eq!(r["root"], l.code.to_str().unwrap());
     assert_eq!(r["records"], l.project.to_str().unwrap());
+    // The id form carries the records location like the path and prefix forms.
+    let id = common::id_of(env.json(&l.project, &["add", "Resolve"]));
+    let r = env.json(&l.base, &["resolve", &id])["results"][0].clone();
+    assert_eq!(r["kind"], "id", "{r}");
+    assert_eq!(r["prefix"], "det", "{r}");
+    assert_eq!(r["records"], l.project.to_str().unwrap(), "{r}");
 }
 
 #[test]
@@ -1236,6 +1264,7 @@ fn check_in_the_code_checkout_refuses_an_index_held_config_and_passes_a_staged_d
     std::fs::remove_file(l.code.join("tasks/.config.toml")).unwrap();
     let detail = fail_detail(&env, &l.code, &["check"], "records_moved");
     assert!(detail.contains(l.project.to_str().unwrap()), "{detail}");
+    assert!(detail.contains("rebase or merge"), "{detail}");
     // opened by its records directory, the index check never runs
     assert_eq!(env.check(&l.project)["errors"].as_array().unwrap().len(), 0);
     // (b) the index deletes it while HEAD still tracks it: the removal commit's window
@@ -1333,6 +1362,50 @@ fn a_spec_under_records_and_a_retained_spec_in_the_code_tree_both_resolve() {
     assert_eq!(
         shown["spec_path"],
         l.wt.join("docs/specs/wt-only.md").to_str().unwrap(),
+        "{shown}"
+    );
+    // Records shadow the code tree: the same relpath in both resolves from records.
+    write_file(
+        &l.project.join("docs/specs/shared-design.md"),
+        "# Records\n",
+    );
+    write_file(&l.code.join("docs/specs/shared-design.md"), "# Code\n");
+    let t5 = common::id_of(env.json(
+        &l.code,
+        &["add", "T5", "--spec", "docs/specs/shared-design.md"],
+    ));
+    let shown = env.json(&l.code, &["show", &t5]);
+    assert_eq!(
+        shown["spec_path"],
+        l.project
+            .join("docs/specs/shared-design.md")
+            .to_str()
+            .unwrap(),
+        "{shown}"
+    );
+    // The code worktree shadows the code root: the same relpath in both resolves from
+    // the worktree (the resume root comes before the root).
+    write_file(&l.wt.join("docs/specs/overlap.md"), "# Wt\n");
+    write_file(&l.code.join("docs/specs/overlap.md"), "# Root\n");
+    let t6 = common::id_of(env.json(&l.wt, &["add", "T6", "--spec", "docs/specs/overlap.md"]));
+    let shown = env.json(&l.wt, &["show", &t6]);
+    assert_eq!(
+        shown["spec_path"],
+        l.wt.join("docs/specs/overlap.md").to_str().unwrap(),
+        "{shown}"
+    );
+    // A bare name breaks at the first base that matches: records win over the code tree
+    // instead of the two bases together being an ambiguity.
+    write_file(&l.project.join("docs/specs/bare-records.md"), "# R\n");
+    write_file(&l.code.join("docs/specs/bare-code.md"), "# C\n");
+    let t7 = common::id_of(env.json(&l.code, &["add", "T7", "--spec", "bare"]));
+    let shown = env.json(&l.code, &["show", &t7]);
+    assert_eq!(
+        shown["spec_path"],
+        l.project
+            .join("docs/specs/bare-records.md")
+            .to_str()
+            .unwrap(),
         "{shown}"
     );
 }
@@ -1788,6 +1861,33 @@ fn a_registry_mapping_a_prefix_to_its_detached_records_without_a_pairing_is_a_co
             "{args:?}: {detail}"
         );
     }
+    // The named remedy works: `init --records --force` from the declared checkout pairs
+    // the registry (the prefix being paired is exempt from the strict scan).
+    let id = common::id_of(env.json(&l.project, &["add", "First"]));
+    env.json(
+        &l.code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            l.records.to_str().unwrap(),
+            "--force",
+        ],
+    );
+    let out = env.json(&l.base, &["show", &id]);
+    assert_eq!(out["task"]["title"], "First", "{out}");
+    let registry: toml::Value = toml::from_str(&registry_text(&env)).unwrap();
+    assert_eq!(
+        registry["projects"]["det"].as_str(),
+        l.code.to_str(),
+        "{registry}"
+    );
+    assert_eq!(
+        registry["records"]["det"].as_str(),
+        l.project.to_str(),
+        "{registry}"
+    );
 }
 
 #[test]
@@ -2536,4 +2636,245 @@ fn a_registry_save_failure_during_relocation_restores_the_config() {
     assert!(detail.contains("Permission denied"), "{detail}");
     assert_eq!(std::fs::read(&config).unwrap(), bytes);
     assert_eq!(registry_text(&env), registry);
+}
+
+#[test]
+fn commit_from_the_code_checkout_of_a_detached_project_commits_in_the_records_repository() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("commit = true", "commit = false")).unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "no auto commit"]);
+    let before = l.porcelain(&l.code);
+    let commits: u32 = l
+        .git(&l.records, &["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap();
+    // The pairing opens the project from the code checkout; its records commit there.
+    let id = common::id_of(env.json(&l.code, &["add", "from the code checkout"]));
+    env.json(&l.code, &["commit"]);
+    let after: u32 = l
+        .git(&l.records, &["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(after, commits + 1);
+    assert!(
+        l.git(&l.records, &["show", "--name-only", "--format=", "HEAD"])
+            .contains(&format!("det/tasks/{id}.md"))
+    );
+    assert_eq!(l.porcelain(&l.code), before);
+}
+
+#[test]
+fn check_under_a_hook_index_matches_the_staged_deletion_window() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &["init", "--prefix", "det"]);
+    l.git(&l.code, &["add", "tasks"]);
+    l.git(&l.code, &["commit", "-qm", "in-tree records"]);
+    register_by_hand(&env, &l, "det");
+    // The hook's selectors (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE) point at the code
+    // repository: the records repository's queries must not be redirected, while the
+    // index read that guards the migration keeps the invoking hook's index.
+    let run = |expect_moved: bool, why: &str| {
+        let out = hook_cmd(&env, &l.code, &l.code)
+            .arg("check")
+            .output()
+            .unwrap();
+        if expect_moved {
+            assert_eq!(out.status.code(), Some(1), "{why}: {out:?}");
+            let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(error["error"]["kind"], "records_moved", "{why}: {error}");
+            assert!(
+                error["error"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("rebase or merge"),
+                "{why}: {error}"
+            );
+        } else {
+            assert!(out.status.success(), "{why}: {out:?}");
+            let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                check["errors"].as_array().map_or(0, Vec::len),
+                0,
+                "{why}: {check}"
+            );
+        }
+    };
+    // (a) gone from the working tree, still in the hook's (the real) index
+    std::fs::remove_file(l.code.join("tasks/.config.toml")).unwrap();
+    run(true, "working-tree deletion, index holds the config");
+    // (b) the index deletes it while HEAD still tracks it: the removal commit's window
+    l.git(&l.code, &["rm", "-r", "-q", "tasks"]);
+    run(false, "staged deletion with HEAD still tracking");
+    // (c) committed
+    l.git(&l.code, &["commit", "-qm", "detach"]);
+    run(false, "deletion committed");
+}
+
+#[test]
+fn a_paired_records_directory_without_a_config_names_the_re_pair_command() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    // The paired records directory is delivered without its config (an interrupted
+    // records move, or a partial sync): the advice names the pairing command, not a
+    // plain `init` in the records directory, which would create an in-tree project.
+    std::fs::remove_file(l.project.join("tasks/.config.toml")).unwrap();
+    let detail = fail_detail(&env, &l.code, &["list"], "config");
+    assert!(
+        detail.contains(&format!(
+            "re-pair it with `tasks init --prefix det --records {}` in the checkout",
+            l.records.display()
+        )),
+        "{detail}"
+    );
+    // The named remedy writes the missing config into the paired directory.
+    env.json(
+        &l.code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            l.records.to_str().unwrap(),
+        ],
+    );
+    assert!(l.project.join("tasks/.config.toml").is_file());
+    assert_eq!(
+        env.json(&l.code, &["list"])["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn wide_reads_warn_with_the_records_directory_when_the_records_are_missing() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    std::fs::remove_dir_all(&l.project).unwrap();
+    let out = env.json(&l.base, &["list", "--all-projects"]);
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| {
+                w.contains("det at") && w.contains(&l.project.display().to_string())
+            })),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_records_pairing_spelled_through_a_symlink_compares_by_identity() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    // A registry value written through a symlinked records root resolves to the same
+    // directory: the registered-copy comparisons are by identity, so running in the
+    // records directory still sees the registered copy instead of another one.
+    let link = l.base.join("records-link");
+    std::os::unix::fs::symlink(&l.records, &link).unwrap();
+    write_registry(
+        &env,
+        &format!(
+            "[projects]\ndet = {:?}\n\n[records]\ndet = {:?}\n",
+            l.code.display().to_string(),
+            link.join("det").display().to_string()
+        ),
+    );
+    let out = env.json(&l.project, &["unretire"]);
+    assert_eq!(out["prefix"], "det", "{out}");
+    assert_eq!(out["retired"], serde_json::Value::Null, "{out}");
+    let out = env.json(&l.code, &["list"]);
+    assert_eq!(out["tasks"].as_array().unwrap().len(), 0, "{out}");
+}
+
+#[test]
+fn adopt_refuses_when_the_old_records_directory_still_holds_a_project() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let id = common::id_of(env.json(&l.project, &["add", "first"]));
+    let renamed = id.replacen("det-", "dtx-", 1);
+    // The sync delivers the renamed directory but the old one, with its config, is still
+    // in place: adopting would repoint the registry and orphan the old records copy.
+    let moved = l.records.join("dtx");
+    std::fs::create_dir_all(moved.join("tasks")).unwrap();
+    let old = l.project.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&old).unwrap();
+    std::fs::write(
+        moved.join(format!("tasks/{renamed}.md")),
+        text.replacen(&id, &renamed, 1),
+    )
+    .unwrap();
+    let config = moved.join("tasks/.config.toml");
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(l.project.join("tasks/.config.toml"))
+            .unwrap()
+            .replace("prefix = \"det\"", "prefix = \"dtx\""),
+    )
+    .unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "synced rename"]);
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+    assert!(
+        detail.contains(&l.project.display().to_string()),
+        "{detail}"
+    );
+    // Removing the stale old copy lets the adoption through.
+    std::fs::remove_dir_all(&l.project).unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "old copy removed"]);
+    let out = env.json(&l.code, &["rename", "det", "dtx", "--adopt"]);
+    assert_eq!(out["recovery"], "fresh", "{out}");
+    let registry: toml::Value = toml::from_str(&registry_text(&env)).unwrap();
+    assert_eq!(
+        registry["records"]["dtx"].as_str(),
+        moved.to_str(),
+        "{registry}"
+    );
+}
+
+#[test]
+fn init_records_refuses_a_records_root_inside_another_registered_project() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let outer = repo(&l.home, &l.base, "outer");
+    env.json(&outer, &["init", "--prefix", "out"]);
+    // A plain directory for records, nested in another project's working tree: the
+    // project's git queries would land in that project's repository.
+    let records_root = outer.join("records");
+    std::fs::create_dir_all(&records_root).unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &records_root), "config");
+    assert!(
+        detail.contains("overlaps registered project out"),
+        "{detail}"
+    );
+    assert!(!records_root.join("det").exists());
+    // A records root that is its own repository inside that tree is caught by
+    // containment, the way a nested code repository is (validate_checkout's rule).
+    let nested_repo = repo(&l.home, &records_root, "root");
+    let detail = fail_detail(&env, &l.code, &init_records("det", &nested_repo), "config");
+    assert!(
+        detail.contains("overlaps registered project out"),
+        "{detail}"
+    );
 }

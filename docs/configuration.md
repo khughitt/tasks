@@ -169,7 +169,7 @@ are host paths, with leading `~/` expansion supported.
 | Table | Stored value |
 | --- | --- |
 | `[projects]` | Live prefix to registered main checkout path. |
-| `[records]` | Detached prefix to its actual records directory, already including the project directory. |
+| `[records]` | Detached prefix to its actual records directory, already including the project directory. The key must be a live prefix (an alias key names the live prefix in its error) and the value's directory name must be that prefix: the pairing is `<records-root>/<prefix>`. |
 | `[aliases]` | Retired prefix to canonical live prefix, flattened to one hop. |
 | `[predecessors.<live>]` | Host copy of the live project's `[predecessor]`, populated by init and rename/adoption. The displaced-ID index is derived only from these tables, without scanning project directories. Each predecessor is distinct and cannot itself be an alias. |
 | `[groups]` | Group name to sorted unique live-prefix array. |
