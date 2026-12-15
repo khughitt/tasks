@@ -371,6 +371,157 @@ pub(crate) fn blob(top: &Path, oid: &str) -> Result<Vec<u8>> {
     run(top, None, &["cat-file", "blob", oid])
 }
 
+/// Streams every blob named in `oids` through one `git cat-file --batch --buffer` process,
+/// invoking `visit(index, bytes)` in request order with a reused buffer.
+///
+/// Missing, ambiguous, or non-blob objects yield `None` so callers can either skip or
+/// fail according to their contract. Infrastructure failures (spawn, malformed framing,
+/// truncated stream, or non-zero exit) return `Err`.
+pub(crate) fn read_blobs<F>(top: &Path, oids: &[&str], mut visit: F) -> Result<()>
+where
+    F: FnMut(usize, Option<&[u8]>) -> Result<()>,
+{
+    use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+    use std::process::Stdio;
+
+    if oids.is_empty() {
+        return Ok(());
+    }
+
+    let mut child = crate::git::at(top)
+        .args(["cat-file", "--batch", "--buffer"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| failed("git cat-file --batch", "missing stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| failed("git cat-file --batch", "missing stdout"))?;
+
+    let (read_result, write_result) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> io::Result<()> {
+            let mut stdin = BufWriter::new(stdin);
+            for oid in oids {
+                writeln!(stdin, "{oid}")?;
+            }
+            stdin.flush()
+        });
+
+        let read_result = (|| -> Result<()> {
+            let mut reader = BufReader::new(stdout);
+            let mut header = Vec::new();
+            let mut buf = Vec::new();
+            for (idx, &expected_oid) in oids.iter().enumerate() {
+                header.clear();
+                let n = reader.read_until(b'\n', &mut header)?;
+                if n == 0 || !header.ends_with(b"\n") {
+                    return Err(failed(
+                        "git cat-file --batch",
+                        format!("truncated header for {expected_oid}"),
+                    ));
+                }
+                let line = std::str::from_utf8(&header)
+                    .map_err(|_| {
+                        failed(
+                            "git cat-file --batch",
+                            format!("non-UTF-8 header for {expected_oid}"),
+                        )
+                    })?
+                    .trim_end_matches(['\r', '\n']);
+                let mut parts = line.split(' ');
+                let got_oid = parts.next().unwrap_or("");
+                let kind = parts.next().unwrap_or("");
+                if matches!(kind, "missing" | "ambiguous") && parts.next().is_none() {
+                    if got_oid != expected_oid {
+                        return Err(failed(
+                            "git cat-file --batch",
+                            format!("unexpected header {line:?} for {expected_oid}"),
+                        ));
+                    }
+                    visit(idx, None)?;
+                    continue;
+                }
+                let size_str = parts.next().unwrap_or("");
+                if got_oid != expected_oid || size_str.is_empty() || parts.next().is_some() {
+                    return Err(failed(
+                        "git cat-file --batch",
+                        format!("unexpected header {line:?} for {expected_oid}"),
+                    ));
+                }
+                let size: u64 = size_str.parse().map_err(|_| {
+                    failed(
+                        "git cat-file --batch",
+                        format!("invalid object size {size_str:?} for {expected_oid}"),
+                    )
+                })?;
+                if kind == "blob" {
+                    let len = usize::try_from(size).map_err(|_| {
+                        failed(
+                            "git cat-file --batch",
+                            format!("blob {expected_oid} exceeds address space"),
+                        )
+                    })?;
+                    buf.resize(len, 0);
+                    reader.read_exact(&mut buf)?;
+                    let mut nl = [0u8; 1];
+                    reader.read_exact(&mut nl)?;
+                    if nl != *b"\n" {
+                        return Err(failed(
+                            "git cat-file --batch",
+                            format!("missing trailing newline for {expected_oid}"),
+                        ));
+                    }
+                    visit(idx, Some(&buf))?;
+                } else {
+                    let drain = size.checked_add(1).ok_or_else(|| {
+                        failed(
+                            "git cat-file --batch",
+                            format!("object {expected_oid} size overflow"),
+                        )
+                    })?;
+                    let drained = io::copy(&mut (&mut reader).take(drain), &mut io::sink())?;
+                    if drained != drain {
+                        return Err(failed(
+                            "git cat-file --batch",
+                            format!("truncated {kind} payload for {expected_oid}"),
+                        ));
+                    }
+                    visit(idx, None)?;
+                }
+            }
+            Ok(())
+        })();
+
+        if read_result.is_err() {
+            // Unblock the writer if the child is stalled writing to stdout.
+            let _ = child.kill();
+        }
+        let write_result = writer
+            .join()
+            .expect("git cat-file --batch writer thread panicked");
+        (read_result, write_result)
+    });
+
+    if let Err(err) = read_result {
+        let _ = child.wait();
+        return Err(err);
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(failed(
+            "git cat-file --batch",
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    write_result?;
+    Ok(())
+}
+
 /// Whether commit `older` is `newer` or one of its ancestors.
 pub(crate) fn is_ancestor(top: &Path, older: &str, newer: &str) -> Result<bool> {
     let out = crate::git::at(top)
@@ -383,5 +534,126 @@ pub(crate) fn is_ancestor(top: &Path, older: &str, newer: &str) -> Result<bool> 
             "git merge-base",
             String::from_utf8_lossy(&out.stderr).trim(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn init_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        let top = PathBuf::from(git(&root, &["rev-parse", "--show-toplevel"]).trim())
+            .canonicalize()
+            .unwrap();
+        let git_dir = PathBuf::from(git(&root, &["rev-parse", "--absolute-git-dir"]).trim())
+            .canonicalize()
+            .unwrap();
+        assert_eq!(top, root);
+        assert!(git_dir.starts_with(&root));
+        (dir, root)
+    }
+
+    #[test]
+    fn read_blobs_handles_empty_mixed_missing_non_blob_and_duplicates() {
+        let (_dir, root) = init_repo();
+        std::fs::write(root.join("empty.txt"), b"").unwrap();
+        std::fs::write(root.join("text.txt"), b"hello\nworld\n").unwrap();
+        std::fs::write(root.join("bin.dat"), b"\x00\xff\n\r\xfe").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-qm", "seed"]);
+
+        let empty_oid = git(&root, &["rev-parse", "HEAD:empty.txt"])
+            .trim()
+            .to_string();
+        let text_oid = git(&root, &["rev-parse", "HEAD:text.txt"])
+            .trim()
+            .to_string();
+        let bin_oid = git(&root, &["rev-parse", "HEAD:bin.dat"])
+            .trim()
+            .to_string();
+        let tree_oid = git(&root, &["rev-parse", "HEAD^{tree}"]).trim().to_string();
+        let missing_oid = "0".repeat(empty_oid.len());
+
+        // Empty slice invokes no callbacks and succeeds.
+        let mut called = false;
+        read_blobs(&root, &[], |_, _| {
+            called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!called);
+
+        let request = [
+            empty_oid.as_str(),
+            missing_oid.as_str(),
+            text_oid.as_str(),
+            tree_oid.as_str(),
+            bin_oid.as_str(),
+            text_oid.as_str(),
+        ];
+        let mut seen: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
+        read_blobs(&root, &request, |idx, bytes| {
+            seen.push((idx, bytes.map(|b| b.to_vec())));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            seen,
+            vec![
+                (0, Some(b"".to_vec())),
+                (1, None),
+                (2, Some(b"hello\nworld\n".to_vec())),
+                (3, None),
+                (4, Some(b"\x00\xff\n\r\xfe".to_vec())),
+                (5, Some(b"hello\nworld\n".to_vec())),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_blobs_early_visitor_error_exits_cleanly_over_pipe_buffer() {
+        let (_dir, root) = init_repo();
+        std::fs::write(root.join("a.txt"), b"x".repeat(4096)).unwrap();
+        git(&root, &["add", "a.txt"]);
+        git(&root, &["commit", "-qm", "seed"]);
+        let oid = git(&root, &["rev-parse", "HEAD:a.txt"]).trim().to_string();
+        // 2,500 OIDs (~102 KiB) exceeds the 64 KiB pipe buffer on Linux.
+        let request = vec![oid.as_str(); 2500];
+        let err = read_blobs(&root, &request, |idx, _| {
+            if idx == 1 {
+                return Err(Error::Validation("stop early".into()));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("stop early"), "{err}");
     }
 }

@@ -134,6 +134,26 @@ impl Fx {
             })
     }
 
+    /// `argv` of every `git cat-file` process recorded in the last commit's trace.
+    fn cat_file_starts(&self) -> Vec<Vec<String>> {
+        std::fs::read_to_string(&self.trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|event| {
+                if event["event"] != "start" {
+                    return None;
+                }
+                let argv: Vec<String> = event["argv"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|a| a.as_str().map(str::to_string))
+                    .collect();
+                argv.iter().any(|a| a == "cat-file").then_some(argv)
+            })
+            .collect()
+    }
+
     fn add(&self, title: &str, extra: &[&str]) -> String {
         let mut args = vec!["add", title];
         args.extend_from_slice(extra);
@@ -1132,5 +1152,95 @@ fn linking_uncommitted_spec_or_ref_defers_auto_commit_until_combined_commit() {
     assert_eq!(
         fx.git(&["status", "--porcelain"]).trim(),
         format!("?? {PREFIX}/{out_rel}")
+    );
+}
+
+#[test]
+fn a_chained_ordinary_note_on_a_large_tree_batches_sibling_reads_and_keeps_future_warnings() {
+    let fx = Fx::new();
+    let total = 1500usize;
+    let future_indices = [500usize, 1200usize];
+    for i in 1..=total {
+        let id = format!("{PREFIX}-{i:06x}");
+        let body = if future_indices.contains(&i) {
+            format!(
+                "---\nformat: 9\nid: {id}\ntitle: Future {i}\nstatus: todo\npriority: 2\n\
+                 created: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\n\
+                 depends: []\ntags: []\n---\n\nFuture body.\n"
+            )
+        } else {
+            format!(
+                "---\nid: {id}\ntitle: Task {i}\nstatus: todo\npriority: 2\n\
+                 created: 2026-11-20T00:00:00Z\nupdated: 2026-11-20T00:00:00Z\n\
+                 depends: []\ntags: []\n---\n\n## Notes\n\n\
+                 - 2026-11-20T00:00:00Z (main): created\n"
+            )
+        };
+        fx.write(&id, &body);
+    }
+    fx.git(&["add", "-A"]);
+    fx.git(&["commit", "--no-verify", "-qm", "seed 1500 records"]);
+
+    // Prime the accepted tree via the full staged audit and capture its future warnings.
+    let full = fx
+        .env
+        .cmd(&fx.project)
+        .args(["check", "--staged"])
+        .output()
+        .unwrap();
+    assert!(full.status.success(), "{full:?}");
+    let full_json: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    let full_future_warnings: Vec<serde_json::Value> = full_json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "unsupported_record_version")
+        .cloned()
+        .collect();
+    assert_eq!(full_future_warnings.len(), 2, "{full_json}");
+
+    // First ordinary note takes the note route.
+    let target = format!("{PREFIX}-000001");
+    fx.append_note(&target, "first ordinary note");
+    fx.git(&["add", &fx.rel(&target)]);
+    fx.commit(&[]).unwrap();
+    assert!(!fx.full_audit_ran(), "first note took the full audit");
+
+    // Chained ordinary note: verify warnings match the full audit identically and the hook
+    // uses batched cat-file reads instead of per-record spawns.
+    fx.append_note(&target, "chained ordinary note");
+    fx.git(&["add", &fx.rel(&target)]);
+    let staged = fx
+        .env
+        .cmd(&fx.project)
+        .args(["check", "--staged"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{staged:?}");
+    let staged_json: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
+    assert_eq!(
+        staged_json["errors"],
+        serde_json::json!([]),
+        "{staged_json}"
+    );
+    assert_eq!(
+        staged_json["warnings"],
+        serde_json::Value::Array(full_future_warnings),
+        "note-route warnings must match full-audit future warnings identically"
+    );
+
+    fx.commit(&[]).unwrap();
+    assert!(!fx.full_audit_ran(), "chained note took the full audit");
+    let cat_files = fx.cat_file_starts();
+    assert!(
+        cat_files.len() <= 5,
+        "expected batched cat-file reads (<= 5 spawns), saw {} spawns",
+        cat_files.len()
+    );
+    assert!(
+        cat_files
+            .iter()
+            .any(|argv| argv.iter().any(|arg| arg == "--batch")),
+        "expected a batched `git cat-file --batch` invocation: {cat_files:?}"
     );
 }

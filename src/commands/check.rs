@@ -242,11 +242,16 @@ pub fn run_staged(mut ctx: Ctx) -> Result<Output> {
         && let Ok(qualified) = note_route::qualify(&project, &snap, &slot.passed()?)?
         && note_route::check(&project, &qualified).is_ok()
     {
+        let warnings = crate::staged::guard::untouched_future_warnings(
+            &project,
+            &snap,
+            &guard.changed_task_paths,
+        )?;
         slot.record(accepted)?;
         return Ok(Output::Check(CheckOut {
             growth: None,
             errors: Vec::new(),
-            warnings: guard.untouched_future_warnings,
+            warnings,
         }));
     }
     let content = Content::materialize(&snap.top, &snap.tree)?;
