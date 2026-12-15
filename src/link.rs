@@ -422,8 +422,12 @@ pub fn refuse_moved(registry: &Registry, project: &Project) -> Result<()> {
     if project.kind != Kind::InTree {
         return Ok(());
     }
+    // The pairing compares by identity (rename/mod.rs, `dir_identity`): a raw `[records]`
+    // value that resolves to this tree's records is not a move.
     match registry.records_dir(&project.prefix) {
-        Some(dir) if dir != project.records => Err(records_moved(&project.prefix, dir)),
+        Some(dir) if crate::rename::dir_identity(dir)? != project.records => {
+            Err(records_moved(&project.prefix, dir))
+        }
         _ => Ok(()),
     }
 }

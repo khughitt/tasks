@@ -430,8 +430,11 @@ pub fn effective_retirement(
     registry: &Registry,
     project: &Project,
 ) -> Result<Option<crate::repo::Retirement>> {
+    // The registry's spelling of the records directory compares by identity: a raw
+    // `[records]` value that resolves to this project's records must not read as another
+    // copy (rename/mod.rs, `dir_identity`).
     let registered = match crate::scope::config_dir(registry, &project.prefix) {
-        Some(dir) if dir != project.records => Some(
+        Some(dir) if crate::rename::dir_identity(&dir)? != project.records => Some(
             crate::scope::open_registered(registry, &project.prefix, Origin::Prefix).map_err(
                 |error| {
                     Error::Config(format!(

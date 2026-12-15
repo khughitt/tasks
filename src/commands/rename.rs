@@ -82,17 +82,17 @@ fn adopt_project(
     old: &str,
     new: &str,
 ) -> Result<crate::repo::Project> {
-    if let Some(dir) = registry.records_dir(old)
-        && let Some(renamed) = dir.parent().map(|parent| parent.join(new))
-        && crate::rename::snapshot::present(&renamed.join(crate::repo::CONFIG_REL))?
-    {
-        let project = crate::repo::Project::open(&renamed)?;
-        if project.prefix == new
-            && (!crate::rename::snapshot::present(dir)?
-                || crate::rename::root_identity(&project.root)?
-                    == crate::rename::root_identity(start)?)
-        {
-            return Ok(project);
+    if let Some(dir) = registry.records_dir(old) {
+        let renamed = crate::rename::target_records_dir(dir, new)?;
+        if crate::rename::snapshot::present(&renamed.join(crate::repo::CONFIG_REL))? {
+            let project = crate::repo::Project::open(&renamed)?;
+            if project.prefix == new
+                && (!crate::rename::snapshot::present(dir)?
+                    || crate::rename::root_identity(&project.root)?
+                        == crate::rename::root_identity(start)?)
+            {
+                return Ok(project);
+            }
         }
     }
     crate::repo::Project::locate(start)

@@ -87,9 +87,12 @@ fn authority(registry: &Registry, here: &Project) -> Result<Project> {
     super::reject_pending_operations(Some(&here.root), &here.prefix)?;
     let dir = crate::scope::config_dir(registry, &here.prefix)
         .ok_or_else(|| Error::Config(format!("{} is not registered on this host", here.prefix)))?;
-    if dir != here.records {
+    // The registry's spelling of a paired records directory compares by identity: a
+    // raw `[records]` value that resolves to this directory must not read as another
+    // copy (rename/mod.rs, `dir_identity`).
+    if crate::rename::dir_identity(&dir)? != here.records {
         return Err(Error::NotRegisteredCheckout(format!(
-            "run this in the registered checkout of {}: {}",
+            "run this in the registered records directory of {}: {}",
             here.prefix,
             dir.display()
         )));

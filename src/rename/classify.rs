@@ -1,4 +1,5 @@
 use super::snapshot::{FileState, RecordsDir, Snapshot};
+use crate::error::Result;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -13,36 +14,36 @@ pub enum Recovery {
 }
 
 /// Derive recovery from one observation; a verdict does not authorize writes.
-pub fn classify(snap: &Snapshot) -> Recovery {
-    if let Some(reason) = refusal(snap) {
-        return Recovery::Refuse(reason);
+pub fn classify(snap: &Snapshot) -> Result<Recovery> {
+    if let Some(reason) = refusal(snap)? {
+        return Ok(Recovery::Refuse(reason));
     }
     let invocation = &snap.invocation;
     if invocation.source == invocation.target {
-        return Recovery::Refuse(format!(
+        return Ok(Recovery::Refuse(format!(
             "source and target prefixes are both {:?}",
             invocation.source
-        ));
+        )));
     }
     let registry = &snap.registry;
     let registry_old = registry_old(snap);
     let registry_new = registry_new(snap);
 
-    match &snap.inventory {
+    Ok(match &snap.inventory {
         None => {
             let prefix = snap.config.as_ref().map(|config| &config.prefix);
             if prefix == Some(&invocation.source) && registry_old {
                 if snap.named.target != 0 {
-                    return Recovery::Refuse(format!(
+                    return Ok(Recovery::Refuse(format!(
                         "{} destination task files with prefix {:?} already exist",
                         snap.named.target, invocation.target
-                    ));
+                    )));
                 }
                 if snap.named.target_dirs != 0 {
-                    return Recovery::Refuse(format!(
+                    return Ok(Recovery::Refuse(format!(
                         "R9: {} destination attachment directories with prefix {:?} already exist",
                         snap.named.target_dirs, invocation.target
-                    ));
+                    )));
                 }
                 Recovery::Fresh
             } else if snap.named.source == 0 && prefix == Some(&invocation.target) && registry_new {
@@ -84,7 +85,7 @@ pub fn classify(snap: &Snapshot) -> Recovery {
                 ))
             }
         }
-    }
+    })
 }
 
 /// The registry still in its pre-rename state: the source key names the identity, no
@@ -117,7 +118,7 @@ fn records_move(snap: &Snapshot) -> bool {
 
 /// The two records directories a refusal names: the inventory's, or before one exists
 /// the current directory and its sibling named for the target.
-fn records_pair(snap: &Snapshot) -> (PathBuf, PathBuf) {
+fn records_pair(snap: &Snapshot) -> Result<(PathBuf, PathBuf)> {
     let invocation = &snap.invocation;
     match snap.inventory.as_ref().and_then(|inventory| {
         inventory
@@ -125,25 +126,21 @@ fn records_pair(snap: &Snapshot) -> (PathBuf, PathBuf) {
             .clone()
             .zip(inventory.records_to.clone())
     }) {
-        Some(pair) => pair,
-        None => (
+        Some(pair) => Ok(pair),
+        None => Ok((
             invocation.records.clone(),
-            invocation
-                .records
-                .parent()
-                .map(|parent| parent.join(&invocation.target))
-                .unwrap_or_else(|| invocation.records.clone()),
-        ),
+            super::target_records_dir(&invocation.records, &invocation.target)?,
+        )),
     }
 }
 
-fn refusal(snap: &Snapshot) -> Option<String> {
+fn refusal(snap: &Snapshot) -> Result<Option<String>> {
     if let Some(inventory) = &snap.inventory
         && (inventory.source != snap.invocation.source
             || inventory.target != snap.invocation.target
             || inventory.root != snap.invocation.root)
     {
-        return Some(format!(
+        return Ok(Some(format!(
             "R1: inventory {} -> {} at {} disagrees with invocation {} -> {} at {}",
             inventory.source,
             inventory.target,
@@ -151,35 +148,35 @@ fn refusal(snap: &Snapshot) -> Option<String> {
             snap.invocation.source,
             snap.invocation.target,
             snap.invocation.root.display()
-        ));
+        )));
     }
     // Every other observation was read in a records directory that may not be the
     // project's, so where the records are comes first.
     match snap.records {
         RecordsDir::Old | RecordsDir::New => {}
         RecordsDir::Both => {
-            let (old, new) = records_pair(snap);
-            return Some(format!(
+            let (old, new) = records_pair(snap)?;
+            return Ok(Some(format!(
                 "both {} and {} exist; remove the one that is not the renamed project",
                 old.display(),
                 new.display()
-            ));
+            )));
         }
         RecordsDir::Neither => {
-            let (old, new) = records_pair(snap);
-            return Some(format!(
+            let (old, new) = records_pair(snap)?;
+            return Ok(Some(format!(
                 "neither {} nor {} exists",
                 old.display(),
                 new.display()
-            ));
+            )));
         }
     }
     // No rename of this host's moved the directory: another host renamed the project and
     // the sync delivered it under the new name. Taking that up is `--adopt`.
     if snap.inventory.is_none() && snap.records == RecordsDir::New {
-        let (old, new) = records_pair(snap);
+        let (old, new) = records_pair(snap)?;
         let invocation = &snap.invocation;
-        return Some(format!(
+        return Ok(Some(format!(
             "{} is gone and {} exists with no rename of this host's in progress: another \
              host renamed {} to {}; take it up with `tasks rename {} {} --adopt`",
             old.display(),
@@ -188,7 +185,7 @@ fn refusal(snap: &Snapshot) -> Option<String> {
             invocation.target,
             invocation.source,
             invocation.target
-        ));
+        )));
     }
     if let Some(inventory) = &snap.inventory {
         let baseline: BTreeMap<_, _> = inventory
@@ -205,26 +202,26 @@ fn refusal(snap: &Snapshot) -> Option<String> {
             || observed.len() != snap.entries.len()
             || !baseline.keys().eq(observed.keys())
         {
-            return Some(
+            return Ok(Some(
                 "entry observations do not correspond one-to-one with the inventory baseline"
                     .into(),
-            );
+            ));
         }
         for entry in &snap.entries {
             if let FileState::Present(digest) = &entry.source
                 && digest != &baseline[&entry.hex].from
             {
-                return Some(format!(
+                return Ok(Some(format!(
                     "R2: source {}-{} was edited since the inventory",
                     inventory.source, entry.hex
-                ));
+                )));
             }
         }
         for entry in &snap.entries {
             if let FileState::Present(digest) = &entry.dest
                 && digest != &baseline[&entry.hex].to
             {
-                return Some(format!(
+                return Ok(Some(format!(
                     "R3: destination {} conflicts with the inventory for source {}",
                     snap.invocation
                         .records
@@ -236,16 +233,16 @@ fn refusal(snap: &Snapshot) -> Option<String> {
                         .join("tasks")
                         .join(format!("{}-{}.md", inventory.source, entry.hex))
                         .display()
-                ));
+                )));
             }
         }
         for entry in &snap.entries {
             if matches!(entry.source, FileState::Absent) && matches!(entry.dest, FileState::Absent)
             {
-                return Some(format!(
+                return Ok(Some(format!(
                     "R4: task {} is missing from both source and destination",
                     entry.hex
-                ));
+                )));
             }
         }
         for entry in &snap.entries {
@@ -254,62 +251,64 @@ fn refusal(snap: &Snapshot) -> Option<String> {
             let dest = format!("tasks/files/{}-{}", inventory.target, entry.hex);
             match (had, entry.dirs.source, entry.dirs.dest) {
                 (true, true, true) | (false, _, true) => {
-                    return Some(format!("R9: unexpected destination attachments {dest}"));
+                    return Ok(Some(format!(
+                        "R9: unexpected destination attachments {dest}"
+                    )));
                 }
                 (true, false, false) => {
-                    return Some(format!(
+                    return Ok(Some(format!(
                         "R10: attachments of {}-{} are missing from both {source} and {dest}",
                         inventory.source, entry.hex
-                    ));
+                    )));
                 }
                 (false, true, false) => {
-                    return Some(format!(
+                    return Ok(Some(format!(
                         "R11: source attachments {source} appeared after the inventory"
-                    ));
+                    )));
                 }
                 _ => {}
             }
         }
         if !snap.strays.is_empty() {
-            return Some(format!(
+            return Ok(Some(format!(
                 "R5: task files outside the inventory: {:?}",
                 snap.strays
-            ));
+            )));
         }
         if !snap.config.as_ref().is_some_and(|config| {
             config.digest == inventory.config_from || config.digest == inventory.config_to
         }) {
-            return Some(
+            return Ok(Some(
                 "R6: config is absent or its digest matches neither inventory config digest".into(),
-            );
+            ));
         }
     }
     if let (Some(old), Some(new)) = (&snap.registry.old_key, &snap.registry.new_key)
         && old != new
     {
-        return Some(format!(
+        return Ok(Some(format!(
             "R7: old and new registry keys name different roots: {} and {}",
             old.display(),
             new.display()
-        ));
+        )));
     }
     if let Some(new) = &snap.registry.new_key
         && new != &snap.invocation.root
     {
-        return Some(format!(
+        return Ok(Some(format!(
             "R8: new registry key names foreign root {} instead of {}",
             new.display(),
             snap.invocation.root.display()
-        ));
+        )));
     }
     if snap.registry.target_group {
-        return Some(format!(
+        return Ok(Some(format!(
             "R12: target prefix {:?} is the name of a group; remove it with \
              `tasks group rm {}` first",
             snap.invocation.target, snap.invocation.target
-        ));
+        )));
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -322,6 +321,12 @@ mod tests {
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
+
+    /// The classifier is fallible only for a records directory with no parent; the unit
+    /// tests never build one, so they unwrap.
+    fn classify(snap: &Snapshot) -> Recovery {
+        super::classify(snap).unwrap()
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Verdict {

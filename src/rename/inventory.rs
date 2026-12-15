@@ -200,15 +200,10 @@ impl Inventory {
             (Some(text), Some(digest))
         };
         let (records_from, records_to) = match project.kind {
-            crate::repo::Kind::Detached => {
-                let parent = project.records.parent().ok_or_else(|| {
-                    Error::Config(format!(
-                        "records directory {} has no parent",
-                        project.records.display()
-                    ))
-                })?;
-                (Some(project.records.clone()), Some(parent.join(target)))
-            }
+            crate::repo::Kind::Detached => (
+                Some(project.records.clone()),
+                Some(super::target_records_dir(&project.records, target)?),
+            ),
             crate::repo::Kind::InTree | crate::repo::Kind::Linked => (None, None),
         };
 

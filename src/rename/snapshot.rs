@@ -283,11 +283,7 @@ fn observe_records(
             if registry.records_dir(live).is_none() {
                 return Ok(RecordsDir::Old);
             }
-            let to = invocation
-                .records
-                .parent()
-                .map(|parent| parent.join(&invocation.target))
-                .unwrap_or_else(|| invocation.records.clone());
+            let to = super::target_records_dir(&invocation.records, &invocation.target)?;
             (invocation.records.clone(), to)
         }
     };

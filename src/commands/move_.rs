@@ -27,7 +27,7 @@ fn open_source(source: Ctx, source_id: TaskId, to: &str) -> Result<MoveCtx> {
         to,
         |registered, target| {
             format!(
-                "{source_id} is moved from {}'s registered checkout, which foreign readers and check read; run `tasks -C {} move {source_id} --to {target}`",
+                "{source_id} is moved from {}'s registered records directory, which foreign readers and check read; run `tasks -C {} move {source_id} --to {target}`",
                 source_id.prefix,
                 crate::stale::quote(&registered.display().to_string())
             )
