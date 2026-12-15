@@ -597,7 +597,8 @@ impl Painter {
     }
 
     /// `text` drawn at `size` of [`PROJECT_SCALE`] with kitty text sizing: one run at the
-    /// whole scale, else top-aligned in its block in as few runs as kitty's
+    /// whole scale, else bottom-aligned in its block, so its baseline meets a normal-size
+    /// row drawn on the block's last row, in as few runs as kitty's
     /// seven-scaled-cell explicit width allows; plain `text` without a size or with
     /// sizing off.
     pub(crate) fn sized(&self, text: &str, size: Option<Fraction>) -> String {
@@ -619,7 +620,7 @@ impl Painter {
                 let width = (*cells * shrink.numerator).div_ceil(shrink.denominator);
                 write!(
                     sized,
-                    "\x1b]66;s={PROJECT_SCALE}:n={}:d={}:w={width}:v=0;{run}\x07",
+                    "\x1b]66;s={PROJECT_SCALE}:n={}:d={}:w={width}:v=1;{run}\x07",
                     shrink.numerator, shrink.denominator
                 )
                 .expect("writing to String");
@@ -1557,18 +1558,18 @@ mod tests {
         assert_eq!(off.sized("yabridge", Some(fraction(3, 4))), "yabridge");
         assert_eq!(on.sized("yabridge", None), "yabridge");
         let sized = on.sized("yabridge", Some(fraction(3, 4)));
-        assert_eq!(sized, "\x1b]66;s=2:n=3:d=4:w=6:v=0;yabridge\x07");
+        assert_eq!(sized, "\x1b]66;s=2:n=3:d=4:w=6:v=1;yabridge\x07");
         assert_eq!(crate::table::visible_width(&sized), 12);
         // Nine cells at 3/4 fill seven scaled cells; the rest starts a run, rounded up.
         let sized = on.sized("abcdefghijkl", Some(fraction(3, 4)));
         assert_eq!(
             sized,
-            "\x1b]66;s=2:n=3:d=4:w=7:v=0;abcdefghi\x07\x1b]66;s=2:n=3:d=4:w=3:v=0;jkl\x07"
+            "\x1b]66;s=2:n=3:d=4:w=7:v=1;abcdefghi\x07\x1b]66;s=2:n=3:d=4:w=3:v=1;jkl\x07"
         );
         assert_eq!(crate::table::visible_width(&sized), 20);
         assert_eq!(
             on.sized("photos", Some(fraction(3, 5))),
-            "\x1b]66;s=2:n=3:d=5:w=4:v=0;photos\x07"
+            "\x1b]66;s=2:n=3:d=5:w=4:v=1;photos\x07"
         );
         // The whole scale needs no fraction or width, so a long name stays one run.
         let sized = on.sized("material", Some(fraction(1, 1)));
