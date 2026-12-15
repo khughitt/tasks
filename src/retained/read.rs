@@ -12,6 +12,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+mod batch;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ReadView {
     #[default]
@@ -19,7 +21,12 @@ pub(crate) enum ReadView {
     Live,
 }
 #[derive(Clone, Default)]
-pub(crate) struct Session(Arc<Mutex<SessionState>>, ReadView, Arc<Mutex<Views>>);
+pub(crate) struct Session(
+    Arc<Mutex<SessionState>>,
+    ReadView,
+    Arc<Mutex<Views>>,
+    Option<Arc<Mutex<batch::BatchPool>>>,
+);
 #[derive(Default)]
 struct Views {
     aliases: BTreeMap<PathBuf, RepoKey>,
@@ -140,6 +147,16 @@ impl ReadContext {
     }
     pub(crate) fn ancestor(&self, older: &str, newer: &str) -> Result<bool> {
         let args = ["merge-base", "--is-ancestor", older, newer];
+        if let Some((session, snapshot)) = &self.reads
+            && session.1 == ReadView::Pinned
+            && let Some(batch) = &session.3
+            && let Some(result) = batch
+                .lock()
+                .map_err(|_| invalid("validation read batch lock poisoned"))?
+                .ancestor(snapshot, older, newer)?
+        {
+            return Ok(result);
+        }
         let out = if let Some((session, snapshot)) = &self.reads {
             session.query(snapshot, &args)?.output
         } else {
@@ -248,6 +265,31 @@ impl ReadContext {
             _ => {}
         }
         let args = normalized.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(batch) = &session.3 {
+            let mut pool = batch
+                .lock()
+                .map_err(|_| invalid("validation read batch lock poisoned"))?;
+            let handled = match args.as_slice() {
+                ["ls-tree", "-z", oid, "--", path] if oid_is_full(oid) => {
+                    pool.ls_tree(snapshot, oid, path)?
+                }
+                ["cat-file", "-s", object] => pool.cat_size(snapshot, object)?,
+                ["cat-file", "blob", object] => pool.cat_blob(snapshot, object)?,
+                [
+                    "log",
+                    "--first-parent",
+                    "--reverse",
+                    "--format=%H",
+                    oid,
+                    "--",
+                    path,
+                ] if oid_is_full(oid) => pool.first_parent_log(snapshot, oid, path)?,
+                _ => None,
+            };
+            if let Some(output) = handled {
+                return Ok(output);
+            }
+        }
         session.query(snapshot, &args)
     }
 }
@@ -433,6 +475,13 @@ pub(crate) fn start_lineage_check(project: &Project) -> Result<Project> {
     }
     start_pinned(project, session)
 }
+pub(crate) fn start_lineage_audit(project: &Project) -> Result<Project> {
+    let mut p = start_lineage_check(project)?;
+    if let Some(session) = &mut p.retention_reads {
+        session.3 = Some(Arc::default());
+    }
+    Ok(p)
+}
 fn start_pinned(project: &Project, session: Session) -> Result<Project> {
     let mut p = project.clone();
     session.snapshot(&p.records)?;
@@ -441,7 +490,12 @@ fn start_pinned(project: &Project, session: Session) -> Result<Project> {
 }
 pub(crate) fn start_live(project: &Project) -> Result<Project> {
     let mut p = project.clone();
-    p.retention_reads = Some(Session(Arc::default(), ReadView::Live, Arc::default()));
+    p.retention_reads = Some(Session(
+        Arc::default(),
+        ReadView::Live,
+        Arc::default(),
+        None,
+    ));
     p.retention_reads
         .as_ref()
         .expect("installed session")
@@ -454,7 +508,7 @@ pub(crate) fn live(project: &Project) -> Project {
         if s.1 == ReadView::Live {
             s.clone()
         } else {
-            Session(s.0.clone(), ReadView::Live, Arc::default())
+            Session(s.0.clone(), ReadView::Live, Arc::default(), None)
         }
     });
     p
@@ -470,6 +524,12 @@ pub(crate) fn refresh(project: &Project) -> Result<()> {
             if let Some(key) = views.aliases.remove(root) {
                 views.aliases.retain(|_, value| value != &key);
                 views.repositories.remove(&key);
+                if let Some(batch) = &session.3 {
+                    batch
+                        .lock()
+                        .map_err(|_| invalid("validation read batch lock poisoned"))?
+                        .remove_repo(&key);
+                }
             }
         }
         let mut state = session.lock()?;
