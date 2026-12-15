@@ -335,6 +335,50 @@ fn reject_linked_destination(root: &Path, registry: &Registry) -> Result<()> {
     )))
 }
 
+/// The git tree of `dir` (canonical), refused unless `dir` is the main checkout of its
+/// repository: the preamble `validate_checkout` and `validate_records` share. `refuse`
+/// wraps the flag-specific wording around the reason.
+fn main_checkout(dir: &Path, refuse: impl FnOnce(String) -> Error) -> Result<crate::link::GitTree> {
+    let Some(tree) = crate::link::GitTree::of(dir)? else {
+        return Err(refuse("is not in a git repository".into()));
+    };
+    if tree.top != dir {
+        return Err(refuse(format!(
+            "is not the top level of its repository ({})",
+            tree.top.display()
+        )));
+    }
+    if !tree.is_main() {
+        let main = tree
+            .main_checkout()
+            .map(|m| m.display().to_string())
+            .unwrap_or_default();
+        return Err(refuse(format!(
+            "is a linked worktree; pass its main checkout {main}"
+        )));
+    }
+    if tree.main_checkout().as_deref() != Some(dir) {
+        return Err(refuse(
+            "has no main checkout (a bare repository or a separate git dir)".into(),
+        ));
+    }
+    Ok(tree)
+}
+
+/// Whether `dir` (canonical, in the git tree `tree`) overlaps another project's registered
+/// directory `other`: containment either way, or the same repository (a shared common git
+/// directory, so a worktree stored outside the checkout is still its code tree). A
+/// directory that does not exist cannot overlap.
+fn overlaps(dir: &Path, tree: &crate::link::GitTree, other: &Path) -> Result<bool> {
+    if !other.try_exists()? {
+        return Ok(false);
+    }
+    let other = other.canonicalize()?;
+    Ok(dir.starts_with(&other)
+        || other.starts_with(dir)
+        || crate::link::GitTree::of(&other)?.is_some_and(|theirs| theirs.common == tree.common))
+}
+
 /// Linked checkout (docs/project-operations.md): the checkout must be the main checkout of a git repository that
 /// keeps no records, outside every registered project's tree, not containing this
 /// project, and declared by no other project.
@@ -353,27 +397,9 @@ fn validate_checkout(
     let Ok(checkout) = checkout.canonicalize() else {
         return refuse("does not exist".into());
     };
-    let Some(tree) = crate::link::GitTree::of(&checkout)? else {
-        return refuse("is not in a git repository".into());
-    };
-    if tree.top != checkout {
-        return refuse(format!(
-            "is not the top level of its repository ({})",
-            tree.top.display()
-        ));
-    }
-    if !tree.is_main() {
-        let main = tree
-            .main_checkout()
-            .map(|m| m.display().to_string())
-            .unwrap_or_default();
-        return refuse(format!(
-            "is a linked worktree; pass its main checkout {main}"
-        ));
-    }
-    if tree.main_checkout().as_deref() != Some(checkout.as_path()) {
-        return refuse("has no main checkout (a bare repository or a separate git dir)".into());
-    }
+    let tree = main_checkout(&checkout, |why| {
+        Error::Config(format!("--checkout {}: {why}", checkout.display()))
+    })?;
     if checkout.join(crate::repo::CONFIG_REL).exists() {
         return refuse("keeps records in-tree".into());
     }
@@ -392,12 +418,7 @@ fn validate_checkout(
         if other == prefix || !other_root.try_exists()? {
             continue;
         }
-        let other_root = other_root.canonicalize()?;
-        if checkout.starts_with(&other_root)
-            || other_root.starts_with(&checkout)
-            || crate::link::GitTree::of(&other_root)?
-                .is_some_and(|theirs| theirs.common == tree.common)
-        {
+        if overlaps(&checkout, &tree, other_root)? {
             return refuse(format!(
                 "overlaps registered project {other} ({}): that project already keeps this \
                  repository's records",
@@ -427,10 +448,13 @@ fn validate_checkout(
 /// Current contract (docs/project-operations.md): `root`, the checkout running `init --records`, must be the
 /// main checkout of a git repository that keeps no records in its working tree or index,
 /// overlapping no other registered project, and declared by no other prefix; the records
-/// directory `<records_root>/<prefix>` must lie outside its repository. Returns that
-/// directory, canonical when it exists and otherwise under the canonical records root;
-/// nothing is created here, so every refusal before `run` creates it leaves no trace.
-/// `run` has checked that `prefix` is valid, so it is one path component.
+/// directory `<records_root>/<prefix>` must lie outside its repository and outside every
+/// other registered project's tree (the same overlap rule, so a records root nested in
+/// another project's repository is refused). Returns that directory, canonical when it
+/// exists and otherwise under the canonical records root; a derived path that exists as
+/// a file is refused, and nothing is created here, so every refusal before `run` creates
+/// it leaves no trace. `run` has checked that `prefix` is valid, so it is one path
+/// component.
 fn validate_records(
     root: &Path,
     records_root: &Path,
@@ -460,31 +484,20 @@ fn validate_records(
         }
         Err(error) => return Err(error.into()),
     };
-    let Some(tree) = crate::link::GitTree::of(root)? else {
-        return refuse("is not in a git repository".into());
-    };
-    if tree.top != root {
-        return refuse(format!(
-            "is not the top level of its repository ({})",
-            tree.top.display()
-        ));
-    }
-    if !tree.is_main() {
-        let main = tree
-            .main_checkout()
-            .map(|m| m.display().to_string())
-            .unwrap_or_default();
-        return refuse(format!(
-            "is a linked worktree; pass its main checkout {main}"
-        ));
-    }
-    if tree.main_checkout().as_deref() != Some(root) {
-        return refuse("has no main checkout (a bare repository or a separate git dir)".into());
-    }
+    let tree = main_checkout(root, |why| {
+        Error::Config(format!("--records: {} {why}", root.display()))
+    })?;
     // The derived directory need not exist yet; its nearest existing ancestor carries its
     // repository identity.
     let derived = records_root.join(prefix);
     let exists = derived.try_exists()?;
+    if exists && !derived.is_dir() {
+        return Err(Error::Config(format!(
+            "--records {}: {} exists and is not a directory",
+            named.display(),
+            derived.display()
+        )));
+    }
     let derived = if exists {
         derived.canonicalize()?
     } else {
@@ -533,7 +546,11 @@ fn validate_records(
     }
     // A repository nested in, or holding, another project's tree would be reached by the
     // walk up to that project's config before the pairing; one sharing a common git
-    // directory with it is the same repository (validate_checkout's overlap rule).
+    // directory with it is the same repository (validate_checkout's overlap rule). The
+    // records directory obeys the same rule as the code checkout (`overlaps`): a records
+    // root nested inside another registered project's repository would put this
+    // project's records in a tree the walk reaches first, and its git queries would land
+    // in that project's repository when the records root is no repository of its own.
     for other in registry.projects.keys() {
         if other == prefix {
             continue;
@@ -543,15 +560,7 @@ fn validate_records(
             .into_iter()
             .chain(registry.records_dir(other));
         for dir in dirs {
-            if !dir.try_exists()? {
-                continue;
-            }
-            let dir = dir.canonicalize()?;
-            if root.starts_with(&dir)
-                || dir.starts_with(root)
-                || crate::link::GitTree::of(&dir)?
-                    .is_some_and(|theirs| theirs.common == tree.common)
-            {
+            if overlaps(root, &tree, dir)? || overlaps(identity, &tree, dir)? {
                 return refuse(format!(
                     "overlaps registered project {other} at {}",
                     dir.display()

@@ -120,10 +120,25 @@ impl Registry {
             expand("project", prefix, root)?;
         }
         for (prefix, dir) in &mut registry.records {
+            if let Some(target) = registry.aliases.get(prefix) {
+                return Err(Error::Config(format!(
+                    "{}: [records] names {prefix:?}, an alias of {target:?}; pair the live \
+                     prefix instead",
+                    path.display()
+                )));
+            }
             if !registry.projects.contains_key(prefix) {
                 return Err(Error::Config(format!(
                     "{}: [records] names unregistered prefix {prefix:?}",
                     path.display()
+                )));
+            }
+            if dir.file_name().and_then(|name| name.to_str()) != Some(prefix.as_str()) {
+                return Err(Error::Config(format!(
+                    "{}: [records] {prefix:?} names {}, whose name is not {prefix:?}; a \
+                     pairing is <records-root>/<prefix>",
+                    path.display(),
+                    dir.display()
                 )));
             }
             expand("records of", prefix, dir)?;
@@ -1347,6 +1362,44 @@ suffixes = ["0e720e"]
         let text = error.to_string();
         assert!(
             text.contains("[records]") && text.contains("ghost"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn records_for_an_alias_key_names_the_live_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.toml");
+        std::fs::write(
+            &path,
+            "[projects]\ndtx = \"/code\"\n\n[aliases]\ndet = \"dtx\"\n\n[records]\ndet = \"/records/det\"\n",
+        )
+        .unwrap();
+        let error = Registry::load_from(&path).unwrap_err();
+        assert_eq!(error.kind(), "config");
+        let text = error.to_string();
+        assert!(
+            text.contains("an alias of") && text.contains("dtx"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn records_for_a_directory_not_named_for_the_prefix_is_a_config_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.toml");
+        std::fs::write(
+            &path,
+            "[projects]\ndet = \"/code\"\n\n[records]\ndet = \"/records/elsewhere\"\n",
+        )
+        .unwrap();
+        let error = Registry::load_from(&path).unwrap_err();
+        assert_eq!(error.kind(), "config");
+        let text = error.to_string();
+        assert!(
+            text.contains("whose name is not")
+                && text.contains("det")
+                && text.contains("elsewhere"),
             "{text}"
         );
     }

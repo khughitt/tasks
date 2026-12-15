@@ -356,8 +356,11 @@ fn effective_stage(ctx: &CheckEnv<'_>) -> Result<EffectiveStage> {
     if let Some(stage) = ctx.project.declared_stage()? {
         return Ok(EffectiveStage::Declared(stage));
     }
+    // The registry's spelling of the records directory compares by identity: a raw
+    // `[records]` value that resolves to this copy's records must not read as another
+    // copy (rename/mod.rs, `dir_identity`).
     match crate::scope::config_dir(ctx.registry, &ctx.project.prefix) {
-        Some(dir) if dir != ctx.project.records => {
+        Some(dir) if crate::rename::dir_identity(&dir)? != ctx.project.records => {
             let registered = crate::scope::open_registered(
                 ctx.registry,
                 &ctx.project.prefix,
@@ -656,7 +659,9 @@ fn check_project(ctx: &CheckEnv<'_>, growth: bool) -> Result<CheckOut> {
         .unwrap_or_else(|| ctx.project.records.clone());
     // A retired project takes no writes, so the record cannot be closed as it stands;
     // a worktree's open copy is a stale branch of work the retirement already closed.
-    let way_out = if authority == ctx.project.records {
+    // The authority compares by identity, as every registered-copy comparison does
+    // (rename/mod.rs, `dir_identity`).
+    let way_out = if crate::rename::dir_identity(&authority)? == ctx.project.records {
         "run `tasks unretire`, close it, then retire again".to_string()
     } else {
         format!(
