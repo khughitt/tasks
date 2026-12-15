@@ -224,7 +224,10 @@ pub(crate) fn untouched_future_warnings(
         .args(["ls-tree", "-z", "--full-tree", &snap.tree, "--", "tasks/"])
         .output()?;
     if !tree_list.status.success() {
-        return Ok(Vec::new());
+        return Err(Error::StagedSnapshot(format!(
+            "cannot read the staged records: git ls-tree: {}",
+            String::from_utf8_lossy(&tree_list.stderr).trim()
+        )));
     }
 
     let mut candidates: Vec<(&str, TaskId, &str)> = Vec::new();
@@ -258,13 +261,15 @@ pub(crate) fn untouched_future_warnings(
     let oids: Vec<&str> = candidates.iter().map(|(_, _, oid)| *oid).collect();
     let mut warnings = Vec::new();
     snapshot::read_blobs(&snap.top, &oids, |idx, bytes| {
+        let (path, ref id, oid) = candidates[idx];
         let Some(bytes) = bytes else {
-            return Ok(());
+            return Err(Error::StagedSnapshot(format!(
+                "cannot read the staged records: git cat-file --batch: missing blob {oid} for {path}"
+            )));
         };
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Ok(());
         };
-        let (path, ref id, _) = candidates[idx];
         if let Ok(RecordEnvelope::Future(future)) = inspect_envelope(text, path)
             && &future.id == id
             && future.id.prefix == project.prefix

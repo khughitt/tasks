@@ -375,8 +375,9 @@ pub(crate) fn blob(top: &Path, oid: &str) -> Result<Vec<u8>> {
 /// invoking `visit(index, bytes)` in request order with a reused buffer.
 ///
 /// Missing, ambiguous, or non-blob objects yield `None` so callers can either skip or
-/// fail according to their contract. Infrastructure failures (spawn, malformed framing,
-/// truncated stream, or non-zero exit) return `Err`.
+/// fail according to their contract. Infrastructure failures (spawn, invalid request OID,
+/// malformed framing, truncated stream, or non-zero exit) return `Error::StagedSnapshot`,
+/// including Git's stderr when present; errors returned by `visit` propagate unchanged.
 pub(crate) fn read_blobs<F>(top: &Path, oids: &[&str], mut visit: F) -> Result<()>
 where
     F: FnMut(usize, Option<&[u8]>) -> Result<()>,
@@ -384,8 +385,21 @@ where
     use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
     use std::process::Stdio;
 
+    enum StreamErr {
+        Visitor(Error),
+        Protocol(String),
+    }
+
     if oids.is_empty() {
         return Ok(());
+    }
+    for oid in oids {
+        if oid.is_empty() || oid.bytes().any(|b| b.is_ascii_whitespace() || b == 0) {
+            return Err(failed(
+                "git cat-file --batch",
+                format!("invalid object id {oid:?}"),
+            ));
+        }
     }
 
     let mut child = crate::git::at(top)
@@ -402,8 +416,12 @@ where
         .stdout
         .take()
         .ok_or_else(|| failed("git cat-file --batch", "missing stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| failed("git cat-file --batch", "missing stderr"))?;
 
-    let (read_result, write_result) = std::thread::scope(|scope| {
+    let (read_result, write_result, stderr_bytes) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || -> io::Result<()> {
             let mut stdin = BufWriter::new(stdin);
             for oid in oids {
@@ -411,88 +429,106 @@ where
             }
             stdin.flush()
         });
+        let stderr_reader = scope.spawn(move || -> Vec<u8> {
+            let mut stderr = stderr;
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
 
-        let read_result = (|| -> Result<()> {
+        let read_result = (|| -> std::result::Result<(), StreamErr> {
             let mut reader = BufReader::new(stdout);
             let mut header = Vec::new();
             let mut buf = Vec::new();
             for (idx, &expected_oid) in oids.iter().enumerate() {
                 header.clear();
-                let n = reader.read_until(b'\n', &mut header)?;
+                let n = reader.read_until(b'\n', &mut header).map_err(|e| {
+                    StreamErr::Protocol(format!("reading header for {expected_oid}: {e}"))
+                })?;
                 if n == 0 || !header.ends_with(b"\n") {
-                    return Err(failed(
-                        "git cat-file --batch",
-                        format!("truncated header for {expected_oid}"),
-                    ));
+                    return Err(StreamErr::Protocol(format!(
+                        "truncated header for {expected_oid}"
+                    )));
                 }
                 let line = std::str::from_utf8(&header)
                     .map_err(|_| {
-                        failed(
-                            "git cat-file --batch",
-                            format!("non-UTF-8 header for {expected_oid}"),
-                        )
+                        StreamErr::Protocol(format!("non-UTF-8 header for {expected_oid}"))
                     })?
                     .trim_end_matches(['\r', '\n']);
                 let mut parts = line.split(' ');
-                let got_oid = parts.next().unwrap_or("");
-                let kind = parts.next().unwrap_or("");
-                if matches!(kind, "missing" | "ambiguous") && parts.next().is_none() {
-                    if got_oid != expected_oid {
-                        return Err(failed(
-                            "git cat-file --batch",
-                            format!("unexpected header {line:?} for {expected_oid}"),
-                        ));
+                let got_oid = parts.next();
+                let kind = parts.next();
+                let third = parts.next();
+                let fourth = parts.next();
+                match (got_oid, kind, third, fourth) {
+                    (Some(got), Some("missing" | "ambiguous"), None, None)
+                        if got == expected_oid =>
+                    {
+                        visit(idx, None).map_err(StreamErr::Visitor)?;
                     }
-                    visit(idx, None)?;
-                    continue;
-                }
-                let size_str = parts.next().unwrap_or("");
-                if got_oid != expected_oid || size_str.is_empty() || parts.next().is_some() {
-                    return Err(failed(
-                        "git cat-file --batch",
-                        format!("unexpected header {line:?} for {expected_oid}"),
-                    ));
-                }
-                let size: u64 = size_str.parse().map_err(|_| {
-                    failed(
-                        "git cat-file --batch",
-                        format!("invalid object size {size_str:?} for {expected_oid}"),
-                    )
-                })?;
-                if kind == "blob" {
-                    let len = usize::try_from(size).map_err(|_| {
-                        failed(
-                            "git cat-file --batch",
-                            format!("blob {expected_oid} exceeds address space"),
-                        )
-                    })?;
-                    buf.resize(len, 0);
-                    reader.read_exact(&mut buf)?;
-                    let mut nl = [0u8; 1];
-                    reader.read_exact(&mut nl)?;
-                    if nl != *b"\n" {
-                        return Err(failed(
-                            "git cat-file --batch",
-                            format!("missing trailing newline for {expected_oid}"),
-                        ));
+                    (
+                        Some(got),
+                        Some(kind @ ("blob" | "tree" | "commit" | "tag")),
+                        Some(size_str),
+                        None,
+                    ) if got == expected_oid => {
+                        let size: u64 = size_str.parse().map_err(|_| {
+                            StreamErr::Protocol(format!(
+                                "invalid object size {size_str:?} for {expected_oid}"
+                            ))
+                        })?;
+                        if kind == "blob" {
+                            let len = usize::try_from(size).map_err(|_| {
+                                StreamErr::Protocol(format!(
+                                    "blob {expected_oid} exceeds address space"
+                                ))
+                            })?;
+                            buf.resize(len, 0);
+                            reader.read_exact(&mut buf).map_err(|e| {
+                                StreamErr::Protocol(format!("reading blob {expected_oid}: {e}"))
+                            })?;
+                        } else {
+                            let drained = io::copy(&mut (&mut reader).take(size), &mut io::sink())
+                                .map_err(|e| {
+                                    StreamErr::Protocol(format!(
+                                        "draining {kind} {expected_oid}: {e}"
+                                    ))
+                                })?;
+                            if drained != size {
+                                return Err(StreamErr::Protocol(format!(
+                                    "truncated {kind} payload for {expected_oid}"
+                                )));
+                            }
+                        }
+                        let mut nl = [0u8; 1];
+                        reader.read_exact(&mut nl).map_err(|e| {
+                            StreamErr::Protocol(format!(
+                                "reading terminator for {expected_oid}: {e}"
+                            ))
+                        })?;
+                        if nl != *b"\n" {
+                            return Err(StreamErr::Protocol(format!(
+                                "missing trailing newline for {expected_oid}"
+                            )));
+                        }
+                        let payload = (kind == "blob").then_some(buf.as_slice());
+                        visit(idx, payload).map_err(StreamErr::Visitor)?;
                     }
-                    visit(idx, Some(&buf))?;
-                } else {
-                    let drain = size.checked_add(1).ok_or_else(|| {
-                        failed(
-                            "git cat-file --batch",
-                            format!("object {expected_oid} size overflow"),
-                        )
-                    })?;
-                    let drained = io::copy(&mut (&mut reader).take(drain), &mut io::sink())?;
-                    if drained != drain {
-                        return Err(failed(
-                            "git cat-file --batch",
-                            format!("truncated {kind} payload for {expected_oid}"),
-                        ));
+                    _ => {
+                        return Err(StreamErr::Protocol(format!(
+                            "unexpected header {line:?} for {expected_oid}"
+                        )));
                     }
-                    visit(idx, None)?;
                 }
+            }
+            let mut trailing = [0u8; 1];
+            let extra = reader
+                .read(&mut trailing)
+                .map_err(|e| StreamErr::Protocol(format!("checking end of batch stream: {e}")))?;
+            if extra != 0 {
+                return Err(StreamErr::Protocol(
+                    "unexpected trailing bytes in batch stream".into(),
+                ));
             }
             Ok(())
         })();
@@ -504,21 +540,43 @@ where
         let write_result = writer
             .join()
             .expect("git cat-file --batch writer thread panicked");
-        (read_result, write_result)
+        let stderr_bytes = stderr_reader
+            .join()
+            .expect("git cat-file --batch stderr reader thread panicked");
+        (read_result, write_result, stderr_bytes)
     });
+
+    let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+    let stderr_trimmed = stderr_text.trim();
 
     if let Err(err) = read_result {
         let _ = child.wait();
-        return Err(err);
+        return Err(match err {
+            StreamErr::Visitor(err) => err,
+            StreamErr::Protocol(detail) => {
+                if stderr_trimmed.is_empty() {
+                    failed("git cat-file --batch", detail)
+                } else {
+                    failed(
+                        "git cat-file --batch",
+                        format!("{stderr_trimmed} ({detail})"),
+                    )
+                }
+            }
+        });
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        return Err(failed(
-            "git cat-file --batch",
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ));
+    let status = child.wait()?;
+    if !status.success() {
+        let detail = if stderr_trimmed.is_empty() {
+            format!("exited with {status}")
+        } else {
+            stderr_trimmed.to_string()
+        };
+        return Err(failed("git cat-file --batch", detail));
     }
-    write_result?;
+    if let Err(err) = write_result {
+        return Err(failed("git cat-file --batch", err));
+    }
     Ok(())
 }
 
@@ -655,5 +713,23 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.to_string().contains("stop early"), "{err}");
+    }
+
+    #[test]
+    fn read_blobs_surfaces_git_stderr_and_rejects_bad_oids() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_repo = dir.path().canonicalize().unwrap();
+        let oid = "0".repeat(40);
+        let err = read_blobs(&non_repo, &[oid.as_str()], |_, _| Ok(())).unwrap_err();
+        assert!(
+            matches!(err, Error::StagedSnapshot(ref msg) if msg.contains(NOT_A_REPOSITORY)),
+            "expected StagedSnapshot containing git stderr, got {err:?}"
+        );
+
+        let bad = read_blobs(&non_repo, &["bad oid\n"], |_, _| Ok(())).unwrap_err();
+        assert!(
+            matches!(bad, Error::StagedSnapshot(ref msg) if msg.contains("invalid object id")),
+            "expected StagedSnapshot for invalid oid, got {bad:?}"
+        );
     }
 }
