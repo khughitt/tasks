@@ -724,8 +724,11 @@ fn append_actions<'a>(
 
 /// The `projects` table with each body row [`crate::style::PROJECT_SCALE`] terminal rows
 /// tall, as its sized prefix is: the rows are reserved before the row is drawn, so a row
-/// on the last line scrolls first, and the ones under it stay blank.
-fn project_rows_tall(table: &str) -> String {
+/// on the last line scrolls first. A sized prefix (`sized`, one per body row in order:
+/// its painted cell, or `None` for a prefix drawn at normal size) draws from the top row
+/// down; the rest of the row draws on the bottom row, where a sized prefix's baseline
+/// falls, so a row's name and numbers share one line.
+fn project_rows_tall(table: &str, sized: &[Option<String>]) -> String {
     let rows = crate::style::PROJECT_SCALE;
     let mut lines = table.lines();
     let mut tall = String::new();
@@ -733,10 +736,22 @@ fn project_rows_tall(table: &str) -> String {
         tall.push_str(header);
         tall.push('\n');
     }
-    for line in lines {
+    let body: Vec<&str> = lines.collect();
+    assert_eq!(body.len(), sized.len(), "one prefix per projects row");
+    for (line, prefix) in body.into_iter().zip(sized) {
         tall.push_str(&"\n".repeat(rows));
-        tall.push_str(&format!("\x1b[{rows}A{line}"));
-        tall.push_str(&"\n".repeat(rows));
+        match prefix {
+            Some(prefix) => {
+                let rest = line
+                    .strip_prefix(prefix.as_str())
+                    .expect("a projects row starts with its prefix cell");
+                tall.push_str(&format!(
+                    "\x1b[{rows}A{prefix}\x1b[{down}B{rest}\n",
+                    down = rows - 1
+                ));
+            }
+            None => tall.push_str(&format!("\x1b[{up}A{line}\n", up = rows - 1)),
+        }
     }
     tall
 }
@@ -958,26 +973,29 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
             // the largest listed draw at the whole project scale and smaller ones at less;
             // the prefix brightens with recent change, and a retired one stays cold.
             let largest = o.projects.iter().filter_map(|row| row.total).max();
+            let prefix_at = |row: &crate::output::ProjectRow, sized: bool| -> String {
+                let size = row
+                    .total
+                    .zip(largest)
+                    .filter(|_| sized)
+                    .map(|(total, largest)| crate::style::project_size(total, largest));
+                let prefix = present::project_by_activity(
+                    &row.prefix,
+                    row.color,
+                    row.last_activity.as_deref(),
+                    row.retired.is_some(),
+                );
+                present::Span {
+                    text: painter.sized(&prefix.text, size),
+                    ..prefix
+                }
+                .paint(painter)
+            };
             let rows_at = |sized: bool| -> Vec<Row> {
                 o.projects
                 .iter()
                 .map(|row| {
-                    let size = row
-                        .total
-                        .zip(largest)
-                        .filter(|_| sized)
-                        .map(|(total, largest)| crate::style::project_size(total, largest));
-                    let prefix = present::project_by_activity(
-                        &row.prefix,
-                        row.color,
-                        row.last_activity.as_deref(),
-                        row.retired.is_some(),
-                    );
-                    let prefix = present::Span {
-                        text: painter.sized(&prefix.text, size),
-                        ..prefix
-                    };
-                    let mut cells = vec![prefix.paint(painter)];
+                    let mut cells = vec![prefix_at(row, sized)];
                     match &row.counts {
                         Some(counts) => cells.extend(
                             count_columns(counts, o.closed).into_iter().map(|column| {
@@ -1032,7 +1050,14 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                     })
                 });
             match tall {
-                Some(table) => project_rows_tall(&table),
+                Some(table) => {
+                    let sized: Vec<Option<String>> = o
+                        .projects
+                        .iter()
+                        .map(|row| row.total.is_some().then(|| prefix_at(row, true)))
+                        .collect();
+                    project_rows_tall(&table, &sized)
+                }
                 None => render(false),
             }
         }
@@ -4960,6 +4985,46 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
     }
 
     #[test]
+    fn an_unsized_prefix_draws_on_the_bottom_row_with_its_columns() {
+        let out = Output::Projects(crate::output::ProjectsOut {
+            projects: vec![
+                project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
+                crate::output::ProjectRow {
+                    reachable: false,
+                    counts: None,
+                    total: None,
+                    last_activity: None,
+                    ..project_row("gone", 0, "2026-09-06T10:00:00Z")
+                },
+            ],
+            warnings: vec![],
+            closed: false,
+            paths: false,
+        });
+        let layout = crate::table::Layout {
+            width: None,
+            headers: true,
+        };
+        let text = pretty(&out, &sized(), &layout);
+        let (_, gone) = text
+            .split_once("\x1b[1A")
+            .expect("a bottom-row line: {text:?}");
+        assert!(
+            gone.contains("gone") && gone.contains("unreachable"),
+            "{text:?}"
+        );
+        assert!(
+            !gone.contains("\x1b]66;") && !gone.contains("\x1b[1B"),
+            "{text:?}"
+        );
+        assert_eq!(text.matches("\x1b[2A").count(), 1, "{text:?}");
+        assert!(
+            text.ends_with("unreachable\x1b[0m\n") || text.ends_with("unreachable\n"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
     fn projects_size_prefixes_on_tall_rows_and_keep_the_columns_aligned() {
         let text = projects_text(&sized());
         let lines: Vec<&str> = text
@@ -4990,14 +5055,25 @@ sci-000001 todo Root  [pick_up held on this host  dependency_open sci-000003]
             line_with(&text, "pho").1.contains("\x1b]66;s=2:n=3:d=5:"),
             "{text:?}"
         );
-        // Each body row reserves its two rows, then leaves the second blank.
+        // Each body row reserves its two rows, draws its prefix from the top one and the
+        // other columns on the bottom one, where the sized prefix's baseline falls.
         let header = text.lines().next().unwrap();
         assert!(
             text.starts_with(&format!("{header}\n\n\n\x1b[2A")),
             "{text:?}"
         );
         assert_eq!(text.matches("\x1b[2A").count(), 3, "{text:?}");
-        assert!(text.ends_with("2026-03-01\n\n"), "{text:?}");
+        for body in text.split("\x1b[2A").skip(1) {
+            let (prefix, rest) = body.split_once("\x1b[1B").expect("a bottom row");
+            assert!(prefix.contains("\x1b]66;s=2"), "{body:?}");
+            assert!(
+                prefix.ends_with('\x07') || prefix.ends_with("\x1b[0m"),
+                "{body:?}"
+            );
+            assert!(!rest.contains("\x1b]66;"), "{body:?}");
+        }
+        assert!(text.ends_with("2026-03-01\n"), "{text:?}");
+        assert!(!text.ends_with("\n\n"), "{text:?}");
         let plain = projects_text(&Painter::new(ColorMode::Always, Format::Pretty, false));
         assert!(
             !plain.contains("\x1b]66;") && !plain.contains("\x1b[2A"),

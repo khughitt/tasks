@@ -54,7 +54,9 @@ along the title scale with the project's last change (hot today, cold from the d
 scale's horizon on; a retired project's at the cold end), and with kitty text sizing
 each prefix draws at one of five sizes from 1.2x to 2x normal by its task count
 against the largest listed project, on a log scale (the largest at 2x), and each
-project row takes two terminal rows ([configuration](configuration.md#host-settings-and-document-providers)).
+project row takes two terminal rows: the prefix draws from the upper one, bottom-aligned
+when smaller than 2x, and the other columns on the lower one, so a row's name and
+numbers share a line ([configuration](configuration.md#host-settings-and-document-providers)).
 `resolve` is read-only: path classification precedes full ids and prefixes, and
 id resolution does not prove a task exists. Each batch item can be resolved,
 unregistered, ambiguous or invalid without failing other rows; registry errors
