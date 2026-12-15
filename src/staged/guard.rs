@@ -18,7 +18,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 #[derive(Default)]
 pub(crate) struct StagedGuardReport {
     pub(crate) errors: Vec<Finding>,
-    pub(crate) untouched_future_warnings: Vec<Finding>,
+    pub(crate) changed_task_paths: BTreeSet<String>,
 }
 
 fn task_id_from_path(path: &str) -> Option<&str> {
@@ -30,8 +30,7 @@ fn task_id_from_path(path: &str) -> Option<&str> {
 }
 
 /// Inspects every staged task file added or modified relative to HEAD (in `snap`'s scoped
-/// project tree), plus collects `unsupported_record_version` warnings for untouched future
-/// siblings in `snap.tree`.
+/// project tree), reading all candidate blobs through one batched `git cat-file` process.
 pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGuardReport> {
     let base_tree = snap
         .head
@@ -41,9 +40,10 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
     let changes = snapshot::changes(&snap.top, base_tree, &snap.tree)?;
 
     let mut report = StagedGuardReport::default();
-    let mut changed_task_paths = BTreeSet::new();
+    let mut indexed_errors: Vec<(usize, Finding)> = Vec::new();
+    let mut pending: Vec<(usize, &snapshot::Change, TaskId)> = Vec::new();
 
-    for change in &changes {
+    for (idx, change) in changes.iter().enumerate() {
         let Some(stem) = task_id_from_path(&change.path) else {
             continue;
         };
@@ -51,168 +51,241 @@ pub(crate) fn check_index(project: &Project, snap: &Snapshot) -> Result<StagedGu
         if change.status == 'D' {
             continue;
         }
-        changed_task_paths.insert(change.path.clone());
+        report.changed_task_paths.insert(change.path.clone());
         let Ok(id) = TaskId::parse(stem) else {
-            report.errors.push(Finding {
-                project: None,
-                id: None,
-                file: change.path.clone(),
-                kind: "parse".into(),
-                detail: format!("{}: filename is not a valid task id", change.path),
-            });
+            indexed_errors.push((
+                idx,
+                Finding {
+                    project: None,
+                    id: None,
+                    file: change.path.clone(),
+                    kind: "parse".into(),
+                    detail: format!("{}: filename is not a valid task id", change.path),
+                },
+            ));
             continue;
         };
         if !matches!(change.new_mode.as_str(), "100644" | "100755") {
-            report.errors.push(Finding {
-                project: None,
-                id: Some(id.to_string()),
-                file: change.path.clone(),
-                kind: "parse".into(),
-                detail: format!(
-                    "{}: staged record must be a regular file (mode {})",
-                    change.path, change.new_mode
-                ),
-            });
-            continue;
-        }
-        let bytes = snapshot::blob(&snap.top, &change.new_oid)?;
-        let Ok(text) = String::from_utf8(bytes) else {
-            report.errors.push(Finding {
-                project: None,
-                id: Some(id.to_string()),
-                file: change.path.clone(),
-                kind: "parse".into(),
-                detail: format!("{}: staged record is not valid UTF-8", change.path),
-            });
-            continue;
-        };
-        match inspect_envelope(&text, &change.path) {
-            Ok(RecordEnvelope::Future(future)) => {
-                if future.id != id || future.id.prefix != project.prefix {
-                    report.errors.push(Finding {
-                        project: None,
-                        id: Some(id.to_string()),
-                        file: change.path.clone(),
-                        kind: "parse".into(),
-                        detail: format!(
-                            "{}: staged record id {} does not match filename/project {}",
-                            change.path, future.id, project.prefix
-                        ),
-                    });
-                } else {
-                    report.errors.push(Finding {
-                        project: None,
-                        id: Some(future.id.to_string()),
-                        file: change.path.clone(),
-                        kind: "unsupported_record_version".into(),
-                        detail: format!(
-                            "staged change writes unsupported record format {} to {}",
-                            future.format, change.path
-                        ),
-                    });
-                }
-            }
-            Ok(RecordEnvelope::Format1 | RecordEnvelope::Current(_)) => {
-                match parse_physical(&text, &change.path) {
-                    Ok(physical) => {
-                        if physical.id() != &id {
-                            report.errors.push(Finding {
-                                project: None,
-                                id: Some(id.to_string()),
-                                file: change.path.clone(),
-                                kind: "parse".into(),
-                                detail: format!("{}: id field is {}", change.path, physical.id()),
-                            });
-                        } else if physical.id().prefix != project.prefix {
-                            report.errors.push(Finding {
-                                project: None,
-                                id: Some(id.to_string()),
-                                file: change.path.clone(),
-                                kind: "parse".into(),
-                                detail: format!(
-                                    "{}: prefix {:?} does not match project prefix {:?}",
-                                    change.path,
-                                    physical.id().prefix,
-                                    project.prefix
-                                ),
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        report.errors.push(Finding {
-                            project: None,
-                            id: Some(id.to_string()),
-                            file: change.path.clone(),
-                            kind: "parse".into(),
-                            detail: error.to_string(),
-                        });
-                    }
-                }
-            }
-            Err(error) => {
-                report.errors.push(Finding {
+            indexed_errors.push((
+                idx,
+                Finding {
                     project: None,
                     id: Some(id.to_string()),
                     file: change.path.clone(),
                     kind: "parse".into(),
-                    detail: error.to_string(),
-                });
-            }
+                    detail: format!(
+                        "{}: staged record must be a regular file (mode {})",
+                        change.path, change.new_mode
+                    ),
+                },
+            ));
+            continue;
         }
+        pending.push((idx, change, id));
     }
 
-    // Collect warnings for untouched future-format siblings in the staged tree so both
-    // fast-path and full staged audits surface them consistently.
+    let oids: Vec<&str> = pending
+        .iter()
+        .map(|(_, change, _)| change.new_oid.as_str())
+        .collect();
+    snapshot::read_blobs(&snap.top, &oids, |slot, bytes| {
+        let (idx, change, ref id) = pending[slot];
+        let Some(bytes) = bytes else {
+            return Err(Error::StagedSnapshot(format!(
+                "cannot read the staged records: git cat-file --batch: missing blob {} for {}",
+                change.new_oid, change.path
+            )));
+        };
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            indexed_errors.push((
+                idx,
+                Finding {
+                    project: None,
+                    id: Some(id.to_string()),
+                    file: change.path.clone(),
+                    kind: "parse".into(),
+                    detail: format!("{}: staged record is not valid UTF-8", change.path),
+                },
+            ));
+            return Ok(());
+        };
+        match inspect_envelope(text, &change.path) {
+            Ok(RecordEnvelope::Future(future)) => {
+                if &future.id != id || future.id.prefix != project.prefix {
+                    indexed_errors.push((
+                        idx,
+                        Finding {
+                            project: None,
+                            id: Some(id.to_string()),
+                            file: change.path.clone(),
+                            kind: "parse".into(),
+                            detail: format!(
+                                "{}: staged record id {} does not match filename/project {}",
+                                change.path, future.id, project.prefix
+                            ),
+                        },
+                    ));
+                } else {
+                    indexed_errors.push((
+                        idx,
+                        Finding {
+                            project: None,
+                            id: Some(future.id.to_string()),
+                            file: change.path.clone(),
+                            kind: "unsupported_record_version".into(),
+                            detail: format!(
+                                "staged change writes unsupported record format {} to {}",
+                                future.format, change.path
+                            ),
+                        },
+                    ));
+                }
+            }
+            Ok(RecordEnvelope::Format1 | RecordEnvelope::Current(_)) => {
+                match parse_physical(text, &change.path) {
+                    Ok(physical) => {
+                        if physical.id() != id {
+                            indexed_errors.push((
+                                idx,
+                                Finding {
+                                    project: None,
+                                    id: Some(id.to_string()),
+                                    file: change.path.clone(),
+                                    kind: "parse".into(),
+                                    detail: format!(
+                                        "{}: id field is {}",
+                                        change.path,
+                                        physical.id()
+                                    ),
+                                },
+                            ));
+                        } else if physical.id().prefix != project.prefix {
+                            indexed_errors.push((
+                                idx,
+                                Finding {
+                                    project: None,
+                                    id: Some(id.to_string()),
+                                    file: change.path.clone(),
+                                    kind: "parse".into(),
+                                    detail: format!(
+                                        "{}: prefix {:?} does not match project prefix {:?}",
+                                        change.path,
+                                        physical.id().prefix,
+                                        project.prefix
+                                    ),
+                                },
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        indexed_errors.push((
+                            idx,
+                            Finding {
+                                project: None,
+                                id: Some(id.to_string()),
+                                file: change.path.clone(),
+                                kind: "parse".into(),
+                                detail: error.to_string(),
+                            },
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                indexed_errors.push((
+                    idx,
+                    Finding {
+                        project: None,
+                        id: Some(id.to_string()),
+                        file: change.path.clone(),
+                        kind: "parse".into(),
+                        detail: error.to_string(),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    })?;
+
+    indexed_errors.sort_by_key(|(idx, _)| *idx);
+    report.errors = indexed_errors.into_iter().map(|(_, f)| f).collect();
+    Ok(report)
+}
+
+/// Collects `unsupported_record_version` warnings for untouched future-format siblings in
+/// `snap.tree` so the note route surfaces the same warnings as the full staged audit,
+/// reading all candidate blobs through one batched `git cat-file` process.
+pub(crate) fn untouched_future_warnings(
+    project: &Project,
+    snap: &Snapshot,
+    changed_task_paths: &BTreeSet<String>,
+) -> Result<Vec<Finding>> {
     let tree_list = crate::git::at(&snap.top)
         .args(["ls-tree", "-z", "--full-tree", &snap.tree, "--", "tasks/"])
         .output()?;
-    if tree_list.status.success() {
-        for raw_entry in tree_list
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|r| !r.is_empty())
-        {
-            let Ok(entry_str) = std::str::from_utf8(raw_entry) else {
-                continue;
-            };
-            let Some((meta, path)) = entry_str.split_once('\t') else {
-                continue;
-            };
-            if changed_task_paths.contains(path) {
-                continue;
-            }
-            let Some(stem) = task_id_from_path(path) else {
-                continue;
-            };
-            let Ok(id) = TaskId::parse(stem) else {
-                continue;
-            };
-            let parts: Vec<&str> = meta.split(' ').collect();
-            if parts.len() != 3 || !matches!(parts[0], "100644" | "100755") {
-                continue;
-            }
-            let Ok(bytes) = snapshot::blob(&snap.top, parts[2]) else {
-                continue;
-            };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            if let Ok(RecordEnvelope::Future(future)) = inspect_envelope(text, path)
-                && future.id == id
-                && future.id.prefix == project.prefix
-            {
-                report.untouched_future_warnings.push(Finding {
-                    project: None,
-                    id: Some(future.id.to_string()),
-                    file: path.to_string(),
-                    kind: "unsupported_record_version".into(),
-                    detail: future.warning(),
-                });
-            }
-        }
+    if !tree_list.status.success() {
+        return Err(Error::StagedSnapshot(format!(
+            "cannot read the staged records: git ls-tree: {}",
+            String::from_utf8_lossy(&tree_list.stderr).trim()
+        )));
     }
 
-    Ok(report)
+    let mut candidates: Vec<(&str, TaskId, &str)> = Vec::new();
+    for raw_entry in tree_list
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+    {
+        let Ok(entry_str) = std::str::from_utf8(raw_entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry_str.split_once('\t') else {
+            continue;
+        };
+        if changed_task_paths.contains(path) {
+            continue;
+        }
+        let Some(stem) = task_id_from_path(path) else {
+            continue;
+        };
+        let Ok(id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let parts: Vec<&str> = meta.split(' ').collect();
+        if parts.len() != 3 || parts[1] != "blob" || !matches!(parts[0], "100644" | "100755") {
+            continue;
+        }
+        candidates.push((path, id, parts[2]));
+    }
+
+    let oids: Vec<&str> = candidates.iter().map(|(_, _, oid)| *oid).collect();
+    let mut warnings = Vec::new();
+    snapshot::read_blobs(&snap.top, &oids, |idx, bytes| {
+        let (path, ref id, oid) = candidates[idx];
+        let Some(bytes) = bytes else {
+            return Err(Error::StagedSnapshot(format!(
+                "cannot read the staged records: git cat-file --batch: missing blob {oid} for {path}"
+            )));
+        };
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Ok(());
+        };
+        if let Ok(RecordEnvelope::Future(future)) = inspect_envelope(text, path)
+            && &future.id == id
+            && future.id.prefix == project.prefix
+        {
+            warnings.push(Finding {
+                project: None,
+                id: Some(future.id.to_string()),
+                file: path.to_string(),
+                kind: "unsupported_record_version".into(),
+                detail: future.warning(),
+            });
+        }
+        Ok(())
+    })?;
+
+    Ok(warnings)
 }
 
 /// Runs the changed-index record guard for plain `tasks check` when the records checkout is
