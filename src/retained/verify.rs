@@ -803,6 +803,73 @@ pub fn unknown(mut r: RetentionRecord, detail: impl std::fmt::Display) -> Observ
         preservations: Vec::new(),
     }
 }
+fn looks_like_sha256sum_list(text: &str) -> bool {
+    let mut saw_line = false;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let rest = line.strip_prefix('\\').unwrap_or(line);
+        let bytes = rest.as_bytes();
+        if bytes.len() <= 64 || !bytes[..64].iter().all(u8::is_ascii_hexdigit) {
+            return false;
+        }
+        let tail = &rest[64..];
+        let name = tail
+            .strip_prefix("  ")
+            .or_else(|| tail.strip_prefix(" *"))
+            .or_else(|| tail.strip_prefix('\t'))
+            .or_else(|| tail.strip_prefix(' '));
+        if !name.is_some_and(|n| !n.trim().is_empty()) {
+            return false;
+        }
+        saw_line = true;
+    }
+    saw_line
+}
+
+fn describe_unsupported_manifest(
+    bytes: &[u8],
+    strict_json: Result<serde_json::Value>,
+    parse_err: &crate::error::Error,
+) -> String {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return "non-UTF-8 file (not JSON)".into();
+    };
+    match strict_json {
+        Ok(v) => match &v {
+            serde_json::Value::Object(map) => match map.get("version") {
+                None => "unversioned JSON object (missing integer \"version\": 1)".into(),
+                Some(ver) if ver.as_u64() != Some(1) => {
+                    format!("JSON with unsupported version {ver}")
+                }
+                Some(_) => format!("invalid Manifest 1 JSON structure: {parse_err}"),
+            },
+            serde_json::Value::Array(_) => "JSON array instead of a Manifest 1 object".into(),
+            serde_json::Value::String(_) => "JSON string instead of a Manifest 1 object".into(),
+            serde_json::Value::Number(_) => "JSON number instead of a Manifest 1 object".into(),
+            serde_json::Value::Bool(_) => "JSON boolean instead of a Manifest 1 object".into(),
+            serde_json::Value::Null => "JSON null instead of a Manifest 1 object".into(),
+        },
+        Err(strict_err) => {
+            let detail = strict_err.to_string();
+            if detail.contains("duplicate key ") {
+                return format!("JSON with {detail}");
+            }
+            if text.trim().is_empty() {
+                "empty file, not JSON".into()
+            } else if looks_like_sha256sum_list(text) {
+                "plain sha256sum text list, not JSON".into()
+            } else if text.trim_start().starts_with(['{', '[']) {
+                "malformed JSON".into()
+            } else {
+                "plain text / non-JSON file".into()
+            }
+        }
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn preflight(
     project: &Project,
@@ -814,19 +881,56 @@ pub fn preflight(
 pub fn preflight_with_task(
     project: &Project,
     task: Option<&crate::model::Task>,
-    _record: &RetentionRecord,
+    record: &RetentionRecord,
     manifest: Option<&Path>,
 ) -> Result<()> {
-    if let Some(path) = manifest
-        && let Ok(bytes) = read_record_manifest(project, task, path)
-        && let Ok(v) = strict(&bytes)
-        && v.get("version").and_then(|v| v.as_u64()) != Some(1)
-    {
-        return Err(invalid(
-            "unsupported historical manifest format; preserve and migrate it explicitly",
-        ));
+    let Some(path) = manifest else {
+        return Ok(());
+    };
+    let Ok(bytes) = read_record_manifest(project, task, path) else {
+        return Ok(());
+    };
+    let Err(parse_err) = parsed(&bytes) else {
+        return Ok(());
+    };
+    let strict_json = strict(&bytes);
+    let non_v1_json = strict_json
+        .as_ref()
+        .ok()
+        .is_some_and(|v| v.get("version").and_then(|v| v.as_u64()) != Some(1));
+    let should_refuse = non_v1_json
+        || record
+            .sha256
+            .value()
+            .is_none_or(|expected| sha(&bytes) == expected);
+    if should_refuse {
+        let observed = describe_unsupported_manifest(&bytes, strict_json, &parse_err);
+        return Err(invalid(format!(
+            "Manifest {} has an unsupported historical manifest format; preserve and migrate it explicitly \
+             (expected Manifest 1 JSON {{\"version\":1,\"entries\":[...]}}, got {observed}; \
+             adopt an explicit Manifest 1 file per docs/retention.md or record custody via the manual route)",
+            path.display()
+        )));
     }
     Ok(())
+}
+pub(super) fn preflight_record(
+    project: &Project,
+    pinned: &basis::PinnedTask,
+    record: &RetentionRecord,
+    known: bool,
+) -> Result<()> {
+    let required = if known {
+        super::state::verification_requirement(&pinned.task, record)
+    } else {
+        record.clone()
+    };
+    let manifest = required
+        .manifest
+        .value()
+        .map(|_| manifest_path(project, pinned, &required))
+        .transpose()?;
+    preflight_with_task(project, Some(&pinned.task), &required, manifest.as_deref())
 }
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn inspect(
@@ -898,11 +1002,11 @@ pub fn inspect_with_task(
             let mut candidate = m;
             if let Some(oldpath) = manifest {
                 let old = read_record_manifest(project, task, oldpath)?;
-                let oldparsed = parsed(&old)?;
                 let old_hash = hash_bytes(&old, metrics);
                 if record.sha256.value() != Some(old_hash.as_str()) {
                     return Err(invalid("previous manifest digest mismatch"));
                 }
+                let oldparsed = parsed(&old)?;
                 if oldparsed == parsed(&candidate.bytes)? {
                     candidate = ManifestBytes {
                         sha256: old_hash,

@@ -1837,3 +1837,225 @@ fn notes_mention_suffixes_preserves_escaped_owners_in_duplicate_key_objects() {
         &BTreeSet::from(["1abe9f".into()])
     ));
 }
+
+#[test]
+fn preflight_rejects_plain_sha256sum_invalid_v1_and_unhashed_non_manifest1() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+    std::fs::write(dir.path().join("tasks/.config.toml"), "prefix = \"sci\"\n").unwrap();
+    let project = crate::repo::Project::open(dir.path()).unwrap();
+    let container = dir.path().join("container");
+    std::fs::create_dir_all(&container).unwrap();
+    std::fs::write(container.join("a.txt"), b"alpha").unwrap();
+
+    let sha_hex = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let verified_scratch = |manifest_path: &std::path::Path, manifest_sha: String| {
+        decode_record(
+            &json!({
+                "version": 1,
+                "host": crate::claims::hostname(),
+                "kind": "scratch",
+                "path": container.to_str().unwrap(),
+                "state": "kept",
+                "verification": "verified",
+                "purpose": "Review",
+                "next_owner": "task:sci-000001",
+                "cleanup_trigger": "After review",
+                "sha256": manifest_sha,
+                "manifest": manifest_path.to_str().unwrap(),
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+
+    // 1. Plain sha256sum lists (both hex-letter-leading and digit-leading lines) matching record.sha256.
+    for (name, body) in [
+        ("hex-leading.sha256", format!("{}  a.txt\n", "a".repeat(64))),
+        (
+            "digit-leading.sha256",
+            format!("{}  a.txt\n", "12345678".repeat(8)),
+        ),
+    ] {
+        let mpath = dir.path().join(name);
+        std::fs::write(&mpath, body.as_bytes()).unwrap();
+        let rec = verified_scratch(&mpath, sha_hex(body.as_bytes()));
+        let err = super::verify::preflight_with_task(&project, None, &rec, Some(&mpath))
+            .expect_err(&format!("{name} must be refused in preflight"));
+        assert_eq!(err.kind(), "retained_input", "{name}: {err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(
+                "unsupported historical manifest format; preserve and migrate it explicitly"
+            ),
+            "{name}: {msg}"
+        );
+        assert!(
+            msg.contains(mpath.to_str().unwrap()),
+            "{name} should name manifest path: {msg}"
+        );
+        assert!(
+            msg.contains("Manifest 1") && msg.contains("sha256sum"),
+            "{name} should state Manifest 1 requirement and sha256sum format: {msg}"
+        );
+        assert!(
+            msg.contains("docs/retention.md") && msg.contains("manual"),
+            "{name} should point to docs/retention.md and manual route: {msg}"
+        );
+    }
+
+    // 2. Invalid `version: 1` JSON manifests (unknown field and invalid member path) matching record.sha256.
+    for (name, body) in [
+        (
+            "invalid-v1-unknown-field.json",
+            r#"{"version":1,"files":["a.txt"]}"#,
+        ),
+        (
+            "invalid-v1-bad-member.json",
+            r#"{"version":1,"entries":[{"type":"file","path":"../escape","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#,
+        ),
+    ] {
+        let mpath = dir.path().join(name);
+        std::fs::write(&mpath, body.as_bytes()).unwrap();
+        let rec = verified_scratch(&mpath, sha_hex(body.as_bytes()));
+        let err = super::verify::preflight_with_task(&project, None, &rec, Some(&mpath))
+            .expect_err(&format!("{name} must be refused in preflight"));
+        assert_eq!(err.kind(), "retained_input", "{name}: {err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(
+                "unsupported historical manifest format; preserve and migrate it explicitly"
+            ),
+            "{name}: {msg}"
+        );
+        assert!(msg.contains(mpath.to_str().unwrap()), "{name}: {msg}");
+        assert!(
+            msg.contains("Manifest 1")
+                && msg.contains("docs/retention.md")
+                && msg.contains("manual"),
+            "{name}: {msg}"
+        );
+    }
+
+    // 3. `unknown` record (`sha256: null`) pointing to a plain sha256sum file or invalid v1 JSON.
+    let unhashed_path = dir.path().join("unknown-record.sha256");
+    std::fs::write(&unhashed_path, format!("{}  a.txt\n", "b".repeat(64))).unwrap();
+    let unknown_rec = decode_record(
+        &json!({
+            "version": 1,
+            "host": crate::claims::hostname(),
+            "kind": "scratch",
+            "path": container.to_str().unwrap(),
+            "state": "kept",
+            "verification": "unknown",
+            "purpose": "Review",
+            "next_owner": "task:sci-000001",
+            "cleanup_trigger": "After review",
+            "sha256": null,
+            "manifest": unhashed_path.to_str().unwrap(),
+            "verification_action": "Inspect retained directory"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let unknown_err =
+        super::verify::preflight_with_task(&project, None, &unknown_rec, Some(&unhashed_path))
+            .expect_err("unknown record with sha256sum manifest must refuse in preflight");
+    assert_eq!(unknown_err.kind(), "retained_input");
+    assert!(
+        unknown_err
+            .to_string()
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly")
+    );
+
+    // 4. Non-v1 JSON (`version: 2` and unversioned JSON) still refuses even when record.sha256 differs.
+    let mismatch_sha = "f".repeat(64);
+    for (name, body) in [
+        ("v2.json", r#"{"version":2,"entries":[]}"#),
+        ("unversioned.json", r#"{"host":"h","entries":[]}"#),
+    ] {
+        let mpath = dir.path().join(name);
+        std::fs::write(&mpath, body.as_bytes()).unwrap();
+        let rec = verified_scratch(&mpath, mismatch_sha.clone());
+        let err = super::verify::preflight_with_task(&project, None, &rec, Some(&mpath))
+            .expect_err(&format!("{name} must refuse in preflight"));
+        assert_eq!(err.kind(), "retained_input", "{name}: {err}");
+        assert!(
+            err.to_string().contains(
+                "unsupported historical manifest format; preserve and migrate it explicitly"
+            ),
+            "{name}: {err}"
+        );
+    }
+
+    // 5. Missing manifest file still defers to post-intent unknown observation.
+    let missing_path = dir.path().join("does-not-exist.json");
+    let rec_missing = verified_scratch(&missing_path, "c".repeat(64));
+    super::verify::preflight_with_task(&project, None, &rec_missing, Some(&missing_path)).unwrap();
+}
+
+#[test]
+fn inspect_reports_digest_mismatch_for_corrupted_non_json_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+    std::fs::write(dir.path().join("tasks/.config.toml"), "prefix = \"sci\"\n").unwrap();
+    let project = crate::repo::Project::open(dir.path()).unwrap();
+    let container = dir.path().join("container");
+    std::fs::create_dir_all(&container).unwrap();
+    std::fs::write(container.join("a.txt"), b"alpha").unwrap();
+
+    let genuine =
+        super::verify::manifest(&container, &mut super::verify::Metrics::default()).unwrap();
+    let mpath = dir.path().join("manifest.json");
+    std::fs::write(&mpath, &genuine.bytes).unwrap();
+
+    let rec = decode_record(
+        &json!({
+            "version": 1,
+            "host": crate::claims::hostname(),
+            "kind": "scratch",
+            "path": container.to_str().unwrap(),
+            "state": "kept",
+            "verification": "verified",
+            "purpose": "Review",
+            "next_owner": "task:sci-000001",
+            "cleanup_trigger": "After review",
+            "sha256": genuine.sha256,
+            "manifest": mpath.to_str().unwrap(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Corrupt the on-disk Manifest 1 file with non-JSON bytes and with invalid v1 JSON bytes.
+    for corrupted in [
+        b"corrupted non-json bytes\n".as_slice(),
+        br#"{"version":1,"corrupted":true}"#.as_slice(),
+    ] {
+        std::fs::write(&mpath, corrupted).unwrap();
+        // Preflight must not misclassify on-disk corruption (digest mismatch) as a historical format.
+        super::verify::preflight_with_task(&project, None, &rec, Some(&mpath)).unwrap();
+        // Inspection checks digest before parsing and reports previous manifest digest mismatch.
+        let obs = super::verify::inspect_with_task(
+            &project,
+            None,
+            &rec,
+            None,
+            Some(&mpath),
+            &mut super::verify::Metrics::default(),
+        )
+        .unwrap();
+        assert_eq!(obs.record.verification, "unknown");
+        let action = obs.record.verification_action.as_deref().unwrap();
+        assert!(
+            action.contains("previous manifest digest mismatch"),
+            "expected digest mismatch diagnostic, got: {action}"
+        );
+        assert!(
+            !action.contains("expected value"),
+            "must not surface raw JSON parse error: {action}"
+        );
+    }
+}

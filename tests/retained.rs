@@ -4491,3 +4491,447 @@ fn spaceless_resolution_validates_scope_and_preserves_transfer_admission() {
         assert_eq!(st["diagnostics"], json!([]), "{args:?}: {st}");
     }
 }
+
+#[test]
+fn transfer_and_checkpoint_refuse_plain_sha256sum_and_invalid_v1_manifests_before_intent() {
+    use sha2::{Digest, Sha256};
+
+    let sha_hex = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let f = checkpoint_fixture();
+    let to = f.json(&["add", "Receiver"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.json(&["start", &to]);
+
+    let container = f.dir.join("manual-scratch");
+    std::fs::create_dir_all(&container).unwrap();
+    std::fs::write(container.join("alpha.txt"), b"alpha payload").unwrap();
+    std::fs::write(container.join("beta.txt"), b"beta payload").unwrap();
+    let alpha_sha = sha_hex(b"alpha payload");
+    let beta_sha = sha_hex(b"beta payload");
+    let sha256sum_body = format!("{alpha_sha}  alpha.txt\n{beta_sha}  beta.txt\n");
+    let sha256sum_manifest = f.dir.join("manual-scratch.sha256");
+    std::fs::write(&sha256sum_manifest, sha256sum_body.as_bytes()).unwrap();
+    let sha256sum_digest = sha_hex(sha256sum_body.as_bytes());
+
+    let manual_item = json!({
+        "version": 1,
+        "host": host(),
+        "kind": "scratch",
+        "path": container.to_str().unwrap(),
+        "state": "kept",
+        "verification": "verified",
+        "purpose": "Manual sha256sum scratch",
+        "next_owner": format!("task:{}", f.id),
+        "cleanup_trigger": "After transfer",
+        "sha256": sha256sum_digest,
+        "manifest": sha256sum_manifest.to_str().unwrap(),
+    });
+    f.json(&["note", &f.id, &format!("retained: {manual_item}")]);
+
+    let head_before = f.basis();
+    let from_state_before = f.state();
+    let to_state_before = f.json(&["retained", "state", &to]);
+
+    // 1a. `tasks retained transfer` refuses before intent with zero side effects.
+    let tx_req = json!({
+        "version": 1,
+        "operation_id": format!("{:032x}", 901u64),
+        "host": host(),
+        "inputs": [
+            {"task": f.id, "basis": from_state_before["basis"]},
+            {"task": to, "basis": to_state_before["basis"]}
+        ],
+        "items": [from_state_before["items"][0]["identity"]],
+        "purpose": "Transfer manual scratch",
+        "cleanup_trigger": "After review"
+    });
+    let tx_path = f.request("tx-sha256sum.json", &tx_req);
+    let out_tx = f
+        .cmd()
+        .args([
+            "retained",
+            "transfer",
+            &f.id,
+            &to,
+            "--request",
+            tx_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_tx.status.code(), Some(1), "{out_tx:?}");
+    let err_tx: serde_json::Value = serde_json::from_slice(&out_tx.stderr).unwrap();
+    assert_eq!(err_tx["error"]["kind"], "retained_input", "{err_tx}");
+    let detail_tx = err_tx["error"]["detail"].as_str().unwrap();
+    assert!(
+        detail_tx
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly")
+            && detail_tx.contains(sha256sum_manifest.to_str().unwrap())
+            && detail_tx.contains("Manifest 1")
+            && detail_tx.contains("sha256sum")
+            && detail_tx.contains("docs/retention.md")
+            && detail_tx.contains("manual"),
+        "got: {detail_tx}"
+    );
+    assert_eq!(f.basis(), head_before, "transfer must not commit intent");
+    let from_after_tx = f.state();
+    assert_eq!(from_after_tx["operations"], json!([]));
+    assert_eq!(
+        from_after_tx["items"][0]["record"]["verification"],
+        "verified"
+    );
+    assert_eq!(f.json(&["retained", "state", &to])["operations"], json!([]));
+
+    // 1b. `tasks retained checkpoint` also refuses before intent with zero side effects.
+    let cp_req = checkpoint_request(&f, 902, json!([]));
+    let cp_path = f.request("cp-sha256sum.json", &cp_req);
+    let out_cp = f
+        .cmd()
+        .args([
+            "retained",
+            "checkpoint",
+            &f.id,
+            "--request",
+            cp_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_cp.status.code(), Some(1), "{out_cp:?}");
+    let err_cp: serde_json::Value = serde_json::from_slice(&out_cp.stderr).unwrap();
+    assert_eq!(err_cp["error"]["kind"], "retained_input", "{err_cp}");
+    let detail_cp = err_cp["error"]["detail"].as_str().unwrap();
+    assert!(
+        detail_cp
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly")
+            && detail_cp.contains(sha256sum_manifest.to_str().unwrap())
+            && detail_cp.contains("Manifest 1")
+            && detail_cp.contains("sha256sum")
+            && detail_cp.contains("docs/retention.md")
+            && detail_cp.contains("manual"),
+        "got: {detail_cp}"
+    );
+    assert_eq!(f.basis(), head_before, "checkpoint must not commit intent");
+    let from_after_cp = f.state();
+    assert_eq!(from_after_cp["operations"], json!([]));
+    assert_eq!(
+        from_after_cp["items"][0]["record"]["verification"],
+        "verified"
+    );
+
+    // 2. Invalid `version: 1` JSON manifest also refuses pre-intent on transfer and checkpoint.
+    let bad_v1_manifest = f.dir.join("invalid-v1.json");
+    let bad_v1_body = br#"{"version":1,"files":["alpha.txt"]}"#;
+    std::fs::write(&bad_v1_manifest, bad_v1_body).unwrap();
+    let bad_v1_id = f.json(&["add", "Invalid v1 sender"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.json(&["start", &bad_v1_id]);
+    let bad_v1_item = json!({
+        "version": 1,
+        "host": host(),
+        "kind": "scratch",
+        "path": container.to_str().unwrap(),
+        "state": "kept",
+        "verification": "verified",
+        "purpose": "Invalid v1 JSON manifest",
+        "next_owner": format!("task:{bad_v1_id}"),
+        "cleanup_trigger": "After transfer",
+        "sha256": sha_hex(bad_v1_body),
+        "manifest": bad_v1_manifest.to_str().unwrap(),
+    });
+    f.json(&["note", &bad_v1_id, &format!("retained: {bad_v1_item}")]);
+    let head_v1 = f.basis();
+    let v1_state = f.json(&["retained", "state", &bad_v1_id]);
+    let tx_v1 = json!({
+        "version": 1,
+        "operation_id": format!("{:032x}", 903u64),
+        "host": host(),
+        "inputs": [
+            {"task": bad_v1_id, "basis": v1_state["basis"]},
+            {"task": to, "basis": f.json(&["retained", "state", &to])["basis"]}
+        ],
+        "items": [v1_state["items"][0]["identity"]],
+        "purpose": "Transfer invalid v1",
+        "cleanup_trigger": "After review"
+    });
+    let tx_v1_path = f.request("tx-bad-v1.json", &tx_v1);
+    let out_v1 = f
+        .cmd()
+        .args([
+            "retained",
+            "transfer",
+            &bad_v1_id,
+            &to,
+            "--request",
+            tx_v1_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_v1.status.code(), Some(1), "{out_v1:?}");
+    let err_v1: serde_json::Value = serde_json::from_slice(&out_v1.stderr).unwrap();
+    assert_eq!(err_v1["error"]["kind"], "retained_input", "{err_v1}");
+    assert!(
+        err_v1["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly"),
+        "{err_v1}"
+    );
+    assert_eq!(f.basis(), head_v1);
+    assert_eq!(
+        f.json(&["retained", "state", &bad_v1_id])["operations"],
+        json!([])
+    );
+
+    // 3. `unknown` record (`manifest: null`) with a prior `verified` non-Manifest-1 note
+    //    must still resolve `verification_requirement` and refuse pre-intent on both commands.
+    let unknown_after_verified = json!({
+        "version": 1,
+        "host": host(),
+        "kind": "scratch",
+        "path": container.to_str().unwrap(),
+        "state": "kept",
+        "verification": "unknown",
+        "purpose": "Degraded after earlier failure",
+        "next_owner": format!("task:{}", f.id),
+        "cleanup_trigger": "After transfer",
+        "sha256": null,
+        "manifest": null,
+        "verification_action": "Re-verify retained directory"
+    });
+    f.json(&[
+        "note",
+        &f.id,
+        &format!("retained: {unknown_after_verified}"),
+    ]);
+    let head_unknown = f.basis();
+    let unk_state = f.state();
+    let tx_unk = json!({
+        "version": 1,
+        "operation_id": format!("{:032x}", 904u64),
+        "host": host(),
+        "inputs": [
+            {"task": f.id, "basis": unk_state["basis"]},
+            {"task": to, "basis": f.json(&["retained", "state", &to])["basis"]}
+        ],
+        "items": [unk_state["items"][0]["identity"]],
+        "purpose": "Transfer unknown with prior sha256sum",
+        "cleanup_trigger": "After review"
+    });
+    let tx_unk_path = f.request("tx-unk-prior.json", &tx_unk);
+    let out_tx_unk = f
+        .cmd()
+        .args([
+            "retained",
+            "transfer",
+            &f.id,
+            &to,
+            "--request",
+            tx_unk_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_tx_unk.status.code(), Some(1), "{out_tx_unk:?}");
+    let err_tx_unk: serde_json::Value = serde_json::from_slice(&out_tx_unk.stderr).unwrap();
+    assert_eq!(
+        err_tx_unk["error"]["kind"], "retained_input",
+        "{err_tx_unk}"
+    );
+    assert!(
+        err_tx_unk["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains(sha256sum_manifest.to_str().unwrap()),
+        "{err_tx_unk}"
+    );
+    assert_eq!(f.basis(), head_unknown);
+    assert_eq!(f.state()["operations"], json!([]));
+
+    let cp_unk = checkpoint_request(&f, 905, json!([]));
+    let cp_unk_path = f.request("cp-unk-prior.json", &cp_unk);
+    let out_cp_unk = f
+        .cmd()
+        .args([
+            "retained",
+            "checkpoint",
+            &f.id,
+            "--request",
+            cp_unk_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_cp_unk.status.code(), Some(1), "{out_cp_unk:?}");
+    let err_cp_unk: serde_json::Value = serde_json::from_slice(&out_cp_unk.stderr).unwrap();
+    assert_eq!(
+        err_cp_unk["error"]["kind"], "retained_input",
+        "{err_cp_unk}"
+    );
+    assert!(
+        err_cp_unk["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains(sha256sum_manifest.to_str().unwrap()),
+        "{err_cp_unk}"
+    );
+    assert_eq!(f.basis(), head_unknown);
+    assert_eq!(f.state()["operations"], json!([]));
+}
+
+#[test]
+fn corrupted_manifest_reports_digest_mismatch_and_pending_unsupported_manifest_reconciles() {
+    use sha2::{Digest, Sha256};
+
+    let sha_hex = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+
+    // 1. Corrupted on-disk Manifest 1 file (digest mismatch) reports `previous manifest digest mismatch`,
+    //    not raw JSON parse error or false historical-format preflight refusal.
+    let f = checkpoint_fixture();
+    let container = f.dir.join("corrupted-manifest-container");
+    std::fs::create_dir_all(&container).unwrap();
+    std::fs::write(container.join("a.txt"), b"alpha").unwrap();
+    let valid_manifest = serde_json::to_vec(&json!({
+        "version": 1,
+        "entries": [{"type": "file", "path": "a.txt", "sha256": sha_hex(b"alpha")}]
+    }))
+    .unwrap();
+    let off_manifest = f.dir.join("off-container-manifest.json");
+    std::fs::write(&off_manifest, &valid_manifest).unwrap();
+    let valid_item = json!({
+        "version": 1,
+        "host": host(),
+        "kind": "scratch",
+        "path": container.to_str().unwrap(),
+        "state": "kept",
+        "verification": "verified",
+        "purpose": "Valid Manifest 1 before corruption",
+        "next_owner": format!("task:{}", f.id),
+        "cleanup_trigger": "After review",
+        "sha256": sha_hex(&valid_manifest),
+        "manifest": off_manifest.to_str().unwrap(),
+    });
+    f.json(&["note", &f.id, &format!("retained: {valid_item}")]);
+
+    // Overwrite the recorded Manifest 1 file with non-JSON garbage on disk.
+    std::fs::write(&off_manifest, b"not-json-corrupted-bytes\n").unwrap();
+    let cp_res = checkpoint(&f, &checkpoint_request(&f, 910, json!([])));
+    assert_eq!(cp_res["outcome"], "accounted_unknown", "{cp_res}");
+    let state = f.state();
+    let action = state["items"][0]["record"]["verification_action"]
+        .as_str()
+        .unwrap();
+    assert!(
+        action.contains("previous manifest digest mismatch"),
+        "expected digest mismatch, got: {action}"
+    );
+    assert!(
+        !action.contains("expected value"),
+        "must not leak raw JSON parse error: {action}"
+    );
+
+    // 2. An already-pending operation whose participant carries a plain sha256sum manifest
+    //    still reconciles cleanly (non-deadlocking) into kept/unknown with the clearer diagnostic.
+    let r = checkpoint_fixture();
+    let pending_dir = r.dir.join("pending-sha256-dir");
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    std::fs::write(pending_dir.join("file.txt"), b"hello").unwrap();
+    let sha_list = format!("{}  file.txt\n", sha_hex(b"hello"));
+    let sha_list_path = r.dir.join("pending.sha256");
+    std::fs::write(&sha_list_path, sha_list.as_bytes()).unwrap();
+    let pending_item = json!({
+        "version": 1,
+        "host": host(),
+        "kind": "scratch",
+        "path": pending_dir.to_str().unwrap(),
+        "state": "kept",
+        "verification": "verified",
+        "purpose": "Manual sha256sum before preflight fix",
+        "next_owner": format!("task:{}", r.id),
+        "cleanup_trigger": "After reconcile",
+        "sha256": sha_hex(sha_list.as_bytes()),
+        "manifest": sha_list_path.to_str().unwrap(),
+    });
+    r.json(&["note", &r.id, &format!("retained: {pending_item}")]);
+
+    // Seed a valid pending checkpoint intent (simulating a task left pending by pre-fix binary).
+    let input_basis = r.state()["basis"].clone();
+    let op_id = format!("{:032x}", 911u64);
+    let orig_req = json!({
+        "version": 1,
+        "operation_id": op_id,
+        "host": host(),
+        "inputs": [{"task": r.id, "basis": input_basis}],
+        "declarations": []
+    });
+    let orig_req_bytes = serde_json::to_vec(&orig_req).unwrap();
+    let req_name = format!("retained-op-{op_id}.request.json");
+    let req_dir = r.records.join(format!("tasks/files/{}", r.id));
+    std::fs::create_dir_all(&req_dir).unwrap();
+    std::fs::write(req_dir.join(&req_name), &orig_req_bytes).unwrap();
+    let req_locator = json!({
+        "type": "attachment",
+        "task": r.id,
+        "name": req_name,
+        "sha256": sha_hex(&orig_req_bytes),
+    });
+    let intent_note = json!({
+        "version": 1,
+        "key": {"coordinator": r.id, "operation_id": op_id},
+        "phase": "intent",
+        "request": req_locator,
+        "input_bases": [{"task": r.id, "basis": input_basis}],
+        "host": host(),
+        "at": "2026-12-16T00:00:10Z",
+        "observer": null,
+        "outputs": {},
+        "diagnostics": []
+    });
+    let task_file = r.records.join(format!("tasks/{}.md", r.id));
+    let mut raw = std::fs::read_to_string(&task_file).unwrap();
+    raw.push_str(&format!(
+        "- 2026-12-16T00:00:10Z (fixture): attached: {req_name} ({} bytes)\n",
+        orig_req_bytes.len()
+    ));
+    raw.push_str(&format!(
+        "- 2026-12-16T00:00:10Z (fixture): retention operation: {intent_note}\n"
+    ));
+    let updated_line = raw
+        .lines()
+        .find(|l| l.starts_with("updated: "))
+        .unwrap()
+        .to_string();
+    raw = raw.replacen(&updated_line, "updated: 2026-12-16T00:00:10Z", 1);
+    std::fs::write(&task_file, raw).unwrap();
+    git(&r.records, &["add", "tasks"]);
+    git(&r.records, &["commit", "-qm", "seed pending intent"]);
+
+    let rec_req = json!({
+        "version": 1,
+        "operation": {"coordinator": r.id, "operation_id": op_id},
+        "reconciliation_id": format!("{:032x}", 912u64),
+        "inputs": [{"task": r.id, "basis": r.state()["basis"]}],
+        "reason": "Reconcile pending operation on unsupported manifest"
+    });
+    let rec_path = r.request("reconcile-sha256.json", &rec_req);
+    let rec_res = r.json(&[
+        "retained",
+        "reconcile",
+        &r.id,
+        "--request",
+        rec_path.to_str().unwrap(),
+    ]);
+    assert_eq!(rec_res["outcome"], "reconciled", "{rec_res}");
+    let rec_state = r.state();
+    assert_eq!(rec_state["items"][0]["record"]["state"], "kept");
+    assert_eq!(rec_state["items"][0]["record"]["verification"], "unknown");
+    let rec_action = rec_state["items"][0]["record"]["verification_action"]
+        .as_str()
+        .unwrap();
+    assert!(
+        rec_action
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly")
+            && rec_action.contains(sha_list_path.to_str().unwrap()),
+        "expected clear diagnostic on reconcile, got: {rec_action}"
+    );
+}
