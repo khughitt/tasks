@@ -370,13 +370,27 @@ fn main_checkout(dir: &Path, refuse: impl FnOnce(String) -> Error) -> Result<cra
 /// directory, so a worktree stored outside the checkout is still its code tree). A
 /// directory that does not exist cannot overlap.
 fn overlaps(dir: &Path, tree: &crate::link::GitTree, other: &Path) -> Result<bool> {
+    Ok(nests(dir, other)? || shares_repository(tree, other)?)
+}
+
+/// Whether `dir` (canonical, or absent under a canonical parent) contains `other` or lies
+/// inside it. An `other` that does not exist cannot.
+fn nests(dir: &Path, other: &Path) -> Result<bool> {
     if !other.try_exists()? {
         return Ok(false);
     }
     let other = other.canonicalize()?;
-    Ok(dir.starts_with(&other)
-        || other.starts_with(dir)
-        || crate::link::GitTree::of(&other)?.is_some_and(|theirs| theirs.common == tree.common))
+    Ok(dir.starts_with(&other) || other.starts_with(dir))
+}
+
+/// Whether `other` is in the repository of `tree`: the same common git directory, from
+/// any of its worktrees. An `other` that does not exist is in none.
+fn shares_repository(tree: &crate::link::GitTree, other: &Path) -> Result<bool> {
+    if !other.try_exists()? {
+        return Ok(false);
+    }
+    Ok(crate::link::GitTree::of(&other.canonicalize()?)?
+        .is_some_and(|theirs| theirs.common == tree.common))
 }
 
 /// Linked checkout (docs/project-operations.md): the checkout must be the main checkout of a git repository that
@@ -448,9 +462,10 @@ fn validate_checkout(
 /// Current contract (docs/project-operations.md): `root`, the checkout running `init --records`, must be the
 /// main checkout of a git repository that keeps no records in its working tree or index,
 /// overlapping no other registered project, and declared by no other prefix; the records
-/// directory `<records_root>/<prefix>` must lie outside its repository and outside every
-/// other registered project's tree (the same overlap rule, so a records root nested in
-/// another project's repository is refused). Returns that directory, canonical when it
+/// directory `<records_root>/<prefix>` must lie outside its repository, neither contain nor
+/// lie inside another registered project's root or records directory, and be in no other
+/// project's code repository. Projects may share one records root, and its repository.
+/// Returns that directory, canonical when it
 /// exists and otherwise under the canonical records root; a derived path that exists as
 /// a file is refused, and nothing is created here, so every refusal before `run` creates
 /// it leaves no trace. `run` has checked that `prefix` is valid, so it is one path
@@ -503,10 +518,12 @@ fn validate_records(
     } else {
         derived
     };
-    let identity = if exists { &derived } else { &records_root };
+    let records_tree = crate::link::GitTree::of(if exists { &derived } else { &records_root })?;
     if derived.starts_with(root)
         || root.starts_with(&derived)
-        || crate::link::GitTree::of(identity)?.is_some_and(|theirs| theirs.common == tree.common)
+        || records_tree
+            .as_ref()
+            .is_some_and(|theirs| theirs.common == tree.common)
     {
         return Err(Error::Config(format!(
             "--records {}: {} is in this checkout's repository; records must live outside \
@@ -522,11 +539,11 @@ fn validate_records(
             root.display()
         )));
     }
-    let mut taken: Vec<_> = crate::locations::scan_declared_checkouts(registry, prefix)
-        .strict()?
-        .into_iter()
+    let declared = crate::locations::scan_declared_checkouts(registry, prefix).strict()?;
+    let mut taken: Vec<_> = declared
+        .iter()
         .filter(|linked| linked.prefix != prefix && linked.checkout == root)
-        .map(|linked| linked.prefix)
+        .map(|linked| linked.prefix.clone())
         .collect();
     for (other, other_root) in &registry.projects {
         if other != prefix
@@ -546,11 +563,12 @@ fn validate_records(
     }
     // A repository nested in, or holding, another project's tree would be reached by the
     // walk up to that project's config before the pairing; one sharing a common git
-    // directory with it is the same repository (validate_checkout's overlap rule). The
-    // records directory obeys the same rule as the code checkout (`overlaps`): a records
-    // root nested inside another registered project's repository would put this
-    // project's records in a tree the walk reaches first, and its git queries would land
-    // in that project's repository when the records root is no repository of its own.
+    // directory with it is the same repository (validate_checkout's overlap rule). A
+    // records directory nested with another project's tree would likewise be reached by
+    // that walk first. The derived directory is compared, never the records root, which
+    // holds every sibling. Siblings share the records repository, so that repository is
+    // compared only with the other projects' code: a records root in a worktree of one,
+    // stored outside its checkout, would put these records in its history.
     for other in registry.projects.keys() {
         if other == prefix {
             continue;
@@ -560,12 +578,26 @@ fn validate_records(
             .into_iter()
             .chain(registry.records_dir(other));
         for dir in dirs {
-            if overlaps(root, &tree, dir)? || overlaps(identity, &tree, dir)? {
+            if overlaps(root, &tree, dir)? || nests(&derived, dir)? {
                 return refuse(format!(
                     "overlaps registered project {other} at {}",
                     dir.display()
                 ));
             }
+        }
+        // A linked project's root is its records, so its code is the checkout it declares.
+        let code = declared
+            .iter()
+            .find(|linked| linked.prefix == *other)
+            .map(|linked| linked.checkout.as_path())
+            .or_else(|| registry.project_root(other));
+        if let (Some(records_tree), Some(code)) = (&records_tree, code)
+            && shares_repository(records_tree, code)?
+        {
+            return refuse(format!(
+                "overlaps registered project {other} at {}",
+                code.display()
+            ));
         }
     }
     Ok(derived)

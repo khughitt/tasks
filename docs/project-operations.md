@@ -307,9 +307,12 @@ or refuses a commit, and check does not refresh or write the snapshot.
 Remove in-tree tasks/config from working tree and index before detached init;
 otherwise `records_in_tree` refuses. A staged removal with HEAD still tracking
 it is permitted so the removal commit can pass checks. Code main roots cannot
-overlap other projects or share their common git directory; the records root
-obeys the same rule, so a records root nested in another registered project's
-tree is refused. Init refuses a linked worktree, a records root that is a file,
+overlap other projects or share their common git directory. Projects may share one
+records root and its repository: the derived `<records-root>/<prefix>` is checked,
+not the root. It is refused when it contains or lies inside another registered
+project's root or records directory, or when it is in another project's code
+repository, including a worktree stored elsewhere.
+Init refuses a linked worktree, a records root that is a file,
 a derived path that exists as a file, a nonexistent records root and duplicate
 checkout declarations.
 

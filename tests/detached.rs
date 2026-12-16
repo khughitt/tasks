@@ -2878,3 +2878,107 @@ fn init_records_refuses_a_records_root_inside_another_registered_project() {
         "{detail}"
     );
 }
+
+#[test]
+fn init_records_admits_a_fresh_sibling_under_a_shared_records_root() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    // A linked project keeps its records in the shared repository too, so its registered
+    // root, unlike its checkout, is in the repository that holds the new records.
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    let sibling = l.records.join("sib");
+    assert!(!sibling.exists());
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let out = env.json(&code, &init_records("sib", &l.records));
+    assert_eq!(out["records"], sibling.display().to_string());
+    // The same command again, now that the directory exists, is the idempotent path.
+    env.json(&code, &init_records("sib", &l.records));
+    // A records root outside any repository is shared the same way.
+    let plain = l.base.join("plain-records");
+    std::fs::create_dir_all(&plain).unwrap();
+    for (prefix, name) in [("pla", "plain-a"), ("plb", "plain-b")] {
+        let code = repo(&l.home, &l.base, name);
+        env.json(&code, &init_records(prefix, &plain));
+    }
+}
+
+#[test]
+fn init_records_refuses_records_nested_in_a_siblings_records_directory() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let args = init_records("sib", &l.project);
+    let detail = fail_detail(&env, &code, &args, "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+    assert!(!l.project.join("sib").exists());
+    // The derived directory already existing changes nothing.
+    std::fs::create_dir_all(l.project.join("sib")).unwrap();
+    let detail = fail_detail(&env, &code, &args, "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn init_records_refuses_a_records_root_in_a_worktree_of_another_projects_code() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // An in-tree project, whose code repository is its registered root's.
+    let outer = repo(&l.home, &l.base, "outer");
+    env.json(&outer, &["init", "--prefix", "out"]);
+    // A linked project, whose code repository is only its checkout's.
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    for (code, prefix) in [(&outer, "out"), (&linked_code, "lnk")] {
+        // Stored outside the checkout, so containment alone misses it.
+        let worktree = l.base.join(format!("{prefix}-worktree"));
+        l.git(
+            code,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let args = init_records("det", &worktree);
+        let expected = format!("overlaps registered project {prefix}");
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&expected), "{detail}");
+        assert!(!worktree.join("det").exists());
+        std::fs::create_dir_all(worktree.join("det")).unwrap();
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&expected), "{detail}");
+    }
+}
