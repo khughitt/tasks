@@ -85,6 +85,24 @@ fn adopt_project(
     if let Some(dir) = registry.records_dir(old) {
         let renamed = crate::rename::target_records_dir(dir, new)?;
         if crate::rename::snapshot::present(&renamed.join(crate::repo::CONFIG_REL))? {
+            let canonical = renamed.canonicalize()?;
+            if !crate::registry::records_dir_matches_prefix(&canonical, new) {
+                let link = renamed
+                    .symlink_metadata()
+                    .ok()
+                    .is_some_and(|meta| meta.file_type().is_symlink());
+                let how = if link {
+                    "is a symlink to"
+                } else {
+                    "resolves to"
+                };
+                return Err(Error::Config(format!(
+                    "records entry {} {how} {}, whose name is not {new:?}; a pairing is \
+                     <records-root>/<prefix>",
+                    renamed.display(),
+                    canonical.display()
+                )));
+            }
             let project = crate::repo::Project::open(&renamed)?;
             if project.prefix == new
                 && (!crate::rename::snapshot::present(dir)?

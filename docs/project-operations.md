@@ -314,8 +314,8 @@ project's root or records directory, or when it is in another project's code
 repository, including a worktree stored elsewhere. Other entries of the same
 records root, in-tree and linked ones included, are not a conflict.
 Init refuses a linked worktree, a records root that is a file,
-a derived path that exists as a file, a nonexistent records root and duplicate
-checkout declarations.
+a derived path that exists as a file or a symlink whose target is broken or not
+named `<prefix>`, a nonexistent records root and duplicate checkout declarations.
 
 The records directory is `<records-root>/<prefix>`: the registry's `[records]`
 value's name is the prefix, and a key that is an alias instead of a live prefix

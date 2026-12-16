@@ -441,3 +441,45 @@ fn notices_and_register_cover_linked_and_in_tree_entries_and_quote_paths() {
         ln_code.to_str().unwrap()
     );
 }
+
+#[test]
+fn register_and_notices_refuse_a_symlinked_store_entry_with_another_name() {
+    let a = TestEnv::new();
+    let b = TestEnv::new();
+    let tree = Tree::new();
+    let anchor = tree.detached(&a, "aa");
+    let sib_code = tree.detached(&a, "sib");
+    a.json(&sib_code, &["add", "real task"]);
+    b.json(&anchor, &tree.init_args("aa"));
+
+    // Move sib's records outside the store under another directory name and symlink it back.
+    let elsewhere = tree.base.join("elsewhere");
+    fs::rename(tree.records.join("sib"), &elsewhere).unwrap();
+    // Keep [checkout] pointing at sib_code from the new directory.
+    let cfg = elsewhere.join("tasks/.config.toml");
+    let text = fs::read_to_string(&cfg).unwrap();
+    fs::write(&cfg, text.replace("../../code/sib", "../code/sib")).unwrap();
+    let entry = tree.records.join("sib");
+    std::os::unix::fs::symlink(&elsewhere, &entry).unwrap();
+
+    let before = registry_text(&b);
+    assert_eq!(notices(&b, &anchor), Vec::<Value>::new());
+
+    let registered = b.json(&anchor, &["register"]);
+    assert_eq!(registered["results"], serde_json::json!([]));
+    assert!(!tree.base.join("sib").exists());
+    assert_eq!(registry_text(&b), before);
+
+    let refused = b.cmd(&anchor).args(["register", "sib"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "validation");
+    let detail = error["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(
+        detail.contains(&elsewhere.display().to_string()),
+        "{detail}"
+    );
+    assert!(!tree.base.join("sib").exists());
+    assert_eq!(registry_text(&b), before);
+}
