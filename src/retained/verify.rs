@@ -829,6 +829,10 @@ fn looks_like_sha256sum_list(text: &str) -> bool {
     saw_line
 }
 
+fn sanitize_inline(s: &str) -> String {
+    s.replace(['\r', '\n', '\0'], " ")
+}
+
 fn describe_unsupported_manifest(
     bytes: &[u8],
     strict_json: Result<serde_json::Value>,
@@ -842,9 +846,19 @@ fn describe_unsupported_manifest(
             serde_json::Value::Object(map) => match map.get("version") {
                 None => "unversioned JSON object (missing integer \"version\": 1)".into(),
                 Some(ver) if ver.as_u64() != Some(1) => {
-                    format!("JSON with unsupported version {ver}")
+                    format!(
+                        "JSON with unsupported version {}",
+                        sanitize_inline(&ver.to_string())
+                    )
                 }
-                Some(_) => format!("invalid Manifest 1 JSON structure: {parse_err}"),
+                Some(_) => {
+                    let detail = sanitize_inline(&parse_err.to_string());
+                    if detail == "manifest structure" {
+                        "invalid Manifest 1 JSON structure".into()
+                    } else {
+                        format!("invalid Manifest 1 JSON structure: {detail}")
+                    }
+                }
             },
             serde_json::Value::Array(_) => "JSON array instead of a Manifest 1 object".into(),
             serde_json::Value::String(_) => "JSON string instead of a Manifest 1 object".into(),
@@ -853,7 +867,7 @@ fn describe_unsupported_manifest(
             serde_json::Value::Null => "JSON null instead of a Manifest 1 object".into(),
         },
         Err(strict_err) => {
-            let detail = strict_err.to_string();
+            let detail = sanitize_inline(&strict_err.to_string());
             if detail.contains("duplicate key ") {
                 return format!("JSON with {detail}");
             }

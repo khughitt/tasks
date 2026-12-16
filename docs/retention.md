@@ -104,11 +104,11 @@ or invalid `version: 1` manifest formats before `publish::intent` (`unsupported
 historical manifest format; preserve and migrate it explicitly`, naming the
 manifest path, observed format mismatch, and the adoption or manual custody
 route); historical formats never acquire `Manifest 1` authority by inference.
-On-disk corruption of a recorded `Manifest 1` file whose digest no longer
-matches the verified record's `sha256` reports `previous manifest digest
-mismatch` during inspection rather than a historical-format refusal, and missing
-or unreadable manifest files continue to defer to post-intent `unknown`
-observation. Paths are normalized relative
+Non-JSON or invalid `version: 1` on-disk corruption of a recorded `Manifest 1`
+file whose digest no longer matches the verified record's `sha256` reports
+`previous manifest digest mismatch` during inspection rather than a
+historical-format refusal, and missing or unreadable manifest files continue to
+defer to post-intent `unknown` observation. Paths are normalized relative
 components: no absolute/drive prefix, backslash, empty, dot or dot-dot components.
 Include hidden files, empty directories and literal links without following them.
 Sort by path and hash exact saved UTF-8 bytes. Duplicate paths, special/unreadable/

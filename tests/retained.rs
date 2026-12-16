@@ -4685,6 +4685,41 @@ fn transfer_and_checkpoint_refuse_plain_sha256sum_and_invalid_v1_manifests_befor
         json!([])
     );
 
+    let cp_v1 = json!({
+        "version": 1,
+        "operation_id": format!("{:032x}", 906u64),
+        "host": host(),
+        "inputs": [{"task": bad_v1_id, "basis": v1_state["basis"]}],
+        "declarations": []
+    });
+    let cp_v1_path = f.request("cp-bad-v1.json", &cp_v1);
+    let out_cp_v1 = f
+        .cmd()
+        .args([
+            "retained",
+            "checkpoint",
+            &bad_v1_id,
+            "--request",
+            cp_v1_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_cp_v1.status.code(), Some(1), "{out_cp_v1:?}");
+    let err_cp_v1: serde_json::Value = serde_json::from_slice(&out_cp_v1.stderr).unwrap();
+    assert_eq!(err_cp_v1["error"]["kind"], "retained_input", "{err_cp_v1}");
+    assert!(
+        err_cp_v1["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported historical manifest format; preserve and migrate it explicitly"),
+        "{err_cp_v1}"
+    );
+    assert_eq!(f.basis(), head_v1);
+    assert_eq!(
+        f.json(&["retained", "state", &bad_v1_id])["operations"],
+        json!([])
+    );
+
     // 3. `unknown` record (`manifest: null`) with a prior `verified` non-Manifest-1 note
     //    must still resolve `verification_requirement` and refuse pre-intent on both commands.
     let unknown_after_verified = json!({

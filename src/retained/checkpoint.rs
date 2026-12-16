@@ -181,12 +181,12 @@ fn inventory(
         }
     }
     let fresh = ctx.phase(id)?.is_none();
-    for record in records.values() {
+    for (identity, record) in &records {
         verify::preflight_record(
             ctx.project(id),
             &ctx.tasks[id],
             record,
-            known_kept.contains(&record.identity()),
+            known_kept.contains(identity),
         )?;
         let path = verify::current_path(ctx.project(id), &record.path)?;
         let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
