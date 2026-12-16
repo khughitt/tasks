@@ -3026,3 +3026,74 @@ fn init_records_refuses_a_worktree_of_a_relocating_projects_registered_code() {
     );
     assert!(!l.wt.join("sib").exists());
 }
+
+#[test]
+fn init_records_refuses_a_records_root_that_is_another_projects_checkout() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    // A detached project whose synced config declares a checkout this host has not
+    // adopted yet.
+    env.json(&l.code, &init_records("det", &l.records));
+    let next = repo(&l.home, &l.base, "next-code");
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("../../code\""), "{text}");
+    std::fs::write(&config, text.replace("../../code\"", "../../next-code\"")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    for (checkout, prefix) in [(&linked_code, "lnk"), (&next, "det")] {
+        let detail = fail_detail(&env, &code, &init_records("sib", checkout), "config");
+        assert!(
+            detail.contains(&format!("overlaps registered project {prefix}")),
+            "{detail}"
+        );
+        assert!(!checkout.join("sib").exists());
+    }
+}
+
+#[test]
+fn init_records_refuses_a_worktree_of_a_project_beside_it_under_the_records_root() {
+    for kind in ["in-tree", "linked", "detached"] {
+        let mut env = TestEnv::new();
+        let l = layout(&mut env, "det");
+        // A plain directory of checkouts named as the records root, holding a project's
+        // checkout and a worktree of it at the derived directory.
+        let source = l.base.join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        let other = repo(&l.home, &source, "other");
+        match kind {
+            "in-tree" => env.json(&other, &["init", "--prefix", "oth"]),
+            "detached" => env.json(&other, &init_records("oth", &l.records)),
+            _ => {
+                let records = l.records.join("oth");
+                std::fs::create_dir_all(&records).unwrap();
+                let checkout = other.to_str().unwrap();
+                env.json(
+                    &records,
+                    &["init", "--prefix", "oth", "--checkout", checkout],
+                )
+            }
+        };
+        let worktree = source.join("det");
+        let path = worktree.to_str().unwrap();
+        l.git(&other, &["worktree", "add", "-q", "-b", "side", path]);
+        let detail = fail_detail(&env, &l.code, &init_records("det", &source), "config");
+        assert!(
+            detail.contains("overlaps registered project oth"),
+            "{kind}: {detail}"
+        );
+        assert!(!worktree.join("tasks").exists(), "{kind}");
+    }
+}
