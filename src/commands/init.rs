@@ -51,24 +51,28 @@ pub fn run(
         }
     }
     super::reject_pending_operations(Some(&root), registry.canonical_prefix(&prefix))?;
+    // Resolve and validate the records root and derived entry before opening any target
+    // config (Project::open runs attachment recovery on its directory).
+    let resolved_records = records
+        .as_deref()
+        .map(|records_root| resolve_records_entry(&root, records_root, &prefix))
+        .transpose()?;
     // The registry is only mutated in memory here: `save` runs after `Project::init`, so
     // an init that fails leaves the registry exactly as it was.
     if force {
-        let derived = records
-            .as_ref()
-            .map(|records| root.join(records).join(&prefix));
-        validate_repointing_retirement(&registry, &prefix, &root, derived.as_deref())?;
+        let derived = resolved_records.as_ref().map(|r| r.derived.as_path());
+        validate_repointing_retirement(&registry, &prefix, &root, derived)?;
     }
-    if records.is_none() {
+    if resolved_records.is_none() {
         Project::refuse_detached_config(&root)?;
     }
     // Admit shared metadata against the proposed registration before scans or config writes.
-    let target = records
+    let target = resolved_records
         .as_ref()
-        .map(|r| root.join(r).join(&prefix))
-        .unwrap_or_else(|| root.clone());
+        .map(|r| r.derived.as_path())
+        .unwrap_or(&root);
     if target.join(crate::repo::CONFIG_REL).is_file() {
-        let project = Project::open(&target)?;
+        let project = Project::open(target)?;
         if project.prefix == prefix {
             let mut proposed = registry.clone();
             if force {
@@ -85,8 +89,8 @@ pub fn run(
             registry.displaced = proposed.displaced;
         }
     }
-    let records = match records {
-        Some(records_root) => Some(validate_records(&root, &records_root, &registry, &prefix)?),
+    let records = match resolved_records {
+        Some(resolved) => Some(validate_records(&root, resolved, &registry, &prefix)?),
         None => {
             reject_linked_destination(&root, &registry)?;
             None
@@ -137,7 +141,7 @@ pub fn run(
         // then the registry; a failed save puts the config back.
         Some(derived) => {
             let plan = Project::plan_detached(&derived, &prefix, &root, force)?;
-            registry.pair_records(&prefix, &derived);
+            registry.pair_records(&prefix, &derived)?;
             warnings.extend(registry.note_root_change(&prefix, previous, &today)?);
             let pred = if derived.join(crate::repo::CONFIG_REL).is_file() {
                 Project::open(&derived)?.predecessor
@@ -464,29 +468,24 @@ fn validate_checkout(
     Ok(checkout)
 }
 
-/// Current contract (docs/project-operations.md): `root`, the checkout running `init --records`, must be the
-/// main checkout of a git repository that keeps no records in its working tree or index,
-/// overlapping no other registered project, and declared by no other prefix; the records
-/// directory `<records_root>/<prefix>` must lie outside its repository, neither contain nor
-/// lie inside another registered project's root or records directory, and be in no other
-/// project's code repository. Projects may share one records root, and its repository.
-/// Returns that directory, canonical when it
-/// exists and otherwise under the canonical records root; a derived path that exists as
-/// a file is refused, and nothing is created here, so every refusal before `run` creates
-/// it leaves no trace. `run` has checked that `prefix` is valid, so it is one path
-/// component.
-fn validate_records(
+/// Validated records root and derived `<records-root>/<prefix>` entry, resolved without
+/// consulting the registry or opening any config file in the target directory.
+struct ResolvedRecords {
+    named: PathBuf,
+    records_root: PathBuf,
+    derived: PathBuf,
+    exists: bool,
+}
+
+/// Resolves `--records <records_root>` and validates `<records-root>/<prefix>` before any
+/// config open: refuses a nonexistent or non-directory records root, and a derived entry
+/// that is a file, a broken symlink (dangling or looping), or a symlink whose resolved
+/// target is not named `prefix`.
+fn resolve_records_entry(
     root: &Path,
     records_root: &Path,
-    registry: &Registry,
     prefix: &str,
-) -> Result<PathBuf> {
-    let refuse = |why: String| {
-        Err(Error::Config(format!(
-            "--records: {} {why}",
-            root.display()
-        )))
-    };
+) -> Result<ResolvedRecords> {
     let named = root.join(records_root);
     let records_root = match named.canonicalize() {
         Ok(dir) if dir.is_dir() => dir,
@@ -504,25 +503,112 @@ fn validate_records(
         }
         Err(error) => return Err(error.into()),
     };
+    let entry = records_root.join(prefix);
+    let symlink_meta = match entry.symlink_metadata() {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let is_symlink = symlink_meta
+        .as_ref()
+        .is_some_and(|meta| meta.file_type().is_symlink());
+    let exists = match std::fs::metadata(&entry) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(Error::Config(format!(
+                    "--records {}: {} exists and is not a directory",
+                    named.display(),
+                    entry.display()
+                )));
+            }
+            true
+        }
+        Err(error)
+            if is_symlink
+                && (matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) || error.raw_os_error() == Some(libc::ELOOP)) =>
+        {
+            let target = std::fs::read_link(&entry)?;
+            let reason = if error.raw_os_error() == Some(libc::ELOOP) {
+                "is a symlink loop to"
+            } else {
+                "is a dangling symlink to"
+            };
+            return Err(Error::Config(format!(
+                "--records {}: {} {reason} {}",
+                named.display(),
+                entry.display(),
+                target.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let derived = if exists {
+        let canonical = entry.canonicalize()?;
+        if !crate::registry::records_dir_matches_prefix(&canonical, prefix) {
+            let link = if is_symlink {
+                "is a symlink to"
+            } else {
+                "resolves to"
+            };
+            return Err(Error::Config(format!(
+                "--records {}: {} {link} {}, whose name is not {prefix:?}; a pairing is \
+                 <records-root>/<prefix>",
+                named.display(),
+                entry.display(),
+                canonical.display()
+            )));
+        }
+        canonical
+    } else {
+        entry
+    };
+    Ok(ResolvedRecords {
+        named,
+        records_root,
+        derived,
+        exists,
+    })
+}
+
+/// Current contract (docs/project-operations.md): `root`, the checkout running `init --records`, must be the
+/// main checkout of a git repository that keeps no records in its working tree or index,
+/// overlapping no other registered project, and declared by no other prefix; the records
+/// directory `<records_root>/<prefix>` must lie outside its repository, neither contain nor
+/// lie inside another registered project's root or records directory, and be in no other
+/// project's code repository. Projects may share one records root, and its repository.
+/// Returns that directory, canonical when it
+/// exists and otherwise under the canonical records root; a derived path that exists as
+/// a file, a broken symlink, or a symlink whose resolved target is not named `prefix`
+/// is refused by `resolve_records_entry` before any config is opened, and nothing is
+/// created here, so every refusal before `run` creates it leaves no trace. `run` has
+/// checked that `prefix` is valid, so it is one path component.
+fn validate_records(
+    root: &Path,
+    resolved: ResolvedRecords,
+    registry: &Registry,
+    prefix: &str,
+) -> Result<PathBuf> {
+    let ResolvedRecords {
+        named,
+        records_root,
+        derived,
+        exists,
+    } = resolved;
+    let refuse = |why: String| {
+        Err(Error::Config(format!(
+            "--records: {} {why}",
+            root.display()
+        )))
+    };
     let tree = main_checkout(root, |why| {
         Error::Config(format!("--records: {} {why}", root.display()))
     })?;
     // The derived directory need not exist yet; its nearest existing ancestor carries its
     // repository identity.
-    let derived = records_root.join(prefix);
-    let exists = derived.try_exists()?;
-    if exists && !derived.is_dir() {
-        return Err(Error::Config(format!(
-            "--records {}: {} exists and is not a directory",
-            named.display(),
-            derived.display()
-        )));
-    }
-    let derived = if exists {
-        derived.canonicalize()?
-    } else {
-        derived
-    };
     let records_tree = crate::link::GitTree::of(if exists { &derived } else { &records_root })?;
     if derived.starts_with(root)
         || root.starts_with(&derived)

@@ -222,7 +222,7 @@ pub fn run(
         // `adopt` moved the `[records]` key with its old value; a detached project's
         // records arrived under the new name, and the pairing follows them.
         if project.kind == crate::repo::Kind::Detached {
-            registry.pair_records(new, &project.records);
+            registry.pair_records(new, &project.records)?;
         }
         let today = crate::time::day(&crate::time::now()).to_string();
         out.warnings
@@ -255,6 +255,14 @@ fn classify_registry(
     if project.prefix != new || old == new {
         return Ok(Stage::Refuse(format!(
             "checkout prefix must be {new:?}, and source must differ"
+        )));
+    }
+    if project.kind == crate::repo::Kind::Detached
+        && !crate::registry::records_dir_matches_prefix(&project.records, new)
+    {
+        return Ok(Stage::Refuse(format!(
+            "records directory {} is not named {new:?}; a pairing is <records-root>/<prefix>",
+            project.records.display()
         )));
     }
     if let Some(live) = registry.aliases.get(old)

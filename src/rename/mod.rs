@@ -434,7 +434,7 @@ pub fn run(
         }
         // The key moved with `rename`; the value follows the directory, in the same save.
         if let Some(to) = &inventory.records_to {
-            registry.pair_records(&invocation.target, to);
+            registry.pair_records(&invocation.target, to)?;
         }
         let today = crate::time::day(&crate::time::now()).to_string();
         out.warnings

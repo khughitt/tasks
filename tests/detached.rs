@@ -3097,3 +3097,245 @@ fn init_records_refuses_a_worktree_of_a_project_beside_it_under_the_records_root
         assert!(!worktree.join("tasks").exists(), "{kind}");
     }
 }
+
+#[test]
+fn init_records_refuses_a_symlinked_records_entry_with_another_name() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // Register an existing project so projects.toml is present and must stay byte-identical.
+    let existing = repo(&l.home, &l.base, "existing");
+    env.json(&existing, &["init", "--prefix", "ext"]);
+    let before = registry_text(&env);
+
+    // Symlinked <records-root>/<prefix> pointing to a directory with another name.
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let entry = l.records.join("det");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+    let args = init_records("det", &l.records);
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!target.join("tasks").exists());
+    assert_eq!(registry_text(&env), before);
+
+    // Adding --force still refuses and leaves the registry untouched.
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    let detail = fail_detail(&env, &l.code, &forced, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!target.join("tasks").exists());
+    assert_eq!(registry_text(&env), before);
+
+    // Even when the target already holds a matching prefix config, nothing is written.
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    let cfg = target.join("tasks/.config.toml");
+    let cfg_text = "prefix = \"det\"\n";
+    std::fs::write(&cfg, cfg_text).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), cfg_text);
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A relative symlink resolving to the records root itself (named "records", not "det").
+    std::os::unix::fs::symlink(".", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(
+        detail.contains(&format!("is a symlink to {},", l.records.display())),
+        "{detail}"
+    );
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A dangling symlink at <records-root>/<prefix> refuses cleanly before any write.
+    std::os::unix::fs::symlink("../nowhere", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("../nowhere"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A symlink loop (ELOOP) refuses as config naming the symlink and its target.
+    std::os::unix::fs::symlink("det", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("symlink loop to det"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A dangling symlink traversing a regular file (ENOTDIR) refuses as config naming both.
+    let blocker = l.records.join("blocker");
+    std::fs::write(&blocker, "x\n").unwrap();
+    std::os::unix::fs::symlink("blocker/sub", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("blocker/sub"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    // Every later command still loads the untouched registry cleanly.
+    let projects = env.json(&existing, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn init_records_refuses_misnamed_symlink_before_opening_target() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let entry = l.records.join("det");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+    let args = init_records("det", &l.records);
+
+    // 1. Target holds a project on this host with a pending attach journal: init must refuse
+    // before Project::open can run attachment recovery and mutate the target.
+    #[cfg(debug_assertions)]
+    {
+        env.json(&target, &["init", "--prefix", "els"]);
+        let id = common::id_of(env.json(&target, &["add", "t"]));
+        let note_file = target.join("report.md");
+        std::fs::write(&note_file, b"payload").unwrap();
+        let stopped = env
+            .cmd(&target)
+            .env("TASKS_ATTACH_STOP_AFTER", "saved")
+            .args(["attach", &id, note_file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+        let published = target.join(format!("tasks/files/{id}/report.md"));
+        assert!(!published.exists());
+        let before_attach_refusal = registry_text(&env);
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&entry.display().to_string()), "{detail}");
+        assert!(detail.contains(&target.display().to_string()), "{detail}");
+        assert_eq!(registry_text(&env), before_attach_refusal);
+        assert!(
+            !published.exists(),
+            "refused init ran attachment recovery on symlink target"
+        );
+    }
+
+    // 2. Malformed TOML in the target config still refuses with the symlink error.
+    // Unregister `els` first so unrelated project scans in subtest 3 do not read the broken file.
+    #[cfg(debug_assertions)]
+    env.json(&target, &["unregister", "els"]);
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    std::fs::write(target.join("tasks/.config.toml"), "not valid = [\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+
+    // 3. Registered active prefix at another checkout + matching config in target:
+    // without --force, still refuses the symlink instead of suggesting --force;
+    // with --force and a retired target config, still refuses the symlink instead of retired_project.
+    let other_checkout = repo(&l.home, &l.base, "other-checkout");
+    env.json(&other_checkout, &["init", "--prefix", "det"]);
+    let before = registry_text(&env);
+    std::fs::write(target.join("tasks/.config.toml"), "prefix = \"det\"\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!detail.contains("--force"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    std::fs::write(
+        target.join("tasks/.config.toml"),
+        "prefix = \"det\"\n\n[retired]\nreason = \"done\"\nat = \"2026-12-01T00:00:00Z\"\n",
+    )
+    .unwrap();
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    let detail = fail_detail(&env, &l.code, &forced, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(registry_text(&env), before);
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_records_entry_with_another_name() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let id = common::id_of(env.json(&l.project, &["add", "first"]));
+    let renamed = id.replacen("det-", "dtx-", 1);
+
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    let old_task = l.project.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&old_task).unwrap();
+    std::fs::write(
+        target.join(format!("tasks/{renamed}.md")),
+        text.replacen(&id, &renamed, 1),
+    )
+    .unwrap();
+    let cfg = std::fs::read_to_string(l.project.join("tasks/.config.toml"))
+        .unwrap()
+        .replace("prefix = \"det\"", "prefix = \"dtx\"")
+        .replace("../../code", "../code");
+    std::fs::write(target.join("tasks/.config.toml"), cfg).unwrap();
+    std::fs::remove_dir_all(&l.project).unwrap();
+    let entry = l.records.join("dtx");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+    let before = registry_text(&env);
+    for args in [
+        &["rename", "det", "dtx", "--adopt", "--explain"][..],
+        &["rename", "det", "dtx", "--adopt"][..],
+    ] {
+        let detail = fail_detail(&env, &l.code, args, "config");
+        assert!(detail.contains(&entry.display().to_string()), "{detail}");
+        assert!(detail.contains(&target.display().to_string()), "{detail}");
+        assert_eq!(registry_text(&env), before);
+    }
+
+    // Running --adopt directly from the misnamed target directory (even without the
+    // symlink at <records-root>/dtx) also refuses before writing claims or the registry.
+    std::fs::remove_file(&entry).unwrap();
+    let explained = env.json(&target, &["rename", "det", "dtx", "--adopt", "--explain"]);
+    assert_eq!(explained["recovery"], "refuse", "{explained}");
+    let detail = fail_detail(
+        &env,
+        &target,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    let projects = env.json(&l.base, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn init_records_accepts_a_symlinked_records_root_and_same_named_entry() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let root_link = l.base.join("records-link");
+    std::os::unix::fs::symlink(&l.records, &root_link).unwrap();
+
+    // Symlinked records root with fresh (absent) entry, then idempotent rerun when present.
+    let out = env.json(&l.code, &init_records("det", &root_link));
+    assert_eq!(out["records"], l.project.display().to_string());
+    let out = env.json(&l.code, &init_records("det", &root_link));
+    assert_eq!(out["records"], l.project.display().to_string());
+    assert_eq!(env.json(&l.code, &["where"])["project"]["prefix"], "det");
+
+    // A symlinked entry whose resolved target keeps the prefix name still loads cleanly.
+    let alt = l.base.join("alt/sib");
+    std::fs::create_dir_all(&alt).unwrap();
+    std::os::unix::fs::symlink(&alt, l.records.join("sib")).unwrap();
+    let sibling_code = repo(&l.home, &l.base, "sibling-code");
+    let out = env.json(&sibling_code, &init_records("sib", &l.records));
+    assert_eq!(out["records"], alt.display().to_string());
+    assert_eq!(
+        env.json(&sibling_code, &["where"])["project"]["prefix"],
+        "sib"
+    );
+    let projects = env.json(&l.code, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
+}

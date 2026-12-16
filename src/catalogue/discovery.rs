@@ -118,13 +118,37 @@ impl Catalogue {
                 EntryState::Error(detail)
             } else {
                 let path = &paths[0];
-                match Project::open(path) {
-                    Ok(project) if project.prefix == prefix => EntryState::Read(Box::new(project)),
-                    Ok(project) => EntryState::Error(format!(
-                        "{}: directory prefix {prefix:?} disagrees with config prefix {:?}",
-                        path.display(),
-                        project.prefix
-                    )),
+                match path.canonicalize() {
+                    Ok(canonical)
+                        if !crate::registry::records_dir_matches_prefix(&canonical, &prefix) =>
+                    {
+                        let link = path
+                            .symlink_metadata()
+                            .ok()
+                            .is_some_and(|meta| meta.file_type().is_symlink());
+                        let how = if link {
+                            "is a symlink to"
+                        } else {
+                            "resolves to"
+                        };
+                        EntryState::Error(format!(
+                            "{}: {how} {}, whose name is not {prefix:?}; a pairing is \
+                             <records-root>/<prefix>",
+                            path.display(),
+                            canonical.display()
+                        ))
+                    }
+                    Ok(_) => match Project::open(path) {
+                        Ok(project) if project.prefix == prefix => {
+                            EntryState::Read(Box::new(project))
+                        }
+                        Ok(project) => EntryState::Error(format!(
+                            "{}: directory prefix {prefix:?} disagrees with config prefix {:?}",
+                            path.display(),
+                            project.prefix
+                        )),
+                        Err(error) => EntryState::Error(format!("{}: {error}", path.display())),
+                    },
                     Err(error) => EntryState::Error(format!("{}: {error}", path.display())),
                 }
             };
