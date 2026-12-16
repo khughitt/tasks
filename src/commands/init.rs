@@ -402,6 +402,50 @@ fn shares_repository(tree: &crate::link::GitTree, other: &Path) -> Result<bool> 
         .is_some_and(|theirs| theirs.common == tree.common))
 }
 
+/// Whether `records_root` (canonical) itself belongs to `tree`'s repository, including a
+/// bare-repository store whose root is not a working tree. Uses `--git-common-dir` without
+/// `--show-toplevel`, and treats any non-repository or broken git metadata on
+/// `records_root` as `false` (fail-closed, so an overlapping sibling refuses as `config`
+/// instead of surfacing an unrelated metadata error).
+fn records_root_shares_repository(
+    tree: &crate::link::GitTree,
+    records_root: &Path,
+) -> Result<bool> {
+    let output = match crate::git::at(records_root)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match records_root.metadata() {
+                Ok(_) => Ok(false),
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {
+                    Err(Error::Io(format!(
+                        "{} disappeared before git rev-parse could run in it",
+                        records_root.display()
+                    )))
+                }
+                Err(other) => Err(other.into()),
+            };
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !output.status.success() {
+        return Ok(false);
+    }
+    let Some(line) = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .find(|line| !line.is_empty())
+    else {
+        return Ok(false);
+    };
+    let Ok(common) = crate::link::path_from_git(line).canonicalize() else {
+        return Ok(false);
+    };
+    Ok(common == tree.common)
+}
+
 /// Linked checkout (docs/project-operations.md): the checkout must be the main checkout of a git repository that
 /// keeps no records, outside every registered project's tree, not containing this
 /// project, and declared by no other project.
@@ -652,10 +696,7 @@ fn validate_records(
             taken.join(" and ")
         )));
     }
-    let in_store_repository = match &records_tree {
-        Some(tree) => shares_repository(tree, &records_root)?,
-        None => false,
-    };
+    let mut in_store_repository: Option<bool> = None;
     // A repository nested in, or holding, another project's tree would be reached by the
     // walk up to that project's config before the pairing; one sharing a common git
     // directory with it is the same repository (validate_checkout's overlap rule). A
@@ -685,23 +726,41 @@ fn validate_records(
         };
         // Its code is the checkout it declares and its registered root, which differ for a
         // detached project whose relocation is pending here. Two roots are records instead:
-        // a linked project's, and that of an entry of this store (an in-tree one).
+        // a linked project's, and that of an entry of this store (an in-tree one inside a
+        // records root that itself shares this repository). Read the records root's
+        // repository lazily so a bare-repository store or broken root metadata never fails
+        // an init when no sibling root shares the derived directory's repository.
         let linked = declared.iter().find(|linked| linked.prefix == *other);
-        let declared_checkout = linked.map(|linked| linked.checkout.as_path());
-        let mut code = Vec::from_iter(declared_checkout);
+        if let Some(checkout) = linked.map(|linked| linked.checkout.as_path())
+            && shares_repository(records_tree, checkout)?
+        {
+            return refuse(format!(
+                "overlaps registered project {other} at {}",
+                checkout.display()
+            ));
+        }
         if let Some(other_root) = registry.project_root(other)
             && linked.is_none_or(|linked| linked.kind != crate::repo::Kind::Linked)
+            && shares_repository(records_tree, other_root)?
         {
-            let store_entry = in_store_repository && lies_inside(other_root, &records_root)?;
+            let store_entry = if registry.records_dir(other).is_none()
+                && lies_inside(other_root, &records_root)?
+            {
+                match in_store_repository {
+                    Some(value) => value,
+                    None => {
+                        let value = records_root_shares_repository(records_tree, &records_root)?;
+                        in_store_repository = Some(value);
+                        value
+                    }
+                }
+            } else {
+                false
+            };
             if !store_entry {
-                code.push(other_root);
-            }
-        }
-        for dir in code {
-            if shares_repository(records_tree, dir)? {
                 return refuse(format!(
                     "overlaps registered project {other} at {}",
-                    dir.display()
+                    other_root.display()
                 ));
             }
         }

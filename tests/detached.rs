@@ -3339,3 +3339,190 @@ fn init_records_accepts_a_symlinked_records_root_and_same_named_entry() {
     let projects = env.json(&l.code, &["projects"]);
     assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn init_records_reads_records_root_repository_lazily_for_bare_and_broken_stores() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let seed = repo(&l.home, &l.base, "seed");
+
+    // 1. Bare-container layout: store/.git points at store/.bare, with each project's
+    // records in a worktree of it.
+    let container = l.base.join("bare-container");
+    std::fs::create_dir_all(&container).unwrap();
+    let bare_inner = container.join(".bare");
+    l.git(
+        &l.base,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            bare_inner.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(container.join(".git"), "gitdir: ./.bare\n").unwrap();
+    for branch in ["pa", "pb", "lnk", "cit", "ccl", "cp"] {
+        let wt = container.join(branch);
+        l.git(
+            &bare_inner,
+            &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()],
+        );
+    }
+    let code_a = repo(&l.home, &l.base, "code-a");
+    let code_b = repo(&l.home, &l.base, "code-b");
+    let code_lnk = repo(&l.home, &l.base, "code-lnk");
+    let code_ccl = repo(&l.home, &l.base, "code-ccl");
+    let code_cp = repo(&l.home, &l.base, "code-cp");
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    // Idempotent rerun for an already paired project in the bare-container store.
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    // A linked sibling and a second detached project in the same bare-container store.
+    env.json(
+        &container.join("lnk"),
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            code_lnk.to_str().unwrap(),
+        ],
+    );
+    let out = env.json(&code_b, &init_records("pb", &container));
+    assert_eq!(out["records"], container.join("pb").display().to_string());
+    // An in-tree worktree sibling and a config-less linked worktree sibling in the same
+    // bare-container store are store entries too, not raw git errors.
+    env.json(&container.join("cit"), &["init", "--prefix", "cit"]);
+    env.json(
+        &container.join("ccl"),
+        &[
+            "init",
+            "--prefix",
+            "ccl",
+            "--checkout",
+            code_ccl.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(container.join("ccl/tasks/.config.toml")).unwrap();
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    let out = env.json(&code_cp, &init_records("cp", &container));
+    assert_eq!(out["records"], container.join("cp").display().to_string());
+
+    // 2. Plain bare repository as the records root, holding worktrees at <root>/<prefix>,
+    // including in-tree and config-less linked worktree siblings.
+    let plain_bare = l.base.join("plain-bare");
+    l.git(
+        &l.base,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            plain_bare.to_str().unwrap(),
+        ],
+    );
+    for branch in ["pc", "bit", "bcl", "bp"] {
+        let wt = plain_bare.join(branch);
+        l.git(
+            &plain_bare,
+            &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()],
+        );
+    }
+    let pc_wt = plain_bare.join("pc");
+    let code_c = repo(&l.home, &l.base, "code-c");
+    let out = env.json(&code_c, &init_records("pc", &plain_bare));
+    assert_eq!(out["records"], pc_wt.display().to_string());
+    env.json(&plain_bare.join("bit"), &["init", "--prefix", "bit"]);
+    let code_bcl = repo(&l.home, &l.base, "code-bcl");
+    env.json(
+        &plain_bare.join("bcl"),
+        &[
+            "init",
+            "--prefix",
+            "bcl",
+            "--checkout",
+            code_bcl.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(plain_bare.join("bcl/tasks/.config.toml")).unwrap();
+    let code_bp = repo(&l.home, &l.base, "code-bp");
+    let out = env.json(&code_bp, &init_records("bp", &plain_bare));
+    assert_eq!(out["records"], plain_bare.join("bp").display().to_string());
+
+    // 3. Records root with a broken .git gitfile while <root>/<prefix> is its own
+    // standalone repository (and beside an in-tree sibling in its own repository).
+    let broken = l.base.join("broken-store");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nonexistent/orphan\n").unwrap();
+    let it_dir = repo(&l.home, &broken, "it");
+    env.json(&it_dir, &["init", "--prefix", "it"]);
+    let pd_dir = repo(&l.home, &broken, "pd");
+    let code_d = repo(&l.home, &l.base, "code-d");
+    let out = env.json(&code_d, &init_records("pd", &broken));
+    assert_eq!(out["records"], pd_dir.display().to_string());
+
+    // 4. Negative guard: under a broken-.git records root, a worktree of a relocating
+    // detached project's registered code checkout inside that root still refuses with
+    // config overlap rather than querying the broken records root and failing with io.
+    let reloc_code = repo(&l.home, &broken, "reloc-code");
+    env.json(&reloc_code, &init_records("rel", &l.records));
+    let rel_cfg = l.records.join("rel/tasks/.config.toml");
+    let rel_text = std::fs::read_to_string(&rel_cfg).unwrap();
+    let next_code = repo(&l.home, &l.base, "reloc-next");
+    std::fs::write(
+        &rel_cfg,
+        rel_text.replace(
+            rel_text
+                .lines()
+                .find(|line| line.starts_with("path = "))
+                .unwrap(),
+            &format!("path = {:?}", next_code.display().to_string()),
+        ),
+    )
+    .unwrap();
+    let pe_wt = broken.join("pe");
+    l.git(
+        &reloc_code,
+        &["worktree", "add", "-q", "-b", "pe", pe_wt.to_str().unwrap()],
+    );
+    let code_e = repo(&l.home, &l.base, "code-e");
+    let detail = fail_detail(&env, &code_e, &init_records("pe", &broken), "config");
+    assert!(
+        detail.contains("overlaps registered project rel"),
+        "{detail}"
+    );
+    assert!(!pe_wt.join("tasks").exists());
+
+    // 5. Under a broken-.git records root (orphaned gitfile, empty .git dir, or corrupt
+    // gitfile), a worktree of a standalone in-tree sibling inside that root refuses with
+    // config overlap rather than worktree_orphaned or io.
+    let pf_wt = broken.join("pf");
+    l.git(
+        &it_dir,
+        &["worktree", "add", "-q", "-b", "pf", pf_wt.to_str().unwrap()],
+    );
+    let code_f = repo(&l.home, &l.base, "code-f");
+    let marker = broken.join(".git");
+    for kind in ["orphaned", "empty-dir", "corrupt"] {
+        if marker.is_dir() {
+            std::fs::remove_dir(&marker).unwrap();
+        } else if marker.exists() {
+            std::fs::remove_file(&marker).unwrap();
+        }
+        match kind {
+            "orphaned" => std::fs::write(&marker, "gitdir: /nonexistent/orphan\n").unwrap(),
+            "empty-dir" => std::fs::create_dir(&marker).unwrap(),
+            "corrupt" => std::fs::write(&marker, "not a valid gitfile\n").unwrap(),
+            _ => unreachable!(),
+        }
+        let detail = fail_detail(&env, &code_f, &init_records("pf", &broken), "config");
+        assert!(
+            detail.contains("overlaps registered project it"),
+            "{kind}: {detail}"
+        );
+        assert!(!pf_wt.join("tasks").exists(), "{kind}");
+    }
+}
