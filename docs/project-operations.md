@@ -312,7 +312,9 @@ records root and its repository: the derived `<records-root>/<prefix>` is checke
 not the root. It is refused when it contains or lies inside another registered
 project's root or records directory, or when it is in another project's code
 repository, including a worktree stored elsewhere. Other entries of the same
-records root, in-tree and linked ones included, are not a conflict.
+records root, in-tree and linked ones included, are not a conflict unless an
+in-tree entry shares the derived directory's repository as a separate worktree
+when the records root itself is not in that repository.
 Init refuses a linked worktree, a records root that is a file,
 a derived path that exists as a file or a symlink whose target is broken or not
 named `<prefix>`, a nonexistent records root and duplicate checkout declarations.
