@@ -311,7 +311,8 @@ overlap other projects or share their common git directory. Projects may share o
 records root and its repository: the derived `<records-root>/<prefix>` is checked,
 not the root. It is refused when it contains or lies inside another registered
 project's root or records directory, or when it is in another project's code
-repository, including a worktree stored elsewhere.
+repository, including a worktree stored elsewhere. Other entries of the same
+records root, in-tree and linked ones included, are not a conflict.
 Init refuses a linked worktree, a records root that is a file,
 a derived path that exists as a file, a nonexistent records root and duplicate
 checkout declarations.

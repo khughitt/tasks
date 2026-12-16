@@ -383,6 +383,11 @@ fn nests(dir: &Path, other: &Path) -> Result<bool> {
     Ok(dir.starts_with(&other) || other.starts_with(dir))
 }
 
+/// Whether `dir` is inside `holder` (canonical). A `dir` that does not exist is not.
+fn lies_inside(dir: &Path, holder: &Path) -> Result<bool> {
+    Ok(dir.try_exists()? && dir.canonicalize()?.starts_with(holder))
+}
+
 /// Whether `other` is in the repository of `tree`: the same common git directory, from
 /// any of its worktrees. An `other` that does not exist is in none.
 fn shares_repository(tree: &crate::link::GitTree, other: &Path) -> Result<bool> {
@@ -585,19 +590,24 @@ fn validate_records(
                 ));
             }
         }
-        // A linked project's root is its records, so its code is the checkout it declares.
-        let code = declared
-            .iter()
-            .find(|linked| linked.prefix == *other)
-            .map(|linked| linked.checkout.as_path())
-            .or_else(|| registry.project_root(other));
-        if let (Some(records_tree), Some(code)) = (&records_tree, code)
-            && shares_repository(records_tree, code)?
-        {
-            return refuse(format!(
-                "overlaps registered project {other} at {}",
-                code.display()
-            ));
+        let Some(records_tree) = &records_tree else {
+            continue;
+        };
+        // Its code is its registered root and the checkout it declares, which differ for a
+        // detached project whose relocation is pending here. A linked project's root is its
+        // records; so is the root of any entry of this store, such as an in-tree one.
+        let linked = declared.iter().find(|linked| linked.prefix == *other);
+        let registered_root = registry
+            .project_root(other)
+            .filter(|_| linked.is_none_or(|linked| linked.kind != crate::repo::Kind::Linked));
+        let declared_checkout = linked.map(|linked| linked.checkout.as_path());
+        for code in registered_root.into_iter().chain(declared_checkout) {
+            if !lies_inside(code, &records_root)? && shares_repository(records_tree, code)? {
+                return refuse(format!(
+                    "overlaps registered project {other} at {}",
+                    code.display()
+                ));
+            }
         }
     }
     Ok(derived)

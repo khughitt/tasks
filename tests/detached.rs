@@ -2906,6 +2906,12 @@ fn init_records_admits_a_fresh_sibling_under_a_shared_records_root() {
     assert_eq!(out["records"], sibling.display().to_string());
     // The same command again, now that the directory exists, is the idempotent path.
     env.json(&code, &init_records("sib", &l.records));
+    // Nor is the linked project's root code when another directory of that repository is
+    // the records root.
+    let other_store = l.records.join("other-store");
+    std::fs::create_dir_all(&other_store).unwrap();
+    let code = repo(&l.home, &l.base, "other-code");
+    env.json(&code, &init_records("oth", &other_store));
     // A records root outside any repository is shared the same way.
     let plain = l.base.join("plain-records");
     std::fs::create_dir_all(&plain).unwrap();
@@ -2913,6 +2919,24 @@ fn init_records_admits_a_fresh_sibling_under_a_shared_records_root() {
         let code = repo(&l.home, &l.base, name);
         env.json(&code, &init_records(prefix, &plain));
     }
+}
+
+#[test]
+fn init_records_admits_a_sibling_beside_an_in_tree_entry_of_the_store() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // An in-tree entry has no code checkout: its root is a records directory of the
+    // store, so sharing the store's repository with it is no conflict.
+    let entry = l.records.join("ent");
+    std::fs::create_dir_all(&entry).unwrap();
+    env.json(&entry, &["init", "--prefix", "ent"]);
+    let args = init_records("det", &l.records);
+    env.json(&l.code, &args);
+    env.json(&l.code, &args);
+    // Nor is an entry whose config is gone, which no longer declares its kind.
+    std::fs::remove_file(entry.join("tasks/.config.toml")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    env.json(&code, &init_records("sib", &l.records));
 }
 
 #[test]
@@ -2981,4 +3005,24 @@ fn init_records_refuses_a_records_root_in_a_worktree_of_another_projects_code() 
         let detail = fail_detail(&env, &l.code, &args, "config");
         assert!(detail.contains(&expected), "{detail}");
     }
+}
+
+#[test]
+fn init_records_refuses_a_worktree_of_a_relocating_projects_registered_code() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    // The synced config names the checkout's next place; this host's registry still names
+    // the live one, whose repository is that project's code all the same.
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("../../code\""), "{text}");
+    std::fs::write(&config, text.replace("../../code\"", "../../moved\"")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let detail = fail_detail(&env, &code, &init_records("sib", &l.wt), "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+    assert!(!l.wt.join("sib").exists());
 }
