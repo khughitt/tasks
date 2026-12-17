@@ -463,7 +463,7 @@ In this order:
    retry wrote as [SKILL.md §4](SKILL.md#4-commit-per-touched-project) says. Never push.
    In the persistent-storage case, account for the ledger and report as retained items
    instead.
-5. **Publish** as `whole` under [Publication](SKILL.md#publication). Use the
+5. **Publish** as `whole` under [Publication](SKILL.md#publication). Use `filters: []`,
    finalized report time, owner, original snapshot and exact ledger and report
    references. Count the original pool as eligible and selected. Count only
    final judgments. Break down `skipped`, `left`, `pending` and `unwritten` as

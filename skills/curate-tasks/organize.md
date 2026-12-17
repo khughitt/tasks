@@ -144,7 +144,8 @@ scoping to their usual workflows.
    sampled maintenance and their reasons. Leave stale closures to sampled
    maintenance. Leave new lanes, splits and moves for a separate decision.
 6. **Publish** under [Publication](SKILL.md#publication) as `organize`.
-   Save the tag in filters and count eligible local leaves after filtering,
+   Use `filters: ["tag:<name>"]` for `--tag <name>`, otherwise `filters: []`.
+   Count eligible local leaves after filtering,
    leaves selected for consideration and those actually assessed. Explain
    narrowing and failed revalidation. Record verified membership changes
    apart from proposals and skipped edits, including partial group writes.

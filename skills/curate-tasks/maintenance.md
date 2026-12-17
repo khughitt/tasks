@@ -156,8 +156,10 @@ scope pass.
 
 Commit the touched records under [§4](SKILL.md#4-commit-per-touched-project).
 
-Finish with [Publication](SKILL.md#publication) for `sample`. Keep the seed,
-limit and age rule in filters. Count revalidation skips as skipped, excluded
+Finish with [Publication](SKILL.md#publication) for `sample`. Use `filters: []`.
+Keep the seed, limit and seven-day age rule with the flagged exception
+in `coverage.native`. They describe the draw. Obs treats a nonempty
+filter as a further restriction on activity. Count revalidation skips as skipped, excluded
 from judged. Preserve each reason. Report projects with no judgment only
 in the summary. Retain the local draw and actual outcomes, including flag
 removal and note-free keeps, in native coverage and verdicts.
