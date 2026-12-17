@@ -1,16 +1,16 @@
 ---
-name: curate
+name: curate-tasks
 description: Use when asked to curate the task corpus, organize unparented tasks in one project, or run or resume a whole-project curation sweep.
 ---
 
-# curate
+# curate-tasks
 
 Choose the procedure from the invocation. Each mode uses the root and commit rules below.
 
-- `/curate --organize [--project <prefix>] [--tag <tag>]` follows [organize.md](organize.md).
-- `/curate [n] [--project <prefix> | --group <name> | --all-projects]` follows
+- `/curate-tasks --organize [--project <prefix>] [--tag <tag>]` follows [organize.md](organize.md).
+- `/curate-tasks [n] [--project <prefix> | --group <name> | --all-projects]` follows
   [maintenance.md](maintenance.md). The default sample is three tasks from the current project.
-- `/curate --all [--project <prefix>]` and `/curate --resume <sweep-task>` follow
+- `/curate-tasks --all [--project <prefix>]` and `/curate-tasks --resume <sweep-task>` follow
   [sweep.md](sweep.md) with the verdicts in [maintenance.md](maintenance.md).
 
 Decayed tasks (dropped and tagged `decayed`) are outside every mode, a sweep included:

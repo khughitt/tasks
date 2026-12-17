@@ -1,10 +1,10 @@
-# curate: the whole-project sweep
+# curate-tasks: the whole-project sweep
 
 A sweep gives every eligible open task of one project exactly one verdict, closes the
 stale and duplicate ones itself, and ends in one report. It is started by hand:
 
-    /curate --all [--project <prefix>]
-    /curate --resume <sweep-task>
+    /curate-tasks --all [--project <prefix>]
+    /curate-tasks --resume <sweep-task>
 
 The [shared rules](SKILL.md) and [maintenance procedure](maintenance.md) hold unless this file says otherwise: the verdicts
 and per-task steps (§3), and
@@ -21,7 +21,7 @@ tasks the snapshot printed; the **ledger** is the snapshot file the controller f
 Fix the root once, before anything else, and run every later `tasks` command, and every
 command in a worker brief, as `tasks -C <swept root> ...`:
 
-- `/curate --all` with no project: apply the unscoped rule of [SKILL.md §2](SKILL.md#2-one-root-per-task)
+- `/curate-tasks --all` with no project: apply the unscoped rule of [SKILL.md §2](SKILL.md#2-one-root-per-task)
   (`tasks where`). Then run `tasks resolve <prefix>` for the prefix `where` printed; if
   the canonical path (`realpath`) of the root §2 chose is not that of the result's
   `root`, the session is in a code worktree: stop and ask the user to rerun from the
@@ -48,7 +48,7 @@ task is not reused: its output references would pile up across sweeps.
 
 - Add `--tag curation` only when the `[tags]` table of the project's config (the
   `entry.config` path in `tasks resolve <prefix>`) has a `curation` key.
-- The body says the task runs curate's whole-project sweep, that process is `direct`
+- The body says the task runs curate-tasks’ whole-project sweep, that process is `direct`
   because this file fixes the procedure, and where the ledger and report live.
 - Start it before the snapshot: a started task is `doing` and so is never in its own
   pool.
@@ -219,7 +219,7 @@ these five rules:
 1. **Closures before rewording.** Settle duplicates and stale tasks first; reword
    second.
 2. **Deeper evidence where owed**, as the next section says.
-3. **One verdict** from curate's set (`keep`, `refined`, `stale`, `duplicate`,
+3. **One verdict** from curate-tasks’ set (`keep`, `refined`, `stale`, `duplicate`,
    `decision`, `decompose`), narrowed for ideas as [Ideas](#ideas) says, acted on as
    [Closing stale and duplicate tasks](closure.md) and
    maintenance.md §3 steps 5 and 6 say.
@@ -396,7 +396,7 @@ task with the next cluster — or `cross-cluster pass and Close` when `0` rows l
 verdict — as its next step:
 
     tasks -C <swept root> note <sweep-id> "sweep: session <n>; clusters <first>-<last>[; first-cluster tokens <count, or unknown>]; tokens <count, or unknown>"
-    tasks -C <swept root> park <sweep-id> "Run /curate --resume <sweep-id>: next cluster <nn>-<slug>, <k> rows without a verdict"
+    tasks -C <swept root> park <sweep-id> "Run /curate-tasks --resume <sweep-id>: next cluster <nn>-<slug>, <k> rows without a verdict"
 
 In the persistent-storage case, account for the ledger as a retained item at the park.
 
@@ -472,7 +472,7 @@ At the report path. Its sections, in this order:
   [Closing stale and duplicate tasks](closure.md)
   defines them (from the row's `undo:` record). Closures of tasks carrying the user's
   words (origin `user` or `mixed`, read as that section reads it) come first.
-- **Decisions left to the user**, grouped as curate's
+- **Decisions left to the user**, grouped as curate-tasks’
   [summary](maintenance.md#summary-to-the-human) groups them, with the guarded closures
   (including `not in pool`), and the relayed pending proposals.
 - **Left for a scope pass and unwritten:** the unreviewed ideas, the reviewed ideas the
