@@ -5,7 +5,7 @@ use crate::attachments::blob::remote::{RcloneClient, check_encrypted_quota_admis
 use crate::error::{Error, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -106,6 +106,28 @@ impl<'a> Remote<'a> {
 
     pub(super) fn list_capture(&self, capture: &str) -> Result<Inventory> {
         self.list_matching(Some([manifest_name(capture), bundle_name(capture)]))
+    }
+
+    /// Names of the namespace's objects that Drive still holds in trash.
+    pub(super) fn list_trash(&self) -> Result<BTreeSet<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Entry {
+            name: String,
+        }
+        let bytes = self.output(
+            self.client.command().args([
+                "lsjson",
+                "--no-modtime",
+                "--no-mimetype",
+                "--drive-trashed-only=true",
+                self.namespace,
+            ]),
+            "list trashed backup objects",
+        )?;
+        let entries: Vec<Entry> = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("malformed trashed backup listing"))?;
+        Ok(entries.into_iter().map(|entry| entry.name).collect())
     }
 
     fn list_matching(&self, names: Option<[String; 2]>) -> Result<Inventory> {

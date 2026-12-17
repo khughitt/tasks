@@ -173,7 +173,8 @@ remote = "records-crypt:records-backup"
 quota_remote = "drive"
 rclone_config = "/path/to/host-local/rclone.conf"
 reserve_bytes = 107374182400
-capacity_bytes = 4294967296
+capacity_bytes = 34359738368
+rolling_retention = true
 
 [refs]
 "refs/tags/historical-document" = "0123456789abcdef0123456789abcdef01234567"
@@ -216,19 +217,25 @@ until the named candidate is reconciled. If there is an unresolved orphan, dupli
 object, stop the timer and reconcile the named objects and custody record
 before resuming uploads.
 
-Retention targets seven verified captures and allows one incoming capture.
-The capacity ceiling counts encrypted live objects, the incoming objects,
-and previously deleted objects still charged to Drive trash. Set
-`prune_capture = "<capture identifier>"` outside the `[refs]` table only for
-a specific older verified capture named by an active grant. Before pruning,
-the runner verifies the current capture and checks that the named pair falls
-outside the seven newest. Deletion moves only that manifest and bundle to
-trash. An interrupted deletion blocks further writes. Reconcile the recorded
-deletion with both visible objects and Drive trash before changing custody
-state. Keep conservatively charged bytes in that record until the provider
-confirms their release. If no grant or capacity is available, retain the
-verified copies and stop new uploads at the ceiling. To pause the job,
-disable and stop the timer and stop any running backup unit.
+Retention keeps the seven newest verified captures. Set `rolling_retention = true`
+outside the `[refs]` table to let the runner move older captures to Drive trash,
+oldest first. It does this only after it has read back and verified the newest
+capture in the same run, so the remote briefly holds one capture more. The
+receipt lists the trashed identifiers in `pruned`. The setting is off by default.
+Without it, the runner trashes nothing and refuses a new upload once eight
+captures exist.
+
+The capacity ceiling counts encrypted live objects, the incoming objects, and
+trashed objects that Drive still holds. Each run reads Drive's trash listing and
+drops a trashed capture's charge once neither of its objects is there. The runner
+never empties the trash. Drive deletes trashed files after 30 days, so size the
+ceiling for eight live captures plus about 30 daily ones in trash. At the
+ceiling, the runner keeps the existing captures and stops new uploads.
+
+An interrupted deletion blocks further writes. Reconcile the capture named in
+`custody.json` with both the visible objects and Drive trash before changing
+custody state. To pause the job, disable and stop the timer and stop any running
+backup unit.
 
 ## Cold restore
 
