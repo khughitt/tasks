@@ -227,10 +227,16 @@ captures exist.
 
 The capacity ceiling counts encrypted live objects, the incoming objects, and
 trashed objects that Drive still holds. Each run reads Drive's trash listing and
-drops a trashed capture's charge once neither of its objects is there. The runner
-never empties the trash. Drive deletes trashed files after 30 days, so size the
+drops a trashed capture's charge once neither of its objects is there. If the
+listing also names a live object, the run prints a warning, keeps every charge and
+continues. The runner never empties the trash. Drive deletes trashed files after 30 days, so size the
 ceiling for eight live captures plus about 30 daily ones in trash. At the
 ceiling, the runner keeps the existing captures and stops new uploads.
+
+Retention orders captures by capture time. If a verified capture is dated after
+the one a run is about to send, the run stops before uploading. Check the host
+clock. If the stored date is wrong, move that capture's two objects to Drive
+trash and remove its identifier from `verified` in `custody.json`.
 
 An interrupted deletion blocks further writes. Reconcile the capture named in
 `custody.json` with both the visible objects and Drive trash before changing

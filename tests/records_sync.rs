@@ -550,7 +550,7 @@ elif op == "about":
         (root / "quota").write_text("\n".join(answers[1:]))
 elif op == "lsjson":
     assert args[-1] == "crypt:records-backup", args
-    trashed = "--drive-trashed-only=true" in args and not (root / "trash-filter-ignored").exists()
+    trashed = "--drive-trashed-only=true" in args
     entries = [{"Name": p.name, "Size": p.stat().st_size} for p in (trash if trashed else objects).iterdir()]
     if (root / "duplicate").exists():
         entries.append(entries[0])
@@ -1090,7 +1090,7 @@ fn nothing_is_trashed_when_the_newest_capture_does_not_verify() {
 }
 
 #[test]
-fn a_capture_dated_before_an_older_one_is_never_the_one_trashed() {
+fn a_future_dated_capture_stops_the_run_before_it_uploads() {
     use sha2::{Digest, Sha256};
 
     let b = BackupFixture::new();
@@ -1110,9 +1110,12 @@ fn a_capture_dated_before_an_older_one_is_never_the_one_trashed() {
 
     b.repo
         .commit(&b.repo.source, "chore: after the clock moved back");
-    assert!(b.refused().contains("not the newest"));
-    assert_eq!(b.pairs("objects").len(), 8);
+    let refused = b.refused();
+    assert!(refused.contains(&ids[6]) && refused.contains("2999-01-01"));
+    assert_eq!(b.uploads(), 14);
+    assert_eq!(b.pairs("objects"), sorted(&ids));
     assert!(b.pairs("trash").is_empty());
+    assert!(!b.repo.state.join("pending").exists());
 }
 
 #[test]
@@ -1154,14 +1157,37 @@ fn trashed_bytes_stay_charged_until_drive_drops_both_objects() {
 }
 
 #[test]
-fn a_trash_listing_that_shows_live_objects_releases_no_charge() {
+fn a_live_name_in_trash_keeps_every_charge_and_backups_continue() {
     let b = BackupFixture::new();
     b.roll();
-    b.captures(8);
-    fs::write(b.directory.join("trash-filter-ignored"), "").unwrap();
-    let before = fs::read(b.repo.state.join("custody.json")).unwrap();
-    assert!(b.refused().contains("trash listing"));
-    assert_eq!(fs::read(b.repo.state.join("custody.json")).unwrap(), before);
+    let ids = b.captures(8);
+    let trashed = |b: &BackupFixture| {
+        let custody = fs::read(b.repo.state.join("custody.json")).unwrap();
+        let custody: serde_json::Value = serde_json::from_slice(&custody).unwrap();
+        custody["trashed"].as_object().unwrap().clone()
+    };
+    let before = trashed(&b);
+
+    // An upload that was trashed and retried leaves its name in both places,
+    // and so does a listing that ignores the trash filter.
+    let name = format!("{}.bundle", ids[7]);
+    fs::copy(
+        b.directory.join("objects").join(&name),
+        b.directory.join("trash").join(&name),
+    )
+    .unwrap();
+    for extension in ["json", "bundle"] {
+        fs::remove_file(b.directory.join(format!("trash/{}.{extension}", ids[0]))).unwrap();
+    }
+    let out = b.cmd("backup").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(warning.contains(&name), "{warning}");
+    assert_eq!(trashed(&b), before);
+
+    fs::remove_file(b.directory.join("trash").join(&name)).unwrap();
+    b.capture();
+    assert!(trashed(&b).is_empty());
 }
 
 #[test]
