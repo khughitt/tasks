@@ -1436,8 +1436,16 @@ pub(crate) struct RecentOut {
     pub(crate) activity: Option<crate::activity::ActivityIndex>,
 }
 
+#[derive(Default, Serialize)]
+pub struct SampleCounts {
+    pub eligible: usize,
+    pub drawn: usize,
+}
+
 #[derive(Serialize)]
 pub struct ListOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<std::collections::BTreeMap<String, SampleCounts>>,
     pub tasks: Vec<TaskSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub halts: Vec<HaltRow>,

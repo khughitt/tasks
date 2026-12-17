@@ -9,7 +9,14 @@ the human at the end.
 
 ## 1. Sample
 
-    tasks sample --limit <n> [--project <prefix> | --group <name> | --all-projects]
+Keep a fresh unsigned 64-bit seed with the run inputs. Split this single JSON draw by project before saving any rows.
+
+    tasks sample --json --seed <seed> --limit <n> [--project <prefix> | --group <name> | --all-projects]
+
+Read `.sample[prefix].eligible` and `.sample[prefix].drawn` as
+eligible and selected. Check drawn counts against the returned task IDs.
+Never infer counts from warnings or rerun selection to fill a gap. Report
+missing counts or inaccessible projects as unavailable.
 
 The pool contains `idea`, `todo`, and `blocked` tasks that have no active deferral,
 held claim, or pending decision or proposal. It excludes tasks updated in the last
@@ -149,11 +156,16 @@ scope pass.
 
 Commit the touched records under [§4](SKILL.md#4-commit-per-touched-project).
 
+Finish with [Publication](SKILL.md#publication) for `sample`. Keep the seed,
+limit and age rule in filters. Count revalidation skips as skipped, excluded
+from judged. Preserve each reason. Report projects with no judgment only
+in the summary. Retain the local draw and actual outcomes, including flag
+removal and note-free keeps, in native coverage and verdicts.
+
 ## Summary to the human
 
 One line per sampled task: id, verdict (or `skipped: <reason>`), one phrase of what
-changed, including any flag cleared. It is the only trace of an unflagged `keep`
-and of a `refined` edit that wrote no note. Then
+changed, including any flag cleared. Then
 one `pending: <proposal>` line per pending warning `sample` printed; then each touched
 project's commit or why none was made (listing any uncommitted paths left by
 the project's profile or instructions). Then what the pass closed and the decisions that
@@ -167,7 +179,7 @@ are the human's, grouped, omitting empty groups:
 - **children to add**: the goal, then one line per child;
 - **questions**: id, then the open questions a `decision` verdict wrote into the record.
 
-Nothing else. A pass with nothing in those groups says so in one line.
+Include the run summary. A pass with nothing in those groups says so in one line.
 
 ## What a good task reads like
 

@@ -107,7 +107,7 @@ directory:
 
 It prints the ledger: a header row, then one tab-separated row per pool task. The pool
 is what the script printed: every task with status `idea`, `todo` or `blocked` and no
-live claim, deferred tasks included, with no age window. `doing` and `shelved` tasks are
+live claim, including deferred tasks except source `curation:log`, with no age window. `doing` and `shelved` tasks are
 out. A non-zero exit prints nothing on standard output and names the failing command on
 standard error: delete the `.tmp` file, stop and report that command. Tasks filed after
 `<snapshot-stamp>` (not in the ledger) are out of this sweep and counted in the report.
@@ -115,6 +115,9 @@ standard error: delete the `.tmp` file, stop and report that command. Tasks file
 Record that pre-run stamp on the sweep task; the report and a resumed session read it:
 
     tasks -C <swept root> note <sweep-id> "sweep: snapshot <snapshot-stamp>; pool <n>; ledger <path>"
+
+Also note the [run inputs](SKILL.md#run-identity) on the owner with that
+same snapshot stamp. Preserve the original scope even on `--resume`.
 
 ### The ledger's columns
 
@@ -402,6 +405,10 @@ In the persistent-storage case, account for the ledger as a retained item at the
 
 **Resuming.** The ledger is the map: the remainder is the rows with no `verdict`. Run
 `tasks -C <swept root> start <sweep-id>` and find the ledger and notes on `<sweep-id>`.
+Recover the run ID and original inputs there. Never resnapshot. If the report
+and frozen result are already complete, resume publication and close only.
+For an older ledger without a run ID, record `sweep-<sweep-id>` once with
+the original snapshot and known inputs, naming any missing evidence.
 Accept the current header or the earlier header with every same named column except
 `action_evidence`. Preserve that header and its existing evidence. For an older
 ledger, use the fresh show for proposal evidence.
@@ -456,7 +463,15 @@ In this order:
    retry wrote as [SKILL.md §4](SKILL.md#4-commit-per-touched-project) says. Never push.
    In the persistent-storage case, account for the ledger and report as retained items
    instead.
-5. **Close** the sweep task:
+5. **Publish** as `whole` under [Publication](SKILL.md#publication). Use the
+   finalized report time, owner, original snapshot and exact ledger and report
+   references. Count the original pool as eligible and selected. Count only
+   final judgments. Break down `skipped`, `left`, `pending` and `unwritten` as
+   unjudged, with their reasons and final revalidation skips in `skipped`.
+   Keep verdicts and actions separate. State whether all rows were judged.
+   A finished report with limits completes the procedure. Preserve its frozen
+   input on publication failure and park for publication alone.
+6. **Close** the sweep task:
    `tasks -C <swept root> done <sweep-id> "<counts>; report <path>"`.
 
 ## The report
@@ -465,7 +480,7 @@ At the report path. Its sections, in this order:
 
 - **Counts:** pool size, each verdict, skipped, left, pending, and filed since the
   snapshot (tasks of any status in the project not in the ledger, other than
-  `<sweep-id>`, whose `created` is at or after `<snapshot-stamp>`:
+  `<sweep-id>` and source `curation:log`, whose `created` is at or after `<snapshot-stamp>`:
   `tasks -C <swept root> list` with every `--status`).
 - **Closed:** every closed task with its id, title, prior status, stale or duplicate,
   the evidence, the survivor where there is one, and its undo lines as

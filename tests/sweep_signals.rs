@@ -312,6 +312,19 @@ fn sweep_signals_git_fixtures_ignore_hostile_environment() {
 fn sweep_signals_empty_pool_prints_header_only() {
     let mut env = TestEnv::new();
     let dir = env.init("aa");
+    env.json(
+        &dir,
+        &[
+            "add",
+            "Curation runs",
+            "--source",
+            "curation:log",
+            "--status",
+            "idea",
+            "--defer",
+            "36500d",
+        ],
+    );
     let out = std::process::Command::new("python3")
         .arg("-I")
         .arg(script())

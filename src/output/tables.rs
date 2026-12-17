@@ -2895,6 +2895,7 @@ mod tests {
         // `--all-projects` mixes prefixes, so ids differ in length; the id column must
         // be as wide as the longest one, or every later column shifts per row.
         let out = Output::List(ListOut {
+            sample: None,
             tasks: vec![row("forge-0e720e", false), row("nrp-8e8fde", false)],
             halts: vec![],
             warnings: vec![],
@@ -3530,6 +3531,7 @@ mod tests {
 
         // Output::List keeps existing columns without `work`.
         let list_out = Output::List(ListOut {
+            sample: None,
             tasks: vec![leaf.clone()],
             halts: vec![],
             warnings: vec![],

@@ -13,6 +13,17 @@ Choose the procedure from the invocation. Each mode uses the root and commit rul
 - `/curate-tasks --all [--project <prefix>]` and `/curate-tasks --resume <sweep-task>` follow
   [sweep.md](sweep.md) with the verdicts in [maintenance.md](maintenance.md).
 
+## Run identity
+
+Before selection assign one run ID (`python3 -c 'import uuid; print(uuid.uuid4().hex)'`).
+On resume or publication retry recover the original instead. Keep the requested
+scope, filters, procedure revision, reviewer and UTC snapshot time
+(`date -u +%Y-%m-%dT%H:%M:%SZ`) with it. Capture original code and records
+revisions where known, otherwise use null. Exclude source `curation:log` in
+all modes, even during creation as a deferred idea. Only the recorder in
+[Publication](#publication) may create and close this reusable log. That
+separate step applies even where the procedure creates no work.
+
 Decayed tasks (dropped and tagged `decayed`) are outside every mode, a sweep included:
 they are closed, so no sample or sweep reads them, and a pass neither revives nor
 confirms one. `bin/sweep-signals` reads a decayed prerequisite or citation as not
@@ -59,3 +70,37 @@ For each project whose records the pass edited:
   unless that project's profile or own instructions decide commits differently, in which
   case leave them uncommitted and list the uncommitted paths in the summary.
 - Never push.
+
+## Publication
+
+The controller resolves one registered ops root via `tasks resolve ops --json`,
+checks `<ops>/bin/curation --version` for `curation 1` and follows the producer
+contract and example in its `docs/curation-runs.md`, including first-use backup
+and host checks. Publish only to authorized registered records matching §2.
+
+1. Freeze one observed v1 result per examined project for target `tasks`, mode
+   `sample`, `whole` or `organize`. Use the original run inputs and project
+   revisions, and the owning task ID if any. Share ID, scope and filters
+   across the invocation. Keep each project's rows and evidence private to it.
+   No credit for selector membership, an undrawn project or an unjudged sample.
+2. Count eligible tasks after exclusions, selected and actually judged tasks,
+   plus excluded (null if unknown) and skipped counts. Explain exclusions,
+   skips and unjudged selections in limits. Retain each local ID, native
+   verdict, action and reason inline or by exact reference. Cite task revisions,
+   notes, decisions or ledger and report in evidence. Preserve existing
+   `curate:` evidence. Count actual changes and unchanged judgments separately
+   from proposals, human decisions and filed work. A keep with edits counts as
+   changed. A guarded closure proposed is still open.
+3. Record `completed` and the actual finish in UTC whole seconds when the
+   procedure finishes, even with coverage limits. A park publishes nothing.
+   A terminal incomplete attempt is `partial` with null completion.
+4. Keep exact per-project JSON in authorized private storage through confirmation.
+   Run `<ops>/bin/curation record <result.json>` for each. Check returned
+   results and §4 for the log, then verify the ID and activity with
+   `<ops>/bin/curation last --project <prefix> --include-runs`. On failure
+   follow the contract's recovery steps. Retry the identical inputs, even
+   after partial success. Never redraw or repeat curation writes.
+5. Include project, activity, run ID, scope, filters, completion, tasks
+   judged / selected / eligible, limits, action counts, evidence, log and
+   attachment in the summary. Separate unresolved decisions, projects without
+   credit and publication errors.

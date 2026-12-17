@@ -16961,6 +16961,61 @@ fn sampled_ids(v: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
+fn sample_counts_the_same_pool_and_draw_by_project() {
+    let mut env = TestEnv::new();
+    let sci = env.init("sci");
+    let fam = env.init("fam");
+    let empty = env.init("empty");
+    env.json(&sci, &["group", "set", "both", "sci", "fam"]);
+    old_task(&env, &sci, "S", &[]);
+    env.json(&sci, &["add", "Too recent"]);
+    let flagged = id_of(env.json(&fam, &["add", "F", "--tag", "needs-curation"]));
+    let v = env.json(
+        &sci,
+        &["sample", "--group", "both", "-n", "1", "--seed", "7"],
+    );
+    assert_eq!(sampled_ids(&v), [flagged]);
+    assert_eq!(
+        v["sample"],
+        serde_json::json!({"sci":{"eligible":1,"drawn":0},"fam":{"eligible":1,"drawn":1}})
+    );
+    let all = env.json(&sci, &["sample", "--all-projects", "--seed", "7"]);
+    assert_eq!(all["sample"]["sci"]["drawn"], 1);
+    assert_eq!(all["sample"]["fam"]["drawn"], 1);
+    assert_eq!(
+        all["sample"]["empty"],
+        serde_json::json!({"eligible":0,"drawn":0})
+    );
+    assert_eq!(all["warnings"].as_array().unwrap().len(), 1);
+    assert!(env.json(&sci, &["list"]).get("sample").is_none());
+    assert_eq!(
+        env.json(&empty, &["sample"])["sample"]["empty"]["eligible"],
+        0
+    );
+}
+
+#[test]
+fn sample_and_ready_omit_an_interrupted_curation_log() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    env.json(
+        &dir,
+        &[
+            "add",
+            "Curation runs",
+            "--source",
+            "curation:log",
+            "--status",
+            "idea",
+            "--defer",
+            "36500d",
+        ],
+    );
+    assert!(sampled_ids(&env.json(&dir, &["sample", "--older-than", "0d"])).is_empty());
+    assert!(sampled_ids(&env.json(&dir, &["ready"])).is_empty());
+}
+
+#[test]
 fn sample_prioritizes_flagged_tasks_until_a_keep_clears_the_flag() {
     let mut env = TestEnv::new();
     let dir = env.init("sci");

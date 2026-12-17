@@ -7,7 +7,7 @@
 use super::ReadCtx;
 use crate::error::Result;
 use crate::model::{Status, Task};
-use crate::output::{DateColumn, ListOut, Output, TaskSummary};
+use crate::output::{DateColumn, ListOut, Output, SampleCounts, TaskSummary};
 
 pub(super) const DEFAULT_AGE_DAYS: i64 = 7;
 
@@ -120,9 +120,22 @@ pub fn sample(
 
     let deps = super::list::review_deps(&mut ctx, &all)?;
     let prefixes = ctx.scope.prefixes();
+    let mut counts: std::collections::BTreeMap<_, _> = prefixes
+        .iter()
+        .map(|prefix| (prefix.clone(), SampleCounts::default()))
+        .collect();
+    for (index, task) in pool.iter().enumerate() {
+        let prefix = ctx.registry.canonical_id(&task.id).prefix;
+        let project = counts.entry(prefix).or_default();
+        project.eligible += 1;
+        if index < take {
+            project.drawn += 1;
+        }
+    }
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     let colors = ctx.project_colors();
     let mut out = Output::List(ListOut {
+        sample: Some(counts),
         tasks: drawn
             .iter()
             .map(|task| TaskSummary::of(task, &hierarchy, &deps, Some(&claims), &ctx.registry, now))

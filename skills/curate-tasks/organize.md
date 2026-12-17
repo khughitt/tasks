@@ -20,6 +20,7 @@ scoping to their usual workflows.
      {warnings,
       parents_and_lanes: [.tasks[] | select(.lane or .child_count > 0) | summary],
       pool: [.tasks[]
+             | select(.source != "curation:log")
              | select(.status == "idea" or .status == "todo" or .status == "blocked")
              | select(.parent == null and .child_count == 0 and (.lane | not))
              | select(.park == null and (.awaiting_user | not))
@@ -33,7 +34,7 @@ scoping to their usual workflows.
    Check `tasks -C "$root" list --pending --json` for human waits, including legacy
    proposals. Check command results, warnings and pending queue coverage before
    using the results.
-   An empty pool finishes the pass. Above roughly 30–40 eligible leaves, check
+   An empty pool goes directly to step 5 with zero counts. Above roughly 30–40 eligible leaves, check
    tag counts and consider narrowing with `--tag`.
 2. **Find candidates cheaply.** Start with titles, tldrs and tags. For plausible
    matches, read the body, including the candidate parent's Done. Check
@@ -142,3 +143,11 @@ scoping to their usual workflows.
    Surface decisions separately from completed edits. List the tasks flagged for
    sampled maintenance and their reasons. Leave stale closures to sampled
    maintenance. Leave new lanes, splits and moves for a separate decision.
+6. **Publish** under [Publication](SKILL.md#publication) as `organize`.
+   Save the tag in filters and count eligible local leaves after filtering,
+   leaves selected for consideration and those actually assessed. Explain
+   narrowing and failed revalidation. Record verified membership changes
+   apart from proposals and skipped edits, including partial group writes.
+   Count changed leaves once. New parents and foreign goals add no reviewed
+   units. Omit foreign item details from this project's result. Preserve
+   an empty pass with the snapshot, selector and empty result as evidence.

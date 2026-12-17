@@ -299,6 +299,7 @@ fn list_at(
         )
     });
     let mut out = Output::List(ListOut {
+        sample: None,
         tasks: tasks
             .iter()
             .map(|task| {
@@ -1116,6 +1117,7 @@ fn ready_at(
     }
     let colors = ctx.project_colors();
     let mut out = Output::List(ListOut {
+        sample: None,
         tasks: tasks
             .iter()
             .map(|task| TaskSummary::of(task, &hierarchy, &deps, Some(&claims), &ctx.registry, now))

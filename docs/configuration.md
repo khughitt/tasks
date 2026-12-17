@@ -159,6 +159,12 @@ Record why the task needs a look with `tasks note <id> "<reason>"`, then run
 filter and take priority within the existing `tasks sample` limit. Sampled
 maintenance removes the tag after a recorded verdict and keeps the reason note.
 
+The JSON from `tasks sample` includes a `sample` object keyed by reachable
+project prefix. Each value counts `eligible` tasks in that draw's pool after
+filtering and `drawn` tasks in its returned rows. Both include zero. A group
+or all-project request still uses one shared limit. Read warnings for missing
+projects. Draw counts measure selection only.
+
 ## Registry and locations
 
 The registry is `$XDG_CONFIG_HOME/tasks/projects.toml`, otherwise
