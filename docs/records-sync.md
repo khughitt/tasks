@@ -156,6 +156,37 @@ designated host. Confirm the timer's journal and verify a scheduled receipt.
 To stop publication, disable and stop the timer and stop any still-running
 publisher unit.
 
+## Pack the records repository
+
+Record commits turn off Git's automatic maintenance, so a scheduled job packs the
+loose objects they leave. On the host that holds the records checkout, an hourly
+user timer runs this in the repository root.
+
+```sh
+git repack -d -l -q --geometric=2 --write-midx
+```
+
+The command needs no records lock. Commits, publication, backup and reads can run
+beside it. It packs every loose object, including unreachable ones, and removes
+only files whose objects are in a new pack. An interrupted run leaves the existing
+objects in place, and the next run picks up the work.
+
+Use this command, not `git maintenance run --task=geometric-repack`. When that task
+rolls every pack into one, it deletes unreachable objects older than
+`gc.pruneExpire`, two weeks by default. It also exits 0 without packing when an
+abandoned `objects/maintenance.lock` exists. A plain `git commit` in the records
+repository starts the same task, so set the expiry off there once.
+
+```sh
+git config gc.pruneExpire never
+```
+
+A run fails with exit 128 while another Git process holds
+`objects/pack/multi-pack-index.lock`. The unit retries, then stays failed. If the
+lock persists, confirm that no Git process is using the repository before removing
+the lock, then start the unit again. `git count-objects` shows whether packing
+keeps up. The host's health check reports more than 6,700 loose objects as overdue.
+
 ## Back up to encrypted Drive
 
 Run `tasks records backup --config <path>` from the designated backup host.
