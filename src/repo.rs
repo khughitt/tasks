@@ -177,7 +177,6 @@ pub struct Project {
     /// The per-file cap from `[attachments] max_bytes`; `attachments::DEFAULT_MAX_BYTES` when unset.
     pub attachments_max_bytes: u64,
     /// Optional blob store ID from `[attachments] store`; validated against `[a-z][a-z0-9-]*`.
-    #[allow(dead_code)]
     pub attachments_store: Option<String>,
     pub multipart: crate::multipart::MultipartConfig,
     pub growth_warn_bytes: Option<u64>,
@@ -1198,32 +1197,6 @@ impl Project {
 
     pub(crate) fn physical_for_save(&self, task: &Task) -> Result<crate::format::PhysicalTask> {
         crate::history::physical_for_save(task, |archive| self.read_archive(&task.id, archive))
-    }
-
-    /// Inspect a record's envelope and raw bytes read-only without reserializing.
-    #[allow(dead_code)]
-    pub fn inspect_envelope(&self, id: &TaskId) -> Result<crate::entries::RecordEnvelope> {
-        let raw = self.read_raw(id)?;
-        let file = format!("tasks/{id}.md");
-        let envelope = crate::entries::inspect_envelope(&raw, &file)?;
-        if let crate::entries::RecordEnvelope::Future(ref future) = envelope {
-            if future.id != *id {
-                return Err(Error::Parse {
-                    file,
-                    detail: format!("id field is {}", future.id),
-                });
-            }
-            if future.id.prefix != self.prefix {
-                return Err(Error::Parse {
-                    file,
-                    detail: format!(
-                        "prefix {:?} does not match project prefix {:?}",
-                        future.id.prefix, self.prefix
-                    ),
-                });
-            }
-        }
-        Ok(envelope)
     }
 
     pub fn read_task(&self, id: &TaskId) -> Result<Task> {
