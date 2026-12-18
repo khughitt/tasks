@@ -26,7 +26,8 @@ and deferral date for the undo: the drop clears them.
   only on their own task, and curate-tasks does not attach. When the survivor is the task
   the pass drew and the other was not drawn, the pass closes nothing: the drawn
   task's verdict is `keep` or `refined`, and the other task is named in the summary's
-  **proposed closures** with `not sampled` in place of a guard.
+  **proposed closures** with `not sampled` in place of a guard. A sampled pass also
+  flags it, as [Incidental fixes](maintenance.md#incidental-fixes) says.
 - Fold in anything only the closing task says: facts, a reproduction, the original
   report text, as a `--body` edit of the survivor. A duplicate feedback report folds in
   as a recurrence: its `from:` tag (`--tag`) and a one-line note on the survivor, which
