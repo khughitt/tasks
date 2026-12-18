@@ -56,6 +56,7 @@ pub enum RemoteError {
     NotFound(String),
     Cancelled,
     Cache(String),
+    Local(String),
 }
 
 impl std::fmt::Display for RemoteError {
@@ -83,6 +84,7 @@ impl std::fmt::Display for RemoteError {
             Self::NotFound(d) => write!(f, "remote object not found: {d}"),
             Self::Cancelled => write!(f, "remote operation cancelled"),
             Self::Cache(d) => write!(f, "local cache error: {d}"),
+            Self::Local(d) => write!(f, "local error: {d}"),
         }
     }
 }
@@ -364,34 +366,6 @@ fn join_remote(remote: &str, name: &str) -> String {
     } else {
         format!("{remote}/{name}")
     }
-}
-
-fn random_uuid_v4() -> String {
-    let mut b = [0u8; 16];
-    for byte in &mut b {
-        *byte = fastrand::u8(..);
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        b[4],
-        b[5],
-        b[6],
-        b[7],
-        b[8],
-        b[9],
-        b[10],
-        b[11],
-        b[12],
-        b[13],
-        b[14],
-        b[15]
-    )
 }
 
 fn matches_digest_candidate(name: &str, sha256: &str) -> bool {
@@ -735,6 +709,23 @@ impl RcloneClient {
         obj: &mut VerifiedCacheObject,
         cancel: &AtomicBool,
     ) -> RemoteResult<UploadOutcome> {
+        self.ensure_remote_verified_with_uuid(
+            store_id,
+            store,
+            obj,
+            cancel,
+            crate::entries::new_uuidv4,
+        )
+    }
+
+    fn ensure_remote_verified_with_uuid(
+        &self,
+        store_id: &str,
+        store: &BlobStoreConfig,
+        obj: &mut VerifiedCacheObject,
+        cancel: &AtomicBool,
+        new_uuid: impl FnOnce() -> crate::error::Result<String>,
+    ) -> RemoteResult<UploadOutcome> {
         if cancel.load(Ordering::Relaxed) {
             return Err(RemoteError::Cancelled);
         }
@@ -783,6 +774,9 @@ impl RcloneClient {
             return Err(RemoteError::Cancelled);
         }
 
+        let upload_uuid = new_uuid()
+            .map_err(|e| RemoteError::Local(format!("failed to generate upload UUID: {e}")))?;
+
         // Rewind verified open handle and pass duplicated fd as stdin to rclone rcat.
         obj.file
             .seek(SeekFrom::Start(0))
@@ -791,7 +785,7 @@ impl RcloneClient {
             RemoteError::Cache(format!("failed to duplicate verified file handle: {e}"))
         })?;
 
-        let candidate = format!("{}.{}", obj.sha256, random_uuid_v4());
+        let candidate = format!("{}.{}", obj.sha256, upload_uuid);
         let dest = join_remote(&store.remote, &candidate);
         let size_arg = obj.bytes.to_string();
 
@@ -1316,7 +1310,13 @@ mod tests {
             }
             other => panic!("expected Uploaded, got {other:?}"),
         };
-        assert!(candidate1.starts_with(&format!("{}.", obj1.sha256)));
+        let suffix = candidate1
+            .strip_prefix(&format!("{}.", obj1.sha256))
+            .expect("candidate starts with sha256.");
+        assert!(
+            crate::entries::is_valid_uuidv4(suffix),
+            "expected RFC 4122 UUIDv4 suffix, got {suffix:?}"
+        );
 
         // Inspect exact rcat argv and stdin bytes observed by child.
         let calls = read_calls(&fake_dir);
@@ -1494,5 +1494,51 @@ mod tests {
         let mut got = Vec::new();
         fetched.file.read_to_end(&mut got).unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[test]
+    fn blob_remote_upload_uuid_failure_reports_local_error_before_upload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_dir = tmp.path().join("fake");
+        let cache_dir = tmp.path().join("cache");
+        let client = fake_rclone_client(&fake_dir);
+        let payload = b"uuid-failure-payload";
+        let store = default_store(cache_dir.clone(), 1000);
+        let cancel = AtomicBool::new(false);
+        let mut obj = stage_blob(&cache_dir, payload);
+
+        write_state(
+            &fake_dir,
+            serde_json::json!({
+                "config": {
+                    "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+                },
+                "about_queue": [{ "free": 999_999 }]
+            }),
+        );
+
+        let err = client
+            .ensure_remote_verified_with_uuid("tasks-private", &store, &mut obj, &cancel, || {
+                Err(Error::Io("getrandom unavailable".into()))
+            })
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err, RemoteError::Local(ref detail) if detail.contains("failed to generate upload UUID") && detail.contains("getrandom unavailable")),
+            "expected RemoteError::Local for UUID generation failure, got {err:?}"
+        );
+        assert!(
+            !matches!(err, RemoteError::Availability(_)),
+            "local UUID generation failure must not be misclassified as RemoteError::Availability"
+        );
+        assert!(
+            err.to_string()
+                .starts_with("local error: failed to generate upload UUID:"),
+            "unexpected display: {err}"
+        );
+        assert!(
+            read_calls(&fake_dir).iter().all(|c| c["argv"][0] != "rcat"),
+            "zero rcat calls may start after local UUID generation failure"
+        );
     }
 }
