@@ -138,12 +138,13 @@ passes keep the write scope their own files set.
   with the `--title`, `--tldr`, `--body`, link and dependency edits of §3 step 5. Keep
   every other fact. Do not look for more to fix, give the task a verdict, or set its
   size, complexity or process.
-- **Only tasks the pass could safely write.** The task is in a project the pass covers.
-  Fix its root first ([§2](SKILL.md#2-one-root-per-task)), keep its `task.updated` and
-  apply the §3 step 4 recheck immediately before the write. Also skip a task that is
-  parked, waiting on the user, or has an unverifiable claim, an open named decision or
-  a pending proposal. Name a skipped task, or one in another project, in the summary
-  with the error and the reason.
+- **Only tasks the pass may write.** The task is in a project the pass covers. Fix its
+  root first ([§2](SKILL.md#2-one-root-per-task)) and keep its `task.updated`.
+  Immediately before the write, `show` it again: apply the §3 step 4 recheck, and
+  require its `curate` action to be available or held only by `sample_recent`. Any other
+  reason (a claim, deferral, open decision or pending proposal) skips it, and so does a
+  park or a wait on the user (`awaiting_user`), which that action does not report. Name a
+  skipped task, or one in another project, in the summary with the error and the reason.
 - **Flag what needs its own review.** A probable closure, a rewrite, an open choice or
   missing children take more evidence than a passing read. Under the same checks,
   record the reason and flag the task, so the next sample draws it first:

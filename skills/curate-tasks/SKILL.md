@@ -91,8 +91,9 @@ and host checks. Publish only to authorized registered records matching §2.
    `curate:` evidence. Count actual changes and unchanged judgments separately
    from proposals, human decisions and filed work. A keep with edits counts as
    changed. A guarded closure proposed is still open. Count drawn tasks only: list
-   incidental fixes and flags on other tasks in `coverage.native` and their commits
-   in evidence.
+   incidental fixes and flags on other tasks in their own project's `coverage.native`,
+   with their commits in evidence, or only in the summary when that project publishes
+   no result.
 3. Record `completed` and the actual finish in UTC whole seconds when the
    procedure finishes, even with coverage limits. A park publishes nothing.
    A terminal incomplete attempt is `partial` with null completion.
