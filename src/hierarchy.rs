@@ -1513,7 +1513,7 @@ pub(crate) mod tests {
             ""
         );
 
-        let prime_out = crate::commands::list::prime(
+        let prime_out = crate::commands::prime::prime(
             make_ctx(proj_empty),
             false,
             Vec::new(),
@@ -1700,7 +1700,7 @@ pub(crate) mod tests {
 
         // ready_tasks + warn_paused + parked::candidates
         let snapshots = HashMap::new();
-        let picked = crate::commands::list::ready_tasks(
+        let picked = crate::commands::select::ready_tasks(
             &mut ctx,
             &all,
             &view,
@@ -1719,7 +1719,7 @@ pub(crate) mod tests {
         assert_eq!(picked.paused.len(), 1);
         assert_eq!(picked.paused[0].id, paused_step.id);
 
-        crate::commands::list::warn_paused(
+        crate::commands::select::warn_paused(
             &mut ctx,
             &view,
             picked.paused,

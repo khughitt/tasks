@@ -29,12 +29,15 @@ pub mod list;
 mod migrate;
 pub(crate) mod move_;
 mod mutate;
+pub(crate) mod next;
 mod occupants;
 mod ownership;
 pub mod park;
 pub mod parked;
+pub(crate) mod prime;
 pub mod projects;
 pub mod quiet;
+pub(crate) mod ready;
 mod recent;
 mod records;
 mod recovery;
@@ -47,6 +50,7 @@ pub mod retire;
 pub(crate) mod revive;
 pub mod root;
 pub mod sample;
+pub(crate) mod select;
 pub mod show;
 pub mod status;
 pub mod tags;
@@ -294,7 +298,7 @@ fn dispatch(
             max_complexity,
             without,
             scope,
-        } => list::ready(
+        } => ready::ready(
             open_filtered_read_ctx(
                 dir,
                 &scope,
@@ -314,7 +318,7 @@ fn dispatch(
             under,
             no_fetch,
             scope,
-        } => list::next(
+        } => next::next(
             open_filtered_read_ctx(dir, &scope, None, under.as_deref(), host.clone())?,
             max_complexity,
             without.without,
@@ -361,7 +365,7 @@ fn dispatch(
             } else {
                 None
             };
-            list::prime(
+            prime::prime(
                 open_read_ctx(dir, &scope, host.clone())?,
                 closed,
                 without.without,

@@ -68,7 +68,7 @@ pub fn sample(
         }
         if let Some(claim) = claims.held(&task.id) {
             ctx.warnings
-                .push(super::list::claim_omission(&task.id, claim));
+                .push(super::select::claim_omission(&task.id, claim));
             continue;
         }
         let held_decisions = crate::decisions::holds_curate(task);
@@ -118,7 +118,7 @@ pub fn sample(
     draw(ordinary, take - priority_take, &mut rng);
     let drawn = &pool[..take];
 
-    let deps = super::list::review_deps(&mut ctx, &all)?;
+    let deps = super::select::review_deps(&mut ctx, &all)?;
     let prefixes = ctx.scope.prefixes();
     let mut counts: std::collections::BTreeMap<_, _> = prefixes
         .iter()

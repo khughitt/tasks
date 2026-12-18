@@ -5,10 +5,9 @@ use super::actions::{Actions, Observation};
 use crate::claims::{ClaimSnapshot, Park, Reason, WaitingOn};
 use crate::error::Result;
 use crate::filter::{Fields, TaskFilter};
-use crate::model::{Phase, Status, Task, TaskId};
+use crate::model::{Phase, Task, TaskId};
 use crate::output::{ParkedRow, TaskSummary};
 use crate::park_wait::WaitEvaluator;
-use crate::pin::{ParkValidity, ValidityStatus};
 use crate::registry::Registry;
 use crate::repo::Project;
 use std::path::Path;
@@ -115,7 +114,7 @@ fn sourced_rows(
     entries.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
     // The registered rows' view; a row read from its recorded checkout builds that
     // checkout's own in `resolve_recorded` (docs/user-guide.md).
-    let deps = super::list::review_deps(ctx, all)?;
+    let deps = super::select::review_deps(ctx, all)?;
     // The optional projection borrows the original scope while recorded rows add warnings.
     let registered_inputs = actions.then(|| (ctx.registry.clone(), ctx.scope.projects().to_vec()));
     let host = ctx.host.clone();
@@ -281,7 +280,7 @@ fn resolve_recorded(
     let Some((project, task, scan)) = open_recorded(id, Path::new(&park.worktree))? else {
         return Ok(None);
     };
-    let deps = super::list::recorded_review_deps(ctx, &project, &scan)?;
+    let deps = super::select::recorded_review_deps(ctx, &project, &scan)?;
     let scan_hierarchy =
         crate::hierarchy::view_of(&scan, std::slice::from_ref(&project.prefix), &ctx.registry);
     let mut summary = TaskSummary::of(
@@ -350,32 +349,6 @@ pub fn open_recorded(id: &TaskId, worktree: &Path) -> Result<Option<(Project, Ta
     Ok(Some((project, task, mixed.tasks)))
 }
 
-pub(super) fn resumable_lifecycle(task: &Task) -> bool {
-    task.status.is_open() && !matches!(task.status, Status::Blocked | Status::Shelved)
-}
-
-/// The pin check of `id`'s park when a pin no longer holds: a picker leaves such a task
-/// out, as `start` refuses it. A pin that cannot be checked is not a reason to.
-pub(super) fn invalidated_park<'a>(
-    claims: &'a ClaimSnapshot,
-    id: &TaskId,
-) -> Option<&'a ParkValidity> {
-    claims
-        .park_validity(id)
-        .filter(|validity| validity.status == ValidityStatus::Invalidated)
-}
-
-/// Names a task a picker left out for its park's pins, once however many pickers ask.
-pub(super) fn warn_invalidated(ctx: &mut ReadCtx, id: &TaskId, validity: &ParkValidity) {
-    let warning = format!(
-        "{id} omitted: park pin no longer holds ({}); see `tasks show {id}`",
-        validity.describe_with(ValidityStatus::Invalidated)
-    );
-    if !ctx.warnings.contains(&warning) {
-        ctx.warnings.push(warning);
-    }
-}
-
 /// `deps` is `all`'s dependency view (docs/user-guide.md).
 #[allow(clippy::too_many_arguments)]
 pub fn candidates(
@@ -408,7 +381,7 @@ pub fn candidates(
         };
         let canonical = ctx.registry.canonical_id(&task.id);
         if park.waiting_on != WaitingOn::Agent
-            || !resumable_lifecycle(task)
+            || !super::select::resumable_lifecycle(task)
             || crate::decisions::holds_execution(task).is_some()
             || crate::hierarchy::is_goal(task, hierarchy.child_count(&canonical) > 0)
         {
@@ -416,7 +389,7 @@ pub fn candidates(
         }
         let mut held = false;
         for dependency in &task.depends {
-            if !super::list::satisfied(ctx, all, dependency)? {
+            if !super::select::satisfied(ctx, all, dependency)? {
                 held = true;
                 break;
             }
@@ -453,8 +426,8 @@ pub fn candidates(
             (true, true) => {}
             (true, false) => deferred.push(task.clone()),
             (false, true) => paused.push(task.clone()),
-            (false, false) => match invalidated_park(claims, &task.id) {
-                Some(validity) => warn_invalidated(ctx, &task.id, validity),
+            (false, false) => match super::select::invalidated_park(claims, &task.id) {
+                Some(validity) => super::select::warn_invalidated(ctx, &task.id, validity),
                 None => found.push((park.at.clone(), task.clone())),
             },
         }
