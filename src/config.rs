@@ -14,7 +14,6 @@ pub struct BlobStoreConfig {
 
 impl BlobStoreConfig {
     /// Upload admission requires a positive `reserve_bytes` configured for the shared account.
-    #[allow(dead_code)]
     pub fn require_upload_reserve(&self, store_id: &str) -> Result<u64> {
         match self.reserve_bytes {
             Some(bytes) if bytes > 0 => Ok(bytes),
@@ -25,7 +24,6 @@ impl BlobStoreConfig {
     }
 
     /// Ensures the cache directory does not sit inside the project's synced records or checkout.
-    #[allow(dead_code)]
     pub fn validate_cache_outside(&self, project: &crate::repo::Project) -> Result<()> {
         for (label, root) in [
             ("project records", &project.records),
@@ -289,7 +287,6 @@ impl HostConfig {
     }
 
     /// Resolve a configured blob store binding on demand.
-    #[allow(dead_code)]
     pub fn blob_store(&self, id: &str) -> Result<&BlobStoreConfig> {
         crate::attachments::blob::validate_store_id(id)
             .map_err(|e| Error::Config(format!("invalid blob store id: {e}")))?;

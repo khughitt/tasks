@@ -80,21 +80,6 @@ fn state_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_string())
 }
 
-/// Commits `paths` (relative to `dir`, any directory inside the working tree) in one
-/// commit. Returns `(refused, warnings)`: an empty `refused` means committed, or nothing
-/// differed from HEAD.
-#[allow(dead_code)]
-pub fn commit_paths(dir: &Path, paths: &[PathBuf], message: &str) -> (Vec<String>, Vec<String>) {
-    match state_home() {
-        Ok(state) => {
-            let (refused, warnings, _) =
-                commit_paths_report_in(dir, paths, message, &state, &mut || {}, &mut || {}, git);
-            (refused, warnings)
-        }
-        Err(error) => (vec![failed(dir, paths, &error, None)], Vec::new()),
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct Recovery {
     pub unstaged: Vec<PathBuf>,
@@ -494,6 +479,7 @@ pub(crate) fn commit_paths_in(
     (refused, warnings)
 }
 
+#[cfg(test)]
 fn commit_paths_report_in(
     dir: &Path,
     paths: &[PathBuf],
@@ -523,6 +509,7 @@ struct PhaseTimings {
     outcome: crate::timing::WriteOutcome,
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn commit_paths_report_with_links(
     dir: &Path,

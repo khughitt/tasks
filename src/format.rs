@@ -67,10 +67,6 @@ pub struct PhysicalTask {
 }
 
 impl PhysicalTask {
-    #[allow(dead_code)]
-    pub fn format(&self) -> u8 {
-        self.metadata.format
-    }
     pub fn id(&self) -> &TaskId {
         &self.metadata.id
     }

@@ -375,7 +375,6 @@ pub enum WritePermission {
     Ordinary,
     Claim,
     Park,
-    #[allow(dead_code)]
     BlobAttachment,
     Retained(Authority),
 }

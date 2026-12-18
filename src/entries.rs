@@ -171,7 +171,6 @@ impl DecisionKind {
         }
     }
 
-    #[allow(dead_code)]
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "drop" => Ok(Self::Drop),
@@ -195,7 +194,6 @@ pub enum ResolutionOutcome {
 }
 
 impl ResolutionOutcome {
-    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Accept => "accept",
@@ -288,15 +286,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    #[allow(dead_code)]
-    pub fn entry_type(&self) -> &'static str {
-        match &self.payload {
-            EntryPayload::Decision(_) => "decision",
-            EntryPayload::Resolution(_) => "resolution",
-        }
-    }
-
-    #[allow(dead_code)]
     pub fn as_decision(&self) -> Option<&DecisionData> {
         match &self.payload {
             EntryPayload::Decision(d) => Some(d),
@@ -304,7 +293,6 @@ impl Entry {
         }
     }
 
-    #[allow(dead_code)]
     pub fn as_resolution(&self) -> Option<&ResolutionData> {
         match &self.payload {
             EntryPayload::Resolution(r) => Some(r),
@@ -332,7 +320,6 @@ pub fn is_valid_uuidv4(s: &str) -> bool {
 }
 
 /// Normalizes ASCII case and validates a caller-supplied UUIDv4.
-#[allow(dead_code)]
 pub fn parse_uuidv4(s: &str) -> Result<String> {
     let lower = s.to_ascii_lowercase();
     if !is_valid_uuidv4(&lower) {
@@ -344,7 +331,6 @@ pub fn parse_uuidv4(s: &str) -> Result<String> {
 }
 
 /// Generates a random lowercase RFC 4122 UUIDv4 using OS randomness.
-#[allow(dead_code)]
 pub fn new_uuidv4() -> Result<String> {
     let mut bytes = [0u8; 16];
     let mut filled = 0;

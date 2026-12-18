@@ -1,8 +1,6 @@
 //! Encrypted rclone remote operations: candidate listing, quota binding & admission,
 //! streaming upload from a verified open handle, and verified streaming read-back/fetch.
 
-#![allow(dead_code)]
-
 use crate::attachments::blob::cache::{
     self, CHUNK_BYTES, CacheError, VerifiedCacheObject, create_private_staging_file,
 };
@@ -117,6 +115,7 @@ pub struct CandidateListing {
     pub ambiguous_names: Vec<String>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadOutcome {
     Reused {
@@ -1308,7 +1307,13 @@ mod tests {
             .ensure_remote_verified("tasks-private", &store, &mut obj1, &cancel)
             .unwrap();
         let candidate1 = match out1 {
-            UploadOutcome::Uploaded { candidate, .. } => candidate,
+            UploadOutcome::Uploaded {
+                candidate,
+                ambiguous_names,
+            } => {
+                assert!(ambiguous_names.is_empty());
+                candidate
+            }
             other => panic!("expected Uploaded, got {other:?}"),
         };
         assert!(candidate1.starts_with(&format!("{}.", obj1.sha256)));
