@@ -175,7 +175,9 @@ Use this command, not `git maintenance run --task=geometric-repack`. When that t
 rolls every pack into one, it deletes unreachable objects older than
 `gc.pruneExpire`, two weeks by default. It also exits 0 without packing when an
 abandoned `objects/maintenance.lock` exists. A plain `git commit` in the records
-repository starts the same task, so set the expiry off there once.
+repository can start the same task, and packing puts unreachable objects where it
+can delete them. Before enabling the timer, and in any checkout restored from a
+backup, turn the expiry off.
 
 ```sh
 git config gc.pruneExpire never
@@ -184,8 +186,16 @@ git config gc.pruneExpire never
 A run fails with exit 128 while another Git process holds
 `objects/pack/multi-pack-index.lock`. The unit retries, then stays failed. If the
 lock persists, confirm that no Git process is using the repository before removing
-the lock, then start the unit again. `git count-objects` shows whether packing
-keeps up. The host's health check reports more than 6,700 loose objects as overdue.
+it. The next hourly run then recovers the unit. To run it sooner, clear the start
+limit first.
+
+```sh
+systemctl --user reset-failed records-pack.service
+systemctl --user start records-pack.service
+```
+
+`git count-objects` shows whether packing keeps up. The host's health check reports
+more than 6,700 loose objects as overdue, and any `gc.pruneExpire` other than `never`.
 
 ## Back up to encrypted Drive
 
