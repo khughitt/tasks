@@ -34,7 +34,7 @@ closed, so a decay run raises no drift signal. No pass runs `tasks decay --apply
 `sample --project`, `--group`, and `--all-projects` read registered roots, but `show`,
 `edit`, and `note` prefer the current checkout when the id's prefix matches it. From a
 worktree you could sample one copy of a task and rewrite another. So, before touching a
-sampled task, fix its root and run **every** later command for it as `tasks -C <root> ...`:
+task, fix its root and run **every** later command for it as `tasks -C <root> ...`:
 
 - `sample` ran unscoped: run `tasks where` to discover the project, even without a
   config in code. For `kind: "in-tree"`, use `.project.root`, including a project
@@ -90,7 +90,10 @@ and host checks. Publish only to authorized registered records matching §2.
    notes, decisions or ledger and report in evidence. Preserve existing
    `curate:` evidence. Count actual changes and unchanged judgments separately
    from proposals, human decisions and filed work. A keep with edits counts as
-   changed. A guarded closure proposed is still open.
+   changed. A guarded closure proposed is still open. Count drawn tasks only: list
+   incidental fixes and flags on other tasks in their own project's `coverage.native`,
+   with their commits in evidence, or only in the summary when that project publishes
+   no result.
 3. Record `completed` and the actual finish in UTC whole seconds when the
    procedure finishes, even with coverage limits. A park publishes nothing.
    A terminal incomplete attempt is `partial` with null completion.
