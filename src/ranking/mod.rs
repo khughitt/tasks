@@ -75,7 +75,10 @@ impl Document {
 
 pub(crate) fn rank(query: &str, phrase: &str, pool: impl Iterator<Item = Document>) -> Vec<Hit> {
     let query = query.to_lowercase();
-    let phrase = phrase.trim().to_lowercase();
+    // Python str.strip also treats the four ASCII information separators as whitespace.
+    let phrase = phrase
+        .trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+        .to_lowercase();
     let mut terms = Vec::new();
     let mut lookup = std::collections::HashMap::new();
     for word in tokens::tokens(&query) {
@@ -224,6 +227,25 @@ mod tests {
                     );
                 }
                 c.docs.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn phrase_trims_record_separators_like_the_evaluator() {
+        let cases: Vec<Case> = serde_json::from_slice(include_bytes!(
+            "../../tests/fixtures/ranking/synthetic.json"
+        ))
+        .unwrap();
+        let collision = cases.iter().find(|c| c.query == "delta").unwrap();
+        for separator in '\x1c'..='\x1f' {
+            for query in [format!("{separator}delta"), format!("delta{separator}")] {
+                let hits = rank(&query, &query, collision.docs.clone().into_iter());
+                assert_eq!(
+                    collision.docs[hits[0].index].id, collision.hits[0].0,
+                    "{query:?}"
+                );
+                assert!((hits[0].score - collision.hits[0].1).abs() < 1e-12);
             }
         }
     }
