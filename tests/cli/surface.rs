@@ -1,0 +1,869 @@
+//! End-to-end CLI tests for CLI vocabulary conformance, `--version`, sparse JSON, and closed pipes.
+
+use crate::cli_env::write_project_color;
+use crate::common;
+use crate::common::{TestEnv, accept_feedback, id_of};
+
+#[test]
+fn list_help_shows_sort_values_and_examples() {
+    let env = TestEnv::new();
+    let out = env
+        .cmd(env.home.path())
+        .args(["list", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Filter by status (repeatable)"), "{text}");
+    assert!(text.contains("Filter by tag (repeatable)"), "{text}");
+    assert!(text.contains("Only tasks owned by this value"), "{text}");
+    assert!(text.contains("--sort <SORT>"), "{text}");
+    assert!(
+        text.contains("priority (then last activity), updated, or created"),
+        "{text}"
+    );
+    assert!(text.contains("[default: priority]"), "{text}");
+    assert!(text.contains("Examples:"), "{text}");
+    assert!(text.contains("tasks list --sort updated"), "{text}");
+    assert!(text.contains("tasks list -n 5 --sort updated"), "{text}");
+    assert!(
+        text.contains("tasks list --status todo --tag cli"),
+        "{text}"
+    );
+}
+
+#[test]
+fn no_project_is_an_error_and_usage_errors_exit_2() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(env.fail(dir.path(), &["list"]), "no_project");
+    let out = env.cmd(dir.path()).args(["frobnicate"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn tasks_format_env_must_be_valid() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    // A flag overrides a valid TASKS_FORMAT, never the check on an invalid one.
+    for args in [
+        &["list"][..],
+        &["--pretty", "list"][..],
+        &["--json", "list"][..],
+    ] {
+        let out = env
+            .cmd(&dir)
+            .env("TASKS_FORMAT", "xml")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            text.contains("\"kind\":\"config\"")
+                && text.contains("TASKS_FORMAT must be json or pretty"),
+            "{args:?}: {text}"
+        );
+    }
+}
+
+/// A pipe whose read end is closed before the child writes: the first write gets EPIPE
+/// whatever the output's size. Piping to `head` is the same situation with a race in it.
+fn closed_pipe() -> (std::io::PipeReader, std::process::Stdio) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    (reader, std::process::Stdio::from(writer))
+}
+
+#[test]
+fn a_closed_stdout_reader_ends_the_command_quietly() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let id = id_of(env.json(&dir, &["add", "T", "-p", "2"]));
+
+    let (reader, stdout) = closed_pipe();
+    let child = env
+        .raw(&dir)
+        .args(["show", &id, "--pretty"])
+        .stdout(stdout)
+        .spawn()
+        .unwrap();
+    drop(reader);
+    let out = child.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+}
+
+#[test]
+fn a_closed_stderr_reader_does_not_panic_either() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+
+    // The error path writes to stderr and exits 1. With nothing reading it, the exit code
+    // must still be the one the command earned -- not 101 from a panic.
+    let (reader, stderr) = closed_pipe();
+    let mut child = env
+        .raw(&dir)
+        .args(["show", "sci-abcdef"])
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    drop(reader);
+    let status = child.wait().unwrap();
+
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn a_closed_stdout_reader_does_not_hide_what_check_found() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    std::fs::write(dir.join("tasks/sci-abcdef.md"), "garbage").unwrap();
+
+    // Falling through rather than exiting on the broken pipe is what keeps this 1: the
+    // findings are real whether or not anyone read the report.
+    let (reader, stdout) = closed_pipe();
+    let child = env
+        .raw(&dir)
+        .args(["check"])
+        .stdout(stdout)
+        .spawn()
+        .unwrap();
+    drop(reader);
+    let out = child.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+}
+
+#[test]
+fn sparse_json_omits_unset_task_fields_but_preserves_values_and_envelopes() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let empty = env.json(&dir, &["list"]);
+    assert_eq!(empty, serde_json::json!({"tasks": [], "warnings": []}));
+    let empty_next = env.json(&dir, &["next"]);
+    assert_eq!(empty_next.get("next"), Some(&serde_json::Value::Null));
+
+    let id = id_of(env.json(&dir, &["add", "Sparse", "-p", "0"]));
+    let raw = env.read(&dir, &format!("tasks/{id}.md"));
+    for command in ["list", "ready"] {
+        let out = env.json(&dir, &[command]);
+        let row = &out["tasks"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["priority"], 0);
+        assert_eq!(row["parallel"], false);
+        assert_eq!(row["child_count"], 0);
+        assert_eq!(row["open_descendant_count"], 0);
+        for key in [
+            "size", "process", "owner", "claim", "park", "tags", "depends",
+        ] {
+            assert!(row.get(key).is_none(), "{command}: {key}: {row}");
+        }
+        assert_eq!(out["warnings"], serde_json::json!([]));
+    }
+    let prime = env.json(&dir, &["prime"]);
+    assert!(prime["ready"][0].get("size").is_none());
+    assert!(prime["roadmap"][0].get("children").is_none());
+    assert_eq!(prime["doing"], serde_json::json!([]));
+    let tree = env.json(&dir, &["tree"]);
+    assert!(tree["nodes"][0].get("children").is_none());
+    let show = env.json(&dir, &["show", &id]);
+    for key in ["size", "tags", "depends"] {
+        assert!(show["task"].get(key).is_none(), "{key}: {show}");
+    }
+    assert_eq!(
+        show["task"]["notes"].as_array().unwrap().len(),
+        1,
+        "only the creation note: {show}"
+    );
+    for key in [
+        "claim",
+        "parent",
+        "spec_path",
+        "step_found",
+        "depends_on",
+        "children",
+    ] {
+        assert!(show.get(key).is_none(), "{key}: {show}");
+    }
+    assert_eq!(show["task"]["body"], "");
+    let next = env.json(&dir, &["next"]);
+    assert_eq!(next["next"]["task"], show["task"]);
+    assert!(next["next"].get("depends_on").is_none());
+    assert_eq!(env.read(&dir, &format!("tasks/{id}.md")), raw);
+
+    env.json(
+        &dir,
+        &["edit", &id, "--tag", "cli", "--size", "s", "--every", "30d"],
+    );
+    let row = &env.json(&dir, &["list"])["tasks"][0];
+    assert_eq!(row["tags"], serde_json::json!(["cli"]));
+    assert_eq!(row["size"], "s");
+    assert_eq!(row["periodic"]["every"], "30d");
+    assert_eq!(row["periodic"]["due_now"], false);
+    assert!(row["periodic"].get("due").is_none());
+    assert!(row["periodic"].get("last_done").is_none());
+    env.json(&dir, &["park", &id, "Resume here"]);
+    let parked = env.json(&dir, &["list", "--parked"]);
+    let row = &parked["tasks"][0];
+    assert!(row.get("depends").is_none());
+    assert!(row.get("parent").is_none());
+    assert_eq!(row["park"]["next_step"], "Resume here");
+    assert!(row["park"].get("reason").is_none());
+    assert_eq!(row["parallel"], false);
+}
+
+// ---- The shared CLI vocabulary: the behaviour half of the conformance test (the
+// structural half is `surface::tests::parser_surface_equals_table`). The vocabulary and
+// its design live with the table vendored as tools/cli.toml; see its header.
+
+fn table_commands() -> Vec<Vec<String>> {
+    let doc: toml::Value = toml::from_str(include_str!("../../tools/cli.toml")).unwrap();
+    doc["cli"]["tasks"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            c["path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// `--version` names the commit of the checkout the binary was built from, so a consumer
+/// can compare a host's build with a pinned commit; a build outside a checkout of this
+/// source prints the bare version.
+#[test]
+fn version_names_the_build_commit() {
+    let env = TestEnv::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git = |args: &[&str]| {
+        let out = common::git_fixture::command(env.home.path(), source)
+            .args(args)
+            .output()
+            .unwrap();
+        out.status.success().then(|| {
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .trim_end()
+                .to_string()
+        })
+    };
+    let toplevel = git(&["rev-parse", "--show-toplevel"])
+        .map(|top| std::path::Path::new(&top).canonicalize().unwrap());
+    let built_from_checkout = toplevel.as_deref() == Some(&*source.canonicalize().unwrap());
+    let out = env.cmd(source).arg("--version").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    let version = format!("tasks {}", env!("CARGO_PKG_VERSION"));
+    if !built_from_checkout {
+        assert_eq!(line, format!("{version}\n"));
+        return;
+    }
+    let head = git(&["rev-parse", "HEAD"]).unwrap();
+    let sha = line
+        .strip_prefix(&format!("{version} ("))
+        .and_then(|rest| rest.strip_suffix(")\n"))
+        .unwrap_or_else(|| panic!("no build commit in {line:?}"));
+    assert!(
+        sha.len() >= 7 && head.starts_with(sha),
+        "{sha:?} is not a short form of HEAD {head}"
+    );
+}
+
+#[test]
+fn cli_vocabulary_help_version_usage() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let mut paths = table_commands();
+    paths.push(vec![]);
+    for path in &paths {
+        for flag in ["--help", "-h"] {
+            let mut args = path.clone();
+            args.push(flag.to_string());
+            let out = env.cmd(&dir).args(&args).output().unwrap();
+            assert!(
+                out.status.success() && !out.stdout.is_empty() && out.stderr.is_empty(),
+                "{path:?} {flag}"
+            );
+        }
+        if !path.is_empty() {
+            let mut via_help = vec!["help".to_string()];
+            via_help.extend(path.iter().cloned());
+            let mut direct = path.clone();
+            direct.push("--help".into());
+            let a = env.cmd(&dir).args(&via_help).output().unwrap();
+            let b = env.cmd(&dir).args(&direct).output().unwrap();
+            assert_eq!(a.stdout, b.stdout, "help routing for {path:?}");
+        }
+    }
+    for flag in ["--version", "-V"] {
+        let out = env.cmd(&dir).args([flag]).output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("tasks "));
+    }
+    for args in [
+        vec!["bogus"],
+        vec!["list", "--bogus"],
+        vec!["show"],
+        vec!["help", "bogus"],
+    ] {
+        let out = env.cmd(&dir).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            out.stdout.is_empty()
+                && !out.stderr.is_empty()
+                && String::from_utf8_lossy(&out.stderr).lines().count() <= 2,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_vocabulary_enum_baselines_cover_every_enum_row() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    // `feedback` files into the registered `tasks` project; here that is a fixture
+    let target = env.init("tasks");
+    accept_feedback(&target, "The tasks CLI.");
+    let id = id_of(env.json(&dir, &["add", "Baseline"]));
+    let i = id.as_str();
+    // (path, binding) -> a real success; the value that must be replaced is the word after the binding, or the binding itself for a positional
+    let route_policy = env.home.path().join("records-route.toml");
+    std::fs::write(
+        &route_policy,
+        format!(
+            "version = 1\nhost = {:?}\nauthority_host = 'baseline'\nretired_roots = ['/nonexistent/former-records']\n[projects]\n",
+            std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim()
+        ),
+    )
+    .unwrap();
+    let route_policy = route_policy.to_str().unwrap().to_string();
+    let route_policy = route_policy.as_str();
+    type Baseline<'a> = ((Vec<&'a str>, &'a str), Vec<&'a str>);
+    let baselines: Vec<Baseline> = vec![
+        (
+            (vec!["list"], "--min-priority"),
+            vec!["list", "--min-priority", "1"],
+        ),
+        (
+            (vec!["list"], "--date-field"),
+            vec!["list", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["ready"], "--min-priority"),
+            vec!["ready", "--min-priority", "1"],
+        ),
+        (
+            (vec!["ready"], "--date-field"),
+            vec!["ready", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["search"], "--min-priority"),
+            vec!["search", "Baseline", "--min-priority", "1"],
+        ),
+        (
+            (vec!["search"], "--date-field"),
+            vec![
+                "search",
+                "Baseline",
+                "--since",
+                "2000-01-01",
+                "--date-field",
+                "created",
+            ],
+        ),
+        (
+            (vec!["tree"], "--min-priority"),
+            vec!["tree", "--min-priority", "1"],
+        ),
+        (
+            (vec!["tree"], "--priority"),
+            vec!["tree", "--priority", "1"],
+        ),
+        ((vec!["tree"], "--status"), vec!["tree", "--status", "todo"]),
+        (
+            (vec!["tree"], "--date-field"),
+            vec!["tree", "--since", "2000-01-01", "--date-field", "created"],
+        ),
+        (
+            (vec!["records", "route"], "--operation"),
+            vec![
+                "records",
+                "route",
+                "--config",
+                route_policy,
+                "--operation",
+                "session",
+            ],
+        ),
+        (
+            (vec!["goals"], "--sort"),
+            vec!["goals", "--sort", "activity"],
+        ),
+        (
+            (vec!["add"], "--status"),
+            vec!["add", "B1", "--status", "idea"],
+        ),
+        ((vec!["add"], "--size"), vec!["add", "B2", "--size", "s"]),
+        (
+            (vec!["add"], "--complexity"),
+            vec!["add", "B3", "--complexity", "low"],
+        ),
+        (
+            (vec!["add"], "--process"),
+            vec!["add", "B4", "--process", "direct"],
+        ),
+        (
+            (vec!["add"], "--priority"),
+            vec!["add", "B5", "--priority", "1"],
+        ),
+        (
+            (vec!["edit"], "--status"),
+            vec!["edit", i, "--status", "todo"],
+        ),
+        ((vec!["edit"], "--size"), vec!["edit", i, "--size", "m"]),
+        (
+            (vec!["edit"], "--complexity"),
+            vec!["edit", i, "--complexity", "mid"],
+        ),
+        (
+            (vec!["edit"], "--process"),
+            vec!["edit", i, "--process", "planned"],
+        ),
+        (
+            (vec!["edit"], "--priority"),
+            vec!["edit", i, "--priority", "2"],
+        ),
+        (
+            (vec!["add"], "--origin"),
+            vec!["add", "B6", "--origin", "user"],
+        ),
+        (
+            (vec!["edit"], "--origin"),
+            vec!["edit", i, "--origin", "agent"],
+        ),
+        (
+            (vec!["list"], "--origin"),
+            vec!["list", "--origin", "agent"],
+        ),
+        (
+            (vec!["ready"], "--origin"),
+            vec!["ready", "--origin", "agent"],
+        ),
+        (
+            (vec!["search"], "--origin"),
+            vec!["search", "Baseline", "--origin", "agent"],
+        ),
+        (
+            (vec!["feedback"], "--origin"),
+            vec![
+                "feedback",
+                "--project",
+                "tasks",
+                "the tool works",
+                "--category",
+                "positive",
+                "--origin",
+                "user",
+            ],
+        ),
+        ((vec!["list"], "--status"), vec!["list", "--status", "todo"]),
+        ((vec!["list"], "--sort"), vec!["list", "--sort", "updated"]),
+        (
+            (vec!["list"], "--priority"),
+            vec!["list", "--priority", "1"],
+        ),
+        ((vec!["list"], "--size"), vec!["list", "--size", "s"]),
+        (
+            (vec!["list"], "--complexity"),
+            vec!["list", "--complexity", "mid"],
+        ),
+        (
+            (vec!["list"], "--process"),
+            vec!["list", "--process", "direct"],
+        ),
+        (
+            (vec!["list"], "--waiting-on"),
+            vec!["list", "--parked", "--waiting-on", "user"],
+        ),
+        (
+            (vec!["search"], "--status"),
+            vec!["search", "x", "--status", "todo"],
+        ),
+        (
+            (vec!["search"], "--sort"),
+            vec!["search", "x", "--sort", "updated"],
+        ),
+        (
+            (vec!["search"], "--priority"),
+            vec!["search", "x", "--priority", "1"],
+        ),
+        (
+            (vec!["search"], "--size"),
+            vec!["search", "x", "--size", "s"],
+        ),
+        (
+            (vec!["search"], "--complexity"),
+            vec!["search", "x", "--complexity", "mid"],
+        ),
+        (
+            (vec!["search"], "--process"),
+            vec!["search", "x", "--process", "direct"],
+        ),
+        (
+            (vec!["search"], "--waiting-on"),
+            vec!["search", "x", "--parked", "--waiting-on", "user"],
+        ),
+        ((vec!["tags"], "--status"), vec!["tags", "--status", "todo"]),
+        ((vec!["docs"], "--kind"), vec!["docs", "--kind", "plan"]),
+        (
+            (vec!["projects"], "--sort"),
+            vec!["projects", "--sort", "size"],
+        ),
+        ((vec!["ready"], "--size"), vec!["ready", "--size", "m"]),
+        (
+            (vec!["ready"], "--priority"),
+            vec!["ready", "--priority", "1"],
+        ),
+        (
+            (vec!["ready"], "--complexity"),
+            vec!["ready", "--complexity", "mid"],
+        ),
+        (
+            (vec!["ready"], "--process"),
+            vec!["ready", "--process", "direct"],
+        ),
+        (
+            (vec!["ready"], "--max-complexity"),
+            vec!["ready", "--max-complexity", "low"],
+        ),
+        (
+            (vec!["next"], "--max-complexity"),
+            vec!["next", "--max-complexity", "low"],
+        ),
+        (
+            (vec!["lanes"], "--max-complexity"),
+            vec!["lanes", "--max-complexity", "low"],
+        ),
+        (
+            (vec!["graph"], "--format"),
+            vec!["graph", "--format", "dot"],
+        ),
+        (
+            (vec!["park"], "--waiting-on"),
+            vec!["park", i, "step", "--waiting-on", "user"],
+        ),
+        (
+            (vec!["park"], "--reason"),
+            vec!["park", i, "step", "--reason", "review"],
+        ),
+        (
+            (vec!["park"], "--complexity"),
+            vec![
+                "park",
+                i,
+                "step",
+                "--reason",
+                "capability",
+                "--complexity",
+                "high",
+            ],
+        ),
+        (
+            (vec!["decision", "open"], "--kind"),
+            vec![
+                "decision", "open", i, "--kind", "question", "--origin", "workflow", "--text",
+                "Which?",
+            ],
+        ),
+        (
+            (vec!["park"], "--decision-kind"),
+            vec![
+                "park",
+                i,
+                "step",
+                "--waiting-on",
+                "user",
+                "--reason",
+                "decision",
+                "--decision-kind",
+                "question",
+                "--decision-origin",
+                "workflow",
+                "--decision-text",
+                "Which?",
+            ],
+        ),
+        (
+            (vec!["feedback"], "--category"),
+            vec![
+                "feedback",
+                "--project",
+                "tasks",
+                "the tool works",
+                "--category",
+                "positive",
+            ],
+        ),
+    ];
+    let table = tasks_surface_enum_rows(); // (path, binding) for every enum option/arg row of `tasks` in tools/cli.toml
+    let covered: std::collections::BTreeSet<_> = baselines
+        .iter()
+        .map(|((p, b), _)| {
+            (
+                p.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                b.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(covered, table, "every enum row needs a baseline");
+    for ((_, binding), argv) in &baselines {
+        let ok = env.cmd(&dir).args(argv).output().unwrap();
+        assert!(
+            ok.status.success(),
+            "baseline {argv:?}: {}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        let pos = argv.iter().position(|w| w == binding).unwrap() + 1;
+        let mut bad = argv.clone();
+        bad[pos] = "__not_in_set__";
+        let out = env.cmd(&dir).args(&bad).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(
+            err.contains(binding) && err.contains("__not_in_set__"),
+            "{bad:?}: {err}"
+        );
+    }
+}
+
+fn tasks_surface_enum_rows() -> std::collections::BTreeSet<(Vec<String>, String)> {
+    let doc: toml::Value = toml::from_str(include_str!("../../tools/cli.toml")).unwrap();
+    let mut rows = std::collections::BTreeSet::new();
+    for cmd in doc["cli"]["tasks"]["commands"].as_array().unwrap() {
+        let path: Vec<String> = cmd["path"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect();
+        for opt in cmd
+            .get("options")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if opt["value"].as_str() == Some("enum") {
+                let name = match opt.get("shared") {
+                    Some(k) => doc["vocabulary"]["options"][k.as_str().unwrap()]["names"][0]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                    None => opt["names"][0].as_str().unwrap().to_string(),
+                };
+                rows.insert((path.clone(), name));
+            }
+        }
+        for arg in cmd
+            .get("args")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if arg["value"].as_str() == Some("enum") {
+                rows.insert((path.clone(), arg["name"].as_str().unwrap().to_string()));
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn cli_vocabulary_routing_output() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    // global routing: both placements, and the conflict
+    for args in [
+        vec!["--json", "list"],
+        vec!["list", "--json"],
+        vec!["--pretty", "list"],
+        vec!["list", "--pretty"],
+    ] {
+        assert!(
+            env.cmd(&dir).args(&args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        env.cmd(&dir)
+            .args(["--json", "list", "--pretty"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    // json failure: error object on stderr, nothing on stdout
+    let out = env.cmd(&dir).args(["show", "sci-000000"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(err["error"]["kind"].is_string() && err["error"]["detail"].is_string());
+    // output precedence: default json; TASKS_FORMAT=pretty flips it; --json wins over the variable
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(
+            &env.cmd(&dir).args(["list"]).output().unwrap().stdout
+        )
+        .is_ok()
+    );
+    let out = env
+        .cmd(&dir)
+        .env("TASKS_FORMAT", "pretty")
+        .args(["list"])
+        .output()
+        .unwrap();
+    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).is_err());
+    let out = env
+        .cmd(&dir)
+        .env("TASKS_FORMAT", "pretty")
+        .args(["--json", "list"])
+        .output()
+        .unwrap();
+    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok());
+    // color: accepted both sides, refused outside its set, honoured from the variable
+    assert!(
+        env.cmd(&dir)
+            .args(["--color", "never", "--pretty", "list"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        env.cmd(&dir)
+            .args(["--pretty", "list", "--color", "never"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        env.cmd(&dir)
+            .args(["--color", "sometimes", "list"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(
+        env.cmd(&dir)
+            .env("TASKS_COLOR", "always")
+            .args(["--pretty", "list"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    // check: clean prints nothing; findings containing an error print a JSON object and exit 1
+    write_project_color(&dir, "sci", "#123456");
+    let out = env.cmd(&dir).args(["check"]).output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+    std::fs::write(
+        dir.join("tasks/sci-ffffff.md"),
+        "---\nid: sci-ffffff\ntitle: Broken\nstatus: nonsense\n---\n",
+    )
+    .unwrap();
+    let out = env.cmd(&dir).args(["check"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .map(|v| v.is_object())
+            .unwrap_or(false)
+    );
+}
+
+#[test]
+fn cli_vocabulary_completion() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let complete = |words: &[&str], index: usize| {
+        let out = env
+            .cmd(&dir)
+            .env("TASKS_COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", index.to_string())
+            .env("_CLAP_IFS", "\n")
+            .arg("--")
+            .args(words)
+            .output()
+            .unwrap();
+        // clap's zsh callback prints `value:description` (its bash form prints bare values)
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split(':').next().unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+    };
+    let root = complete(&["tasks", ""], 1);
+    for name in ["add", "list", "sample", "prime", "quiet", "help"] {
+        assert!(root.contains(&name.to_string()), "{root:?}");
+    }
+    assert!(
+        complete(&["tasks", "list", "--"], 2)
+            .iter()
+            .any(|w| w == "--sort")
+    );
+    let sorts = complete(&["tasks", "list", "--sort", ""], 3);
+    for v in ["priority", "updated", "created"] {
+        assert!(sorts.contains(&v.to_string()), "{sorts:?}");
+    }
+    // the script registers the completer when sourced
+    let script = env
+        .cmd(&dir)
+        .env("TASKS_COMPLETE", "zsh")
+        .output()
+        .unwrap()
+        .stdout;
+    let path = dir.join("_tasks");
+    std::fs::write(&path, &script).unwrap();
+    let z = std::process::Command::new("zsh")
+        .args([
+            "-f",
+            "-c",
+            &format!(
+                "autoload -Uz compinit; compinit -D -u; source {}; print -r -- ${{_comps[tasks]}}",
+                path.display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&z.stdout).trim(),
+        "_clap_dynamic_completer_tasks"
+    );
+    let script = env
+        .cmd(&dir)
+        .env("TASKS_COMPLETE", "bash")
+        .output()
+        .unwrap()
+        .stdout;
+    std::fs::write(dir.join("tasks.bash"), &script).unwrap();
+    let b = std::process::Command::new("bash")
+        .args([
+            "-c",
+            &format!(
+                "source {}; complete -p tasks",
+                dir.join("tasks.bash").display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+}

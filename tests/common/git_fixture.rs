@@ -96,7 +96,16 @@ pub fn hostile_parent(test: &str) -> bool {
         config_bytes,
         "foreign global config changed: {out:?}"
     );
-    assert!(out.status.success(), "fixture child: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "fixture child failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+        "fixture child did not run expected test `{test}`:\nstdout: {stdout}\nstderr: {stderr}"
+    );
     true
 }
 use std::ffi::OsStr;

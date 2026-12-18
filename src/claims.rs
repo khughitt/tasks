@@ -1382,7 +1382,7 @@ pub fn resolve_identity(
 /// agree on the session anyway and the fresh one carries current fields — a repeated
 /// `start` must still be able to replace a stale pid with the one this session supplies,
 /// and a native level's `tagged` form (`codex:<id>` for a claim whose session is the raw
-/// id) must still reach the park and escalation records that `tests/cli.rs` asserts.
+/// id) must still reach the park and escalation records that `tests/cli/` asserts.
 pub fn continuation_identity(claim: &Claim) -> Identity {
     Identity {
         session: claim.session.clone(),
