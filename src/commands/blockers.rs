@@ -60,7 +60,7 @@ pub fn run(mut ctx: ReadCtx, args: BlockersArgs) -> Result<Output> {
         }
     }
     let analysis = crate::blockers::build(&all, &ctx.registry, coverage, |id| {
-        super::list::scan_lookup(&ctx, &all, id)
+        super::select::scan_lookup(&ctx, &all, id)
     })?;
 
     // Every ranked prefix's store, before truncation, so a malformed one fails even at -n 0.

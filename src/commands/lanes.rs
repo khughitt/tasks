@@ -21,13 +21,13 @@ pub fn run(
 ) -> Result<Output> {
     let cutoff = crate::complexity::cutoff(max_complexity.as_deref())?;
     // The strict-flag, lenient-variable union `ready`, `next`, and `prime` build.
-    let without = Without::from_env(&without.without, &super::list::vocabularies(&ctx.scope))?;
+    let without = Without::from_env(&without.without, &super::select::vocabularies(&ctx.scope))?;
     let (all, claims) = ctx.scan_with_claims()?;
     let now = crate::time::parse(&crate::time::now())?;
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
-    let halts = super::list::halt_snapshots(&mut ctx, &all);
-    let deps = super::list::review_deps(&mut ctx, &all)?;
+    let halts = super::select::halt_snapshots(&mut ctx, &all);
+    let deps = super::select::review_deps(&mut ctx, &all)?;
     let lanes = rows(
         &mut ctx, &all, &hierarchy, &deps, &claims, &halts, cutoff, &without, now, None,
     )?;
@@ -76,7 +76,7 @@ pub(super) fn rows<'a>(
             }
             closed.insert(
                 dependency.clone(),
-                super::list::known_closed(ctx, all, dependency)?,
+                super::select::known_closed(ctx, all, dependency)?,
             );
         }
         if let Some(park) = claims.park(&task.id)
@@ -108,7 +108,7 @@ pub(super) fn rows<'a>(
         }
     }
     let (holds, mine) = load_holds(ctx, now)?;
-    let vocabularies = super::list::vocabularies(&ctx.scope);
+    let vocabularies = super::select::vocabularies(&ctx.scope);
     let dependency = |id: &TaskId| closed.get(id).copied().flatten();
     let decision_watch_held = |id: &TaskId| held_watches.contains(id);
     Ok(crate::lanes::build(&Inputs {
@@ -146,7 +146,7 @@ fn load_holds(ctx: &mut ReadCtx, now: OffsetDateTime) -> Result<(HoldSnapshot, M
     let mine = if holds.is_empty() {
         Mine::default()
     } else {
-        super::list::view_holds(&holds, &mut fresh, &ctx.host)?
+        super::select::view_holds(&holds, &mut fresh, &ctx.host)?
     };
     for warning in fresh {
         if !ctx.warnings.contains(&warning) {

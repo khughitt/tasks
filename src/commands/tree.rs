@@ -1,6 +1,6 @@
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
-use super::list::{SelectionFields, SelectionOrder, projected_tree_order, select_tasks};
+use super::select::{SelectionFields, SelectionOrder, projected_tree_order, select_tasks};
 use crate::claims::ClaimSnapshot;
 use crate::cli::FilterArgs;
 use crate::error::{Error, Result};
@@ -291,7 +291,7 @@ pub(super) fn tree_at(
             .transpose()?;
         let evidence = projects
             .iter()
-            .map(|(_, range)| super::list::review_deps(&mut ctx, &captured[range.clone()]))
+            .map(|(_, range)| super::select::review_deps(&mut ctx, &captured[range.clone()]))
             .collect::<Result<Vec<_>>>()?;
         let claims = ClaimSnapshot::default();
         let mut selected: BTreeMap<String, Vec<SelectedRow<'_>>> = BTreeMap::new();
@@ -354,7 +354,7 @@ pub(super) fn tree_at(
                     return Err(Error::TaskNotFound(root.to_string()));
                 }
             }
-            let deps = super::list::review_deps(&mut ctx, tasks)?;
+            let deps = super::select::review_deps(&mut ctx, tasks)?;
             nodes.extend(crate::hierarchy::forest(
                 tasks,
                 &hierarchy,
