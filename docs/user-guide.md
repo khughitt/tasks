@@ -297,6 +297,33 @@ word boundary at both ends of the phrase. A text edge or a neighboring character
 other than a Unicode alphanumeric character or underscore counts as a boundary.
 For example, `--word tab` matches `Tab` and `tab-completion`.
 
+When you remember only parts of a task, try
+`tasks search --ranked "parser archive" --all-projects`. Check for `--ranked`
+in `tasks search --help` first on older installations. Each term can match
+independently in the short or long title, tldr, body, notes (including archived
+notes) and tags. Identifiers such as `src/filter.rs` contribute both the path
+and its components. Quote flags after `--`, as in
+`tasks search --ranked -- "--all-projects"`.
+
+Ranking uses BM25 with a bonus for an exact phrase in the short title, tldr or
+body. Words are ASCII letters and digits. Common stop words and single letters
+are ignored, so a query such as `the` returns no rows. This is lexical search.
+It does not infer synonyms or read attachment contents. It skips lifecycle
+markers and attachment records. Newer park options can still match as note text.
+
+Filters choose the pool before scoring. Open tasks are the default. Use
+`tasks search --ranked parser --status done -n 10` for completed work.
+The default limit is five across all projects. `-n` replaces it, and
+`--pretty --by-project` groups the results after the cut. Each result adds
+`score` and `matched_fields`. Compare scores only for the same query and pool.
+JSON retains full precision. Pretty output rounds to three decimal places.
+Direct dependency warnings cover only returned tasks. Scope, scan and review
+warnings can still appear at `-n 0`.
+
+Ranked search conflicts with `--word`, `--sort`, `--reverse`, `--pending`,
+`--parked`, `--waiting-on`, `--periodic` and `--deferred`.
+Keep using literal search for the verbatim check before filing.
+
 Use `tasks --json show ID --summary` for a single task in at most 12,288 stdout
 bytes, including the final newline. It preserves the body, ownership, resolved
 links, inventory and warnings. The view keeps the creation note when present and

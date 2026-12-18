@@ -75,7 +75,7 @@ a re-review with `--reviewed` clears `awaiting_user` unless `--awaiting-user` is
 again, and `--no-reviewed` readmits it with the answer.
 `tasks search "<phrase>"` is `list` narrowed to tasks whose title, long title, tldr or body contains the
 phrase (a literal, case-insensitive substring by default). Add `--word` to require
-a word boundary at both ends of the phrase. Notes are not searched. Search takes
+a word boundary at both ends of the phrase. Literal search skips notes and takes
 every `list` option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
 duplicate check before filing. Decayed tasks (dropped and tagged `decayed`) are not open,
 so they leave `list`, `ready`, `next`, `sample` and the review queue; find them with
@@ -83,6 +83,19 @@ so they leave `list`, `ready`, `next`, `sample` and the review queue; find them 
 `tasks search "<phrase>" --status dropped --tag decayed --all-projects`. A decayed match
 can be revived (`tasks revive <id>`) instead of filed again. To search a specific set, give comma-separated registered
 prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
+
+For recall across fields, check that `tasks search --help` lists `--ranked`,
+then try `tasks search --ranked "parser archive" --all-projects`. Keep the
+verbatim filing check above. Any term can match across titles, tldr, body,
+tags and logical notes including archives. Newer park boilerplate can match.
+This is lexical matching with ASCII words and code identifiers. Stop words
+alone return no hits. Filters choose the pool first. For closed work use
+`tasks search --ranked parser --status done -n 10`. The default is five hits
+globally. `-n` replaces it. Read `matched_fields` for evidence and compare
+`score` only within a query and pool. Direct dependency warnings cover returned
+rows only. Scope, scan and review warnings remain. Omit `--word`, `--sort`,
+`--reverse`, `--pending`, `--parked`, `--waiting-on`, `--periodic` and `--deferred`
+when ranking.
 
 ## Goals and lanes
 

@@ -1124,19 +1124,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::Decay(o) => decay_lines(o),
         Output::Revive(o) => revive_lines(o),
         Output::List(o) => {
-            let table = match &o.sections {
-                None => task_table(&o.tasks, o.date, painter, layout),
-                Some(sections) => {
-                    let marks = Marks::of(&o.tasks);
-                    project_sections_table(
-                        sections,
-                        &task_columns(marks, false),
-                        |index| Some(task_row(&o.tasks[index], o.date, painter, marks, false, "")),
-                        painter,
-                        layout,
-                    )
-                }
-            };
+            let table = task_table(&o.tasks, o.sections.as_deref(), o.date, painter, layout);
             let mut rendered = format!("{}{table}", halt_line(&o.halts));
             let shown = displayed(&o.tasks, o.sections.as_deref());
             append_actions(&mut rendered, shown.into_iter().map(|row| (row.id.as_str(), row.actions.as_deref())), painter, layout);
@@ -2386,16 +2374,68 @@ fn displayed<'a, T>(rows: &'a [T], sections: Option<&[ProjectSection]>) -> Vec<&
 
 fn task_table(
     rows: &[TaskSummary],
+    sections: Option<&[ProjectSection]>,
     date: DateColumn,
     painter: &Painter,
     layout: &crate::table::Layout,
 ) -> String {
+    use crate::table::Detail;
+
     let marks = Marks::of(rows);
-    let built: Vec<crate::table::Row> = rows
-        .iter()
-        .map(|row| task_row(row, date, painter, marks, false, ""))
-        .collect();
-    crate::table::render(&task_columns(marks, false), &built, layout, None, painter)
+    let mut columns = task_columns(marks, false);
+    // Leave room for a wrapping title beside the id and date. Marks::of
+    // always places optional columns between the id and date.
+    let compact = layout.width.is_some_and(|width| width <= 100)
+        && rows.first().is_some_and(|row| row.ranking.is_some());
+    let metadata = 1..columns.len() - 2;
+    let labels = if compact {
+        columns
+            .drain(metadata.clone())
+            .map(|col| col.header)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let build = |row: &TaskSummary| {
+        let mut rendered = task_row(row, date, painter, marks, false, "");
+        if let Some(ranking) = &row.ranking {
+            if compact {
+                let values = rendered
+                    .cells
+                    .drain(metadata.clone())
+                    .zip(&labels)
+                    .filter(|(value, _)| !value.is_empty())
+                    .map(|(value, label)| match *label {
+                        "P" | "||" => value,
+                        _ => format!("{label} {value}"),
+                    })
+                    .collect::<Vec<_>>();
+                rendered
+                    .details
+                    .push(("details", Detail::Wrap(values.join("  "))));
+            }
+            rendered
+                .details
+                .push(("score", Detail::Wrap(format!("{:.3}", ranking.score))));
+            rendered.details.push((
+                "matched_fields",
+                Detail::Wrap(ranking.matched_fields.join(", ")),
+            ));
+        }
+        rendered
+    };
+    if let Some(sections) = sections {
+        project_sections_table(
+            sections,
+            &columns,
+            |i| Some(build(&rows[i])),
+            painter,
+            layout,
+        )
+    } else {
+        let built = rows.iter().map(build).collect::<Vec<_>>();
+        crate::table::render(&columns, &built, layout, None, painter)
+    }
 }
 
 fn parked_columns() -> Vec<crate::table::Column> {

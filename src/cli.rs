@@ -1150,10 +1150,10 @@ pub enum Command {
     },
     /// Search tasks by literal phrase or ranked terms.
     #[command(
-        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
+        after_help = "Literal search matches a case-insensitive substring of the title, long title,\ntldr or body. With --word, both ends of the phrase must be at a text edge or\nnext to a character other than a Unicode alphanumeric or an underscore.\n\nWith --ranked, any matching term can contribute. Rank across titles, tldr,\nbody, logical notes (including archives) and tags. Use -n to replace the\ndefault five hits. Only open tasks are searched unless filters widen the pool.\nCommon words and single letters alone yield no hits. Compare scores only within\nthe same query and pool. Direct dependency warnings cover returned rows.\nCannot combine with --word, --sort, --reverse, --pending, --parked,\n--waiting-on, --periodic or --deferred.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search --ranked \"parser archive\" --all-projects\n  tasks search --ranked parser --status done -n 10\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
     )]
     Search {
-        /// The phrase to find; quote several words to search for them together.
+        /// The phrase or ranked terms to find. Quote multiple words as one argument.
         #[arg(value_name = "QUERY")]
         query: String,
         /// Require word boundaries at both ends of the phrase.

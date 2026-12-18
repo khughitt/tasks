@@ -35372,3 +35372,162 @@ fn search_ranked_observes_resolved_parks_without_repair() {
     env.json(&dir, &["search", "quartz"]);
     assert_ne!(std::fs::read(store).unwrap(), stale);
 }
+
+#[test]
+fn search_ranked_pretty_wraps_each_hit_before_grouped_actions() {
+    use unicode_width::UnicodeWidthStr;
+    let mut env = TestEnv::new();
+    let alpha = env.init("alpha");
+    let beta = env.init("longproj");
+    let mut tied = Vec::new();
+    for _ in 0..2 {
+        tied.push(id_of(env.json(
+            &alpha,
+            &[
+                "add",
+                "Topaz in the reference implementation",
+                "--tag",
+                "sample",
+            ],
+        )));
+    }
+    tied.sort();
+    let top = id_of(env.json(
+        &beta,
+        &[
+            "add",
+            "Topaz recovery and diagnostic procedures",
+            "--tag",
+            "topaz",
+            "--tag",
+            "longer-label",
+            "--tldr",
+            "topaz",
+            "-b",
+            "topaz",
+            "--size",
+            "xl",
+            "--complexity",
+            "high",
+            "--process",
+            "planned",
+            "--parallel",
+            "-p",
+            "0",
+        ],
+    ));
+    env.json(&beta, &["note", &top, "topaz"]);
+    let omitted = id_of(env.json(&alpha, &["add", "Other"]));
+    env.json(&alpha, &["note", &omitted, "topaz"]);
+    let args = [
+        "search",
+        "--ranked",
+        "topaz",
+        "--all-projects",
+        "-n",
+        "3",
+        "--actions",
+    ];
+    let json = env.json(&alpha, &args);
+    let rows = json["tasks"].as_array().unwrap();
+    assert_eq!(rows[0]["id"], top);
+    assert_eq!(rows[1]["id"], tied[0]);
+    assert_eq!(rows[2]["id"], tied[1]);
+    for grouped in [false, true] {
+        for headers in [false, true] {
+            for width in [Some("80"), Some("160"), None] {
+                let mut cmd = env.cmd(&alpha);
+                cmd.env("TZ", "UTC");
+                cmd.args([
+                    "--pretty",
+                    "--color",
+                    "always",
+                    if headers { "--headers" } else { "--no-headers" },
+                ])
+                .args(args);
+                if grouped {
+                    cmd.arg("--by-project");
+                }
+                if let Some(w) = width {
+                    cmd.env("COLUMNS", w);
+                } else {
+                    cmd.env_remove("COLUMNS");
+                }
+                let output = cmd.output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                assert!(has_ansi(&output.stdout));
+                let plain = strip_ansi(std::str::from_utf8(&output.stdout).unwrap());
+                assert!(!plain.contains(&omitted));
+                let order = if grouped { [1, 2, 0] } else { [0, 1, 2] };
+                let mut rest = plain.as_str();
+                for i in order {
+                    let row = &rows[i];
+                    let id = row["id"].as_str().unwrap();
+                    let after = rest.split_once(id).unwrap().1;
+                    let (block, next) = after
+                        .split_once("matched_fields:")
+                        .unwrap_or_else(|| panic!("{plain}"));
+                    let score = format!("{:.3}", row["score"].as_f64().unwrap());
+                    assert!(
+                        block.contains("score:") && block.contains(&score),
+                        "{plain}"
+                    );
+                    assert!(
+                        block.contains(&row["updated"].as_str().unwrap()[..10]),
+                        "{plain}"
+                    );
+                    let fields = if i == 0 {
+                        "title, tldr, body, notes, tags"
+                    } else {
+                        "title"
+                    };
+                    assert!(next.trim_start().starts_with(fields), "{plain}");
+                    rest = next;
+                }
+                for i in order {
+                    rest = rest.split_once(rows[i]["id"].as_str().unwrap()).unwrap().1;
+                }
+                assert_eq!(plain.matches("matched_fields:").count(), 3);
+                let headings = plain
+                    .lines()
+                    .filter(|l| l.contains("date") && l.contains("title"))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    headings.len(),
+                    if !headers {
+                        0
+                    } else if grouped {
+                        2
+                    } else {
+                        1
+                    },
+                    "{plain}"
+                );
+                if grouped && headers {
+                    assert_eq!(headings[0], headings[1]);
+                }
+                for value in [
+                    "Topaz",
+                    "procedures",
+                    "longer-label",
+                    "P0",
+                    "planned",
+                    "high",
+                    "xl",
+                    "todo",
+                    "||",
+                ] {
+                    assert!(plain.contains(value), "{value} in {plain}");
+                }
+                if width == Some("80") {
+                    assert!(plain.lines().all(|line| line.width() <= 80), "{plain}");
+                    assert!(plain.contains("details:"), "{plain}");
+                    assert!(headings.iter().all(|line| !line.contains("status")));
+                } else {
+                    assert!(!plain.contains("details:"));
+                    assert!(headings.iter().all(|line| line.contains("status")));
+                }
+            }
+        }
+    }
+}
