@@ -35042,3 +35042,333 @@ fn retrospective_recipe_commands_return_expected_ids_in_isolated_fixture() {
         );
     }
 }
+
+#[test]
+fn search_ranked_rows_and_filtered_statistics() {
+    let mut env = TestEnv::new();
+    let dir = env.init("abc");
+    let id = id_of(env.json(&dir, &["add", "Archive", "-p", "2", "--tag", "x"]));
+    env.json(
+        &dir,
+        &["add", "Archive archive archive", "-p", "1", "--tag", "x"],
+    );
+    env.json(&dir, &["add", "Archive", "-p", "2", "--tag", "y"]);
+    let args = [
+        "search",
+        "--ranked",
+        "archive",
+        "-p",
+        "2",
+        "--tag",
+        "x",
+        "--actions",
+    ];
+    let mut got = env.json(&dir, &args);
+    assert_eq!(search_ids(&got), [id.as_str()]);
+    let row = got["tasks"][0].as_object_mut().unwrap();
+    assert_eq!(
+        row.remove("matched_fields").unwrap(),
+        serde_json::json!(["title"])
+    );
+    assert!((row.remove("score").unwrap().as_f64().unwrap() - 0.4027549014324932).abs() < 1e-12);
+    assert!(row["actions"].is_array());
+    assert_eq!(
+        got,
+        env.json(&dir, &["list", "-p", "2", "--tag", "x", "--actions"])
+    );
+    env.json(&dir, &["note", &id, "archive --all-projects"]);
+    env.json(
+        &dir,
+        &[
+            "edit", &id, "--tldr", "archive", "--body", "archive", "--tag", "archive",
+        ],
+    );
+    let row = &env.json(&dir, &["search", "--ranked", "archive", "--tag", "archive"])["tasks"][0];
+    assert_eq!(
+        row["matched_fields"],
+        serde_json::json!(["title", "tldr", "body", "notes", "tags"])
+    );
+    assert_eq!(
+        search_ids(&env.json(&dir, &["search", "--ranked", "--", "--all-projects"])),
+        [id.as_str()]
+    );
+    for query in ["the", "!", "zzzz"] {
+        assert!(search_ids(&env.json(&dir, &["search", "--ranked", query])).is_empty());
+    }
+    env.json(&dir, &["done", &id, "complete"]);
+    for field in ["completed", "closed"] {
+        assert_eq!(
+            search_ids(&env.json(
+                &dir,
+                &[
+                    "search",
+                    "--ranked",
+                    "archive",
+                    "--date-field",
+                    field,
+                    "--since",
+                    "1d"
+                ]
+            )),
+            [id.as_str()]
+        );
+    }
+    assert_eq!(
+        search_ids(&env.json(&dir, &["search", "--ranked", "archive", "--status", "done"])),
+        [id]
+    );
+}
+
+#[test]
+fn search_ranked_global_limit_ties_and_routes() {
+    let mut env = TestEnv::new();
+    let (sci, fam, ops) = grouped_projects(&mut env);
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        ids.push(id_of(env.json(
+            if i % 2 == 0 { &sci } else { &fam },
+            &["add", "Orchid", "-p", if i % 2 == 0 { "0" } else { "3" }],
+        )));
+    }
+    env.json(&ops, &["add", "Orchid"]);
+    ids.sort();
+    let all = env.json(
+        &sci,
+        &[
+            "search",
+            "--ranked",
+            "orchid",
+            "--projects",
+            "fam,sci,fam",
+            "--limit",
+            "10",
+        ],
+    );
+    let tasks = all["tasks"].as_array().unwrap();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    for (extra, n) in [
+        (vec![], 5),
+        (vec!["-n", "0"], 0),
+        (vec!["-n", "1"], 1),
+        (vec!["-n", "7"], 7),
+    ] {
+        let mut args = vec!["search", "--ranked", "orchid", "--group", "vf"];
+        args.extend(extra);
+        assert_eq!(
+            env.json(&sci, &args)["tasks"],
+            serde_json::json!(&tasks[..n])
+        );
+    }
+    let outside = env.home.path();
+    assert_eq!(
+        search_ids(&env.json(
+            outside,
+            &["search", "--ranked", "orchid", "--project", "fam"]
+        )),
+        ids[..4]
+    );
+    assert_eq!(
+        search_ids(&env.json(
+            outside,
+            &["-C", sci.to_str().unwrap(), "search", "--ranked", "orchid"]
+        )),
+        ids[4..]
+    );
+    let literal = env.json(&sci, &["search", "orchid", "--all-projects"]);
+    assert_eq!(search_ids(&literal).len(), 9);
+    for v in [
+        literal,
+        env.json(&sci, &["search", "--word", "orchid"]),
+        env.json(&sci, &["search", "--deferred", "orchid"]),
+    ] {
+        for row in v["tasks"].as_array().unwrap() {
+            assert!(row.get("score").is_none() && row.get("matched_fields").is_none());
+        }
+    }
+    assert!(search_ids(&env.json(&sci, &["search", " orchid "])).is_empty());
+}
+
+#[test]
+fn search_ranked_conflicts_errors_and_completion() {
+    let mut env = TestEnv::new();
+    let dir = env.init("abc");
+    assert_eq!(env.fail(&dir, &["search", "--ranked", "  "]), "validation");
+    assert_eq!(
+        env.fail(&dir, &["search", "--ranked", "foo", "--by-project"]),
+        "requires_pretty"
+    );
+    for flags in [
+        "--word",
+        "--reverse",
+        "--sort priority",
+        "--sort updated",
+        "--pending",
+        "--parked",
+        "--parked --waiting-on user",
+        "--waiting-on agent",
+        "--periodic",
+        "--deferred",
+        "-n -1",
+    ] {
+        let mut args = vec!["search", "--ranked", "query"];
+        args.extend(flags.split_whitespace());
+        env.usage(&dir, &args);
+    }
+    assert!(
+        env.complete(&dir, "bash", 2, &["tasks", "search", "--rank"])
+            .contains(&"--ranked".to_string())
+    );
+}
+
+#[test]
+fn search_ranked_dependency_warnings_follow_the_cut() {
+    let mut env = TestEnv::new();
+    let dir = env.init("abc");
+    let gone = env.init("gone");
+    for (title, dep) in [
+        ("Quartz", "abc-111111"),
+        ("Very long quartz description", "abc-222222"),
+    ] {
+        let id = id_of(env.json(&dir, &["add", title]));
+        let path = dir.join(format!("tasks/{id}.md"));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            path,
+            raw.replace("depends: []", &format!("depends: [{dep}]")),
+        )
+        .unwrap();
+    }
+    std::fs::remove_dir_all(gone).unwrap();
+    let one = env.json(&dir, &["search", "--ranked", "quartz", "-n", "1"]);
+    assert_eq!(one["tasks"][0]["title"], "Quartz");
+    let warnings = warnings_of(&one);
+    assert_eq!(warnings.len(), 1, "{one}");
+    assert!(warnings[0].contains("abc-111111"));
+    for query in ["quartz", "the"] {
+        let zero = env.json(
+            &dir,
+            &["search", "--ranked", query, "--all-projects", "-n", "0"],
+        );
+        let warnings = warnings_of(&zero);
+        assert_eq!(warnings.len(), 1, "{zero}");
+        assert!(warnings[0].contains("project gone"));
+    }
+    assert_eq!(
+        warnings_of(&env.json(&dir, &["search", "quartz", "-n", "0"])).len(),
+        2
+    );
+}
+
+#[test]
+fn search_ranked_verified_history_and_future_warnings() {
+    let mut env = TestEnv::new();
+    let root = env.init("ab");
+    let id = id_of(env.json(&root, &["add", "Current"]));
+    env.json(&root, &["note", &id, "quartz"]);
+    let (first, bytes) = common::archive_inline(&root, &id, true);
+    env.json(&root, &["note", &id, "jasper"]);
+    let (second, _) = common::archive_inline(&root, &id, false);
+    let record = root.join(format!("tasks/{id}.md"));
+    let raw = std::fs::read_to_string(&record).unwrap();
+    let archive = root.join(format!("tasks/files/{id}/{first}"));
+    std::fs::write(
+        root.join("tasks/ab-000009.md"),
+        "---\nformat: 9\nid: ab-000009\ntitle: Future\n---\n",
+    )
+    .unwrap();
+    for word in ["quartz", "jasper"] {
+        let v = env.json(&root, &["search", "--ranked", word]);
+        assert_eq!(
+            v["tasks"][0]["matched_fields"],
+            serde_json::json!(["notes"])
+        );
+        assert!(
+            warnings_of(&v)
+                .iter()
+                .any(|w| w.contains("unsupported_record_version"))
+        );
+    }
+    let failure = |reason: &str| {
+        let e = error_of(&env, &root, &["search", "--ranked", "quartz"]);
+        assert!(e.to_string().contains(reason), "{e}");
+    };
+    std::fs::remove_file(&archive).unwrap();
+    failure(&first);
+    std::fs::write(&archive, "bad").unwrap();
+    failure("SHA-256 mismatch");
+    std::fs::write(&archive, bytes).unwrap();
+    std::fs::write(&record, raw.replacen(":2\"", ":9\"", 1)).unwrap();
+    failure("note count mismatch");
+    std::fs::write(&record, raw.replace(&second, "other.notes")).unwrap();
+    failure("no live attached ledger entry");
+}
+
+#[test]
+fn search_ranked_observes_resolved_parks_without_repair() {
+    let mut env = TestEnv::new();
+    let dir = env.init("ab");
+    let id = id_of(env.json(&dir, &["add", "Quartz", "-p", "1"]));
+    let hidden = id_of(env.json(&dir, &["add", "Quartz", "-p", "2"]));
+    let both = [
+        (&id, "6f76bdab-e417-4ae7-81ce-09fc70d6487a"),
+        (&hidden, "6f76bdab-e417-4ae7-81ce-09fc70d6487b"),
+    ];
+    for (task, decision) in both {
+        env.cmd(&dir)
+            .env("TASKS_SESSION", "test:host-a")
+            .args([
+                "park",
+                task,
+                "Next step",
+                "--waiting-on",
+                "user",
+                "--reason",
+                "approval",
+                "--decision",
+                decision,
+                "--decision-kind",
+                "approval",
+                "--decision-origin",
+                "workflow",
+                "--decision-text",
+                "Approve spec?",
+                "--artifact-path",
+                "docs/specs/s.md",
+                "--artifact-sha256",
+                &"a".repeat(64),
+            ])
+            .assert()
+            .success();
+    }
+    let store = env.claim_store("ab");
+    let stale = std::fs::read(&store).unwrap();
+    for (task, decision) in both {
+        env.json(
+            &dir,
+            &[
+                "decision", "answer", task, decision, "--accept", "Yes", "--by", "reviewer",
+            ],
+        );
+    }
+    std::fs::write(&store, &stale).unwrap();
+    for actions in [false, true] {
+        let mut args = vec!["search", "--ranked", "quartz", "-p", "1"];
+        if actions {
+            args.push("--actions");
+        }
+        let v = env.json(&dir, &args);
+        assert_eq!(search_ids(&v), [id.as_str()]);
+        let row = &v["tasks"][0];
+        assert_eq!(row["park"]["waiting_on"], "agent", "{v}");
+        assert_eq!(row["actions"].is_array(), actions);
+        assert_eq!(std::fs::read(&store).unwrap(), stale);
+    }
+    env.json(&dir, &["search", "quartz"]);
+    assert_ne!(std::fs::read(store).unwrap(), stale);
+}

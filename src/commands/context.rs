@@ -643,6 +643,19 @@ impl ReadCtx {
         Ok((all, claims))
     }
 
+    /// Observe the same handoffs as an ordinary list without writing back repairs.
+    pub(crate) fn observe_with_claims_at(
+        &mut self,
+        now: time::OffsetDateTime,
+    ) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot)> {
+        let all = self.scan_mixed()?;
+        let prefixes = self.scope.prefixes();
+        let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
+        claims.observe_resolved_parks(&all);
+        claims.evaluate_park_validities(&self.registry, &crate::claims::hostname());
+        Ok((all, claims))
+    }
+
     pub fn resolve_task(&self, id: &TaskId) -> Result<Option<Task>> {
         self.scope.resolve_canonical_task(&self.registry, id)
     }

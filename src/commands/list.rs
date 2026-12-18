@@ -113,6 +113,19 @@ pub(super) struct SelectionFields<'s, 'records> {
     pub(super) now: OffsetDateTime,
 }
 
+impl SelectionFields<'_, '_> {
+    fn matches(&self, task: &Task, filter: &TaskFilter) -> bool {
+        filter.matches(&Fields::of_task(
+            task,
+            self.hierarchy,
+            self.deps,
+            self.claims,
+            self.registry,
+            self.now,
+        ))
+    }
+}
+
 pub(super) fn select_tasks<'a>(
     scan: &SelectionFields<'_, '_>,
     pool: impl IntoIterator<Item = &'a Task>,
@@ -124,15 +137,7 @@ pub(super) fn select_tasks<'a>(
 ) -> Result<Vec<&'a Task>> {
     let mut selected = Vec::new();
     for task in pool {
-        if filter.matches(&Fields::of_task(
-            task,
-            scan.hierarchy,
-            scan.deps,
-            scan.claims,
-            scan.registry,
-            scan.now,
-        )) && text.is_none_or(|query| query.matches(task))
-        {
+        if scan.matches(task, filter) && text.is_none_or(|query| query.matches(task)) {
             on_match(task)?;
             selected.push(task);
         }
@@ -160,24 +165,32 @@ pub(super) fn projected_tree_order(a: &Task, b: &Task, registry: &Registry) -> s
     })
 }
 
-/// `list`, and `search` when `text` is given: the text predicate narrows the same
-/// selection, pools, order, and output.
-pub fn list(
+pub(super) enum Search {
+    Literal(TextQuery),
+    Ranked(String),
+}
+
+pub(super) fn list(
     ctx: ReadCtx,
     args: ListArgs,
-    text: Option<TextQuery>,
+    search: Option<Search>,
     paint_tags: bool,
 ) -> Result<Output> {
-    list_at(ctx, args, text, paint_tags, OffsetDateTime::now_utc())
+    list_at(ctx, args, search, paint_tags, OffsetDateTime::now_utc())
 }
 
 fn list_at(
     mut ctx: ReadCtx,
     args: ListArgs,
-    text: Option<TextQuery>,
+    search: Option<Search>,
     paint_tags: bool,
     now: OffsetDateTime,
 ) -> Result<Output> {
+    let (text, ranked) = match search {
+        None => (None, None),
+        Some(Search::Literal(text)) => (Some(text), None),
+        Some(Search::Ranked(query)) => (None, Some(query)),
+    };
     let ListArgs {
         actions,
         pending,
@@ -223,7 +236,11 @@ fn list_at(
             now,
         );
     }
-    let (all, claims) = ctx.scan_with_claims_at(now)?;
+    let (all, claims) = if ranked.is_some() {
+        ctx.observe_with_claims_at(now)?
+    } else {
+        ctx.scan_with_claims_at(now)?
+    };
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     check_parent(&filter, &all, |_| false)?;
@@ -251,31 +268,47 @@ fn list_at(
         SelectionOrder::List { key: sort, reverse }
     };
     let mut warnings = Vec::new();
-    let tasks = select_tasks(
-        &SelectionFields {
-            hierarchy: &hierarchy,
-            deps: &deps,
-            claims: &claims,
-            registry: &ctx.registry,
-            now,
-        },
-        pool,
-        &filter,
-        text.as_ref(),
-        order,
-        limit,
-        |task| {
-            for dependency in &task.depends {
-                if resolve_dependency(&ctx, &all, dependency)?.is_none() {
-                    warnings.push(format!(
-                        "{}: dependency {dependency} is unreachable",
-                        task.id
-                    ));
-                }
+    let scan = SelectionFields {
+        hierarchy: &hierarchy,
+        deps: &deps,
+        claims: &claims,
+        registry: &ctx.registry,
+        now,
+    };
+    let mut warn = |task: &Task| -> Result<()> {
+        for dependency in &task.depends {
+            if resolve_dependency(&ctx, &all, dependency)?.is_none() {
+                warnings.push(format!(
+                    "{}: dependency {dependency} is unreachable",
+                    task.id
+                ));
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    };
+    let tasks: Vec<_> = if let Some(query) = ranked {
+        let eligible: Vec<_> = pool.filter(|task| scan.matches(task, &filter)).collect();
+        let documents = eligible.iter().copied().map(crate::ranking::Document::from);
+        let hits = crate::ranking::rank(&query, &query, documents);
+        let mut rows = Vec::new();
+        for hit in hits.into_iter().take(limit.unwrap_or(5)) {
+            let task = eligible[hit.index];
+            warn(task)?;
+            rows.push((
+                task,
+                Some(crate::output::SearchMatch {
+                    score: hit.score,
+                    matched_fields: hit.matched_fields,
+                }),
+            ));
+        }
+        rows
+    } else {
+        select_tasks(&scan, pool, &filter, text.as_ref(), order, limit, warn)?
+            .into_iter()
+            .map(|task| (task, None))
+            .collect()
+    };
     ctx.warnings.extend(warnings);
     let mut projection = actions.then(|| {
         Actions::new(
@@ -293,7 +326,7 @@ fn list_at(
     let colors = ctx.project_colors();
     let sections = by_project.then(|| {
         project_sections(
-            tasks.iter().map(|task| task.id.to_string()),
+            tasks.iter().map(|(task, _)| task.id.to_string()),
             &ctx.registry,
             &colors,
         )
@@ -301,10 +334,11 @@ fn list_at(
     let mut out = Output::List(ListOut {
         sample: None,
         tasks: tasks
-            .iter()
-            .map(|task| {
+            .into_iter()
+            .map(|(task, ranking)| {
                 let mut row =
                     TaskSummary::of(task, &hierarchy, &deps, Some(&claims), &ctx.registry, now);
+                row.ranking = ranking;
                 if let Some(projection) = &mut projection {
                     row.actions = Some(projection.explain(task, row.review_reason));
                 }

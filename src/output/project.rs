@@ -340,6 +340,7 @@ impl TaskSummary {
         let child_count = hierarchy.child_count(&canonical);
         let review_reason = crate::review::state(task, child_count, deps, now);
         TaskSummary {
+            ranking: None,
             actions: None,
             id: task.id.to_string(),
             title: task.title.clone(),

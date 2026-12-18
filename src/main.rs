@@ -59,7 +59,6 @@ mod prime_summary;
 mod proposal;
 mod provenance;
 mod query;
-#[cfg(test)]
 mod ranking;
 mod recent;
 mod recipe;

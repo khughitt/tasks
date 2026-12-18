@@ -952,7 +952,15 @@ pub struct GoalWork {
 }
 
 #[derive(Serialize, Clone)]
+pub(crate) struct SearchMatch {
+    pub score: f64,
+    pub matched_fields: Vec<&'static str>,
+}
+
+#[derive(Serialize, Clone)]
 pub struct TaskSummary {
+    #[serde(flatten)]
+    pub(crate) ranking: Option<SearchMatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub id: String,

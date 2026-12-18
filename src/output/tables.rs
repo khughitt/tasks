@@ -2633,6 +2633,7 @@ mod tests {
 
     fn row(id: &str, parallel: bool) -> TaskSummary {
         TaskSummary {
+            ranking: None,
             actions: None,
             id: id.into(),
             title: format!("title {id}"),

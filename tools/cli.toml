@@ -618,10 +618,11 @@ options = [
 
 [[cli.tasks.commands]]
 path = ["search"]
-summary = "List tasks whose title or body contains a phrase; takes every list option"
+summary = "Search tasks by literal phrase or ranked terms"
 args = [{ name = "query", value = "string", required = true }]
 options = [
   { names = ["--word"], value = "none" },
+  { names = ["--ranked"], value = "none" },
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
   { names = ["--min-priority"], value = "enum", values = ["0", "1", "2", "3", "4"] },

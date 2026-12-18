@@ -260,6 +260,7 @@ fn dispatch(
         Command::Search {
             query,
             word,
+            ranked,
             projects,
             list: args,
         } => {
@@ -280,7 +281,12 @@ fn dispatch(
                     host.clone(),
                 ),
             }?;
-            list::list(ctx, args, Some(text), paint_tags)
+            let search = if ranked {
+                list::Search::Ranked(query)
+            } else {
+                list::Search::Literal(text)
+            };
+            list::list(ctx, args, Some(search), paint_tags)
         }
         Command::Ready {
             filter,

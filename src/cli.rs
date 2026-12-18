@@ -1148,7 +1148,7 @@ pub enum Command {
         #[command(flatten)]
         list: ListArgs,
     },
-    /// List tasks whose title or body contains a phrase; takes every list option.
+    /// Search tasks by literal phrase or ranked terms.
     #[command(
         after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
     )]
@@ -1159,6 +1159,9 @@ pub enum Command {
         /// Require word boundaries at both ends of the phrase.
         #[arg(long)]
         word: bool,
+        /// Rank matching terms across titles, TLDR, body, notes and tags (default limit 5).
+        #[arg(long, conflicts_with_all=["word","sort","reverse","pending","parked","waiting_on","periodic","deferred"])]
+        ranked: bool,
         /// Search a comma-separated list of registered project prefixes.
         #[arg(
             long,
