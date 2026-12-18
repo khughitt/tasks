@@ -1,0 +1,518 @@
+[
+  {
+    "query": "delta",
+    "phrase": "delta",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "Archive",
+        "long_title": "Delta",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000002",
+        "title": "Archive Delta",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000002",
+        0.25525017951153645,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000001",
+        0.18232155679395462,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "archive",
+    "phrase": "archive",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "Archive",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        0.40275490143249326,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "the",
+    "phrase": "the",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "the",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      }
+    ],
+    "hits": []
+  },
+  {
+    "query": "zero",
+    "phrase": "zero",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "empty",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      }
+    ],
+    "hits": []
+  },
+  {
+    "query": "zero",
+    "phrase": "zero",
+    "docs": [],
+    "hits": []
+  },
+  {
+    "query": "CLI cli the --all-projects src/file.rs from:mind6 -f .tt.toml",
+    "phrase": "CLI cli the --all-projects src/file.rs from:mind6 -f .tt.toml",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "CLI",
+        "long_title": "CLI",
+        "body": "CLI --all-projects",
+        "tldr": "cli",
+        "notes": "cli src/file.rs",
+        "tags": "cli from:mind6"
+      },
+      {
+        "id": "ab-000002",
+        "title": "other",
+        "long_title": "a_b",
+        "body": "file.rs",
+        "tldr": "-f",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000003",
+        "title": "",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000004",
+        "title": "",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": ".tt.toml",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        10.751590561348529,
+        [
+          "title",
+          "tldr",
+          "body",
+          "notes",
+          "tags"
+        ]
+      ],
+      [
+        "ab-000002",
+        2.7273732011609804,
+        [
+          "tldr",
+          "body"
+        ]
+      ],
+      [
+        "ab-000004",
+        2.3460712032903683,
+        [
+          "notes"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "test",
+    "phrase": "test",
+    "docs": [
+      {
+        "id": "abc-000002",
+        "title": "test",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "abc-ab-000001",
+        "title": "test",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "abc-000003",
+        "title": "test",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "abc-000002",
+        0.18694394967433167,
+        [
+          "title"
+        ]
+      ],
+      [
+        "abc-000003",
+        0.18694394967433167,
+        [
+          "title"
+        ]
+      ],
+      [
+        "abc-ab-000001",
+        0.18694394967433167,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "target",
+    "phrase": " é ",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "target é",
+        "long_title": "",
+        "body": "é",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000002",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "é",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000003",
+        "title": "target",
+        "long_title": "",
+        "body": "é",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000004",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "é",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000002",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000003",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000004",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "target",
+    "phrase": " éé ",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "target éé",
+        "long_title": "",
+        "body": "éé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000002",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "éé",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000003",
+        "title": "target",
+        "long_title": "",
+        "body": "éé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000004",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "éé",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        0.14750472192095682,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000002",
+        0.14750472192095682,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000003",
+        0.12643261878939155,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000004",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "target",
+    "phrase": " éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé ",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "target éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "long_title": "",
+        "body": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000002",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000003",
+        "title": "target",
+        "long_title": "",
+        "body": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000004",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        0.14750472192095682,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000002",
+        0.14750472192095682,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000003",
+        0.12643261878939155,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000004",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ]
+    ]
+  },
+  {
+    "query": "target",
+    "phrase": " ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé ",
+    "docs": [
+      {
+        "id": "ab-000001",
+        "title": "target ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "long_title": "",
+        "body": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000002",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000003",
+        "title": "target",
+        "long_title": "",
+        "body": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tldr": "",
+        "notes": "",
+        "tags": ""
+      },
+      {
+        "id": "ab-000004",
+        "title": "target",
+        "long_title": "",
+        "body": "",
+        "tldr": "",
+        "notes": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "tags": ""
+      }
+    ],
+    "hits": [
+      [
+        "ab-000001",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000002",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000003",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ],
+      [
+        "ab-000004",
+        0.1053605156578263,
+        [
+          "title"
+        ]
+      ]
+    ]
+  }
+]
