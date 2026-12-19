@@ -10,6 +10,11 @@ use std::{
 };
 
 fn unrelated(f: &RetainedEnv) -> String {
+    assert_eq!(
+        f.layout, "detached",
+        "shared records require a detached sender"
+    );
+    let shared_root = f.records.parent().unwrap();
     let root = f.dir.parent().unwrap().join("unrelated-code");
     std::fs::create_dir(&root).unwrap();
     common::git(&root, &["init", "-qb", "main"]);
@@ -24,9 +29,9 @@ fn unrelated(f: &RetainedEnv) -> String {
         "--prefix",
         "aux",
         "--records",
-        f.records.to_str().unwrap(),
+        shared_root.to_str().unwrap(),
     ]);
-    let config = f.records.join("aux/tasks/.config.toml");
+    let config = shared_root.join("aux/tasks/.config.toml");
     let mut value: toml::Value =
         toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
     value.as_table_mut().unwrap().insert(
@@ -34,8 +39,8 @@ fn unrelated(f: &RetainedEnv) -> String {
         toml::Value::try_from(json!({"commit":true})).unwrap(),
     );
     std::fs::write(config, toml::to_string(&value).unwrap()).unwrap();
-    common::git(&f.records, &["add", "aux"]);
-    common::git(&f.records, &["commit", "-qm", "unrelated configuration"]);
+    common::git(shared_root, &["add", "aux"]);
+    common::git(shared_root, &["commit", "-qm", "unrelated configuration"]);
     f.json(&["add", "Unrelated writer", "--project", "aux"])["id"]
         .as_str()
         .unwrap()

@@ -2423,15 +2423,39 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("code");
-        std::fs::create_dir_all(&dir).unwrap();
-        git(home.path(), &dir, &["init", "-q", "-b", "main"]);
-        assert_repo(home.path(), &dir);
-        std::fs::write(dir.join("README.md"), "Fixture\n").unwrap();
-        git(home.path(), &dir, &["add", "README.md"]);
-        git(home.path(), &dir, &["commit", "-qm", "seed"]);
-        run_cli(home.path(), &dir, &["init", "--prefix", "sci"]);
-        let config = dir.join("tasks/.config.toml");
+        let needs_second = test.ends_with("same_git_lock") || test.contains("retained_phase_scope");
+        let code = root.path().join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        git(home.path(), &code, &["init", "-q", "-b", "main"]);
+        assert_repo(home.path(), &code);
+        std::fs::write(code.join("README.md"), "Fixture\n").unwrap();
+        git(home.path(), &code, &["add", "README.md"]);
+        git(home.path(), &code, &["commit", "-qm", "seed"]);
+        let (dir, sci_records) = if needs_second {
+            let records = root.path().join("records");
+            std::fs::create_dir_all(&records).unwrap();
+            git(home.path(), &records, &["init", "-q", "-b", "main"]);
+            assert_repo(home.path(), &records);
+            std::fs::write(records.join("README.md"), "Records fixture\n").unwrap();
+            git(home.path(), &records, &["add", "README.md"]);
+            git(home.path(), &records, &["commit", "-qm", "seed records"]);
+            run_cli(
+                home.path(),
+                &code,
+                &[
+                    "init",
+                    "--prefix",
+                    "sci",
+                    "--records",
+                    records.to_str().unwrap(),
+                ],
+            );
+            (records.clone(), records.join("sci"))
+        } else {
+            run_cli(home.path(), &code, &["init", "--prefix", "sci"]);
+            (code.clone(), code.clone())
+        };
+        let config = sci_records.join("tasks/.config.toml");
         let mut value: toml::Value =
             toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         value.as_table_mut().unwrap().insert(
@@ -2444,11 +2468,11 @@ mod tests {
         std::fs::write(&config, toml::to_string(&value).unwrap()).unwrap();
         git(home.path(), &dir, &["add", "."]);
         git(home.path(), &dir, &["commit", "-qm", "configuration"]);
-        let id = run_cli(home.path(), &dir, &["add", "Retained fixture"])["id"]
+        let id = run_cli(home.path(), &code, &["add", "Retained fixture"])["id"]
             .as_str()
             .unwrap()
             .to_string();
-        run_cli(home.path(), &dir, &["start", &id]);
+        run_cli(home.path(), &code, &["start", &id]);
         let exe = std::env::current_exe().unwrap();
         use std::os::unix::fs::PermissionsExt;
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -2457,14 +2481,14 @@ mod tests {
             &hook,
             format!(
                 "#!/bin/sh\nTASKS_PUBLICATION_CLI_DIR={} TASKS_PUBLICATION_CLI_ARGS='[\"check\"]' exec {} --exact {CLI_HELPER_TEST} --nocapture >/dev/null\n",
-                quote(dir.to_str().unwrap()),
+                quote(code.to_str().unwrap()),
                 quote(exe.to_str().unwrap()),
             ),
         )
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         let extra = tempfile::tempdir().unwrap();
-        let second = if test.ends_with("same_git_lock") || test.contains("retained_phase_scope") {
+        let second = if needs_second {
             git(home.path(), extra.path(), &["init", "-qb", "main"]);
             assert_repo(home.path(), extra.path());
             run_cli(
@@ -2497,13 +2521,13 @@ mod tests {
             );
             let id = run_cli(
                 home.path(),
-                &dir,
+                &code,
                 &["add", "Second participant", "--project", "fam"],
             )["id"]
                 .as_str()
                 .unwrap()
                 .to_string();
-            run_cli(home.path(), &dir, &["start", &id]);
+            run_cli(home.path(), &code, &["start", &id]);
             Some(id)
         } else {
             None
@@ -2514,6 +2538,7 @@ mod tests {
                 .envs(isolated_env(home.path()))
                 .env("TASKS_SESSION", "retained-fixture")
                 .env("TASKS_PUBLICATION_FIXTURE", &dir)
+                .env("TASKS_PUBLICATION_SCI_RECORDS", &sci_records)
                 .env("TASKS_PUBLICATION_ID", &id)
                 .args(["--exact", test, "--nocapture"]);
             if let Some(second) = &second {
@@ -3901,7 +3926,7 @@ mod tests {
         let name = format!("retained-op-{}.request.json", key.operation_id);
         let bytes = b"{}".to_vec();
         let p = Project::open(std::path::Path::new(
-            &std::env::var("TASKS_PUBLICATION_FIXTURE").unwrap(),
+            &std::env::var("TASKS_PUBLICATION_SCI_RECORDS").unwrap(),
         ))
         .unwrap();
         let existing = p
@@ -4474,7 +4499,20 @@ mod tests {
                 mapping: vec![],
             }),
         );
-        std::fs::write(dir.join(".git/hooks/pre-commit"), format!("#!/bin/sh\nprintf '%s\\n' '- 2026-11-03T00:00:01Z (fixture): hook changed readback' >> 'tasks/{id}.md'\ngit add -- 'tasks/{id}.md'\n")).unwrap();
+        let rel_task = ctx
+            .project(&id)
+            .task_path(&id)
+            .strip_prefix(dir.canonicalize().unwrap())
+            .unwrap()
+            .to_path_buf();
+        let rel_task = rel_task.to_str().unwrap();
+        std::fs::write(
+            dir.join(".git/hooks/pre-commit"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '- 2026-11-03T00:00:01Z (fixture): hook changed readback' >> '{rel_task}'\ngit add -- '{rel_task}'\n"
+            ),
+        )
+        .unwrap();
         assert!(batch(&mut ctx, &id, &[], &[release]).is_err());
         assert!(
             !ctx.committed_release,

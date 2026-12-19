@@ -2854,6 +2854,104 @@ fn adopt_refuses_when_the_old_records_directory_still_holds_a_project() {
 }
 
 #[test]
+fn adopt_allows_reclaimed_successor_but_refuses_forged_or_incomplete_old_records() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let successor_code = repo(&l.home, &l.base, "successor");
+    let id = common::id_of(env.json(&l.project, &["add", "first"]));
+    let renamed = id.replacen("det-", "dtx-", 1);
+    let moved = l.records.join("dtx");
+    std::fs::create_dir_all(moved.join("tasks")).unwrap();
+    let old_task = l.project.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&old_task).unwrap();
+    std::fs::write(
+        moved.join(format!("tasks/{renamed}.md")),
+        text.replacen(&id, &renamed, 1),
+    )
+    .unwrap();
+    let base_config = std::fs::read_to_string(l.project.join("tasks/.config.toml")).unwrap();
+    let dtx_config_path = moved.join("tasks/.config.toml");
+    let old_config_path = l.project.join("tasks/.config.toml");
+
+    // 1. Retired predecessor still pointing at det2 (handoff incomplete) with stale old dir: refused.
+    std::fs::write(
+        &dtx_config_path,
+        format!(
+            "{}\n[retired]\ndate = \"2026-12-19\"\nreason = \"superseded\"\nsuccessor = \"det2\"\n",
+            base_config.replace("prefix = \"det\"", "prefix = \"dtx\"")
+        ),
+    )
+    .unwrap();
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+
+    // Now mark dtx as retired with successor = "det" (Step 2's predecessor update).
+    std::fs::write(
+        &dtx_config_path,
+        format!(
+            "{}\n[retired]\ndate = \"2026-12-19\"\nreason = \"superseded\"\nsuccessor = \"det\"\n",
+            base_config.replace("prefix = \"det\"", "prefix = \"dtx\"")
+        ),
+    )
+    .unwrap();
+
+    // 2. Old dir claims a different predecessor prefix: refused.
+    let occupant_for = |checkout: &std::path::Path, pred_prefix: &str| {
+        format!(
+            "prefix = \"det\"\n\n[checkout]\nkind = \"detached\"\npath = {:?}\n\n[predecessor]\nprefix = {pred_prefix:?}\nsuccessor_alias = \"det2\"\nsuffixes = []\n",
+            checkout.to_str().unwrap()
+        )
+    };
+    std::fs::write(&old_config_path, occupant_for(&successor_code, "oth")).unwrap();
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+
+    // 3. Old dir claims the same checkout root as the predecessor: refused.
+    std::fs::write(&old_config_path, occupant_for(&l.code, "dtx")).unwrap();
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+
+    // 4. Old dir has a corrupt config: refused.
+    std::fs::write(&old_config_path, "prefix = [broken\n").unwrap();
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+
+    // 5. Valid reclaimed successor at old_dir (distinct checkout, predecessor = dtx): succeeds.
+    std::fs::write(&old_config_path, occupant_for(&successor_code, "dtx")).unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "reclaimed successor"]);
+    let out = env.json(&l.code, &["rename", "det", "dtx", "--adopt"]);
+    assert_eq!(out["recovery"], "fresh", "{out}");
+    let registry: toml::Value = toml::from_str(&registry_text(&env)).unwrap();
+    assert_eq!(
+        registry["records"]["dtx"].as_str(),
+        moved.to_str(),
+        "{registry}"
+    );
+}
+
+#[test]
 fn init_records_refuses_a_records_root_inside_another_registered_project() {
     let mut env = TestEnv::new();
     let l = layout(&mut env, "det");

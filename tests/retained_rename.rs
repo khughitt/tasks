@@ -1681,11 +1681,7 @@ fn transfer_handoff_adoption(shared: bool, early_adoption: bool) {
     let mut f = observed("detached");
     f.json(&["start", &f.id]);
     let source_records = f.records.clone();
-    if shared {
-        f.records = source_records.parent().unwrap().to_path_buf();
-    }
     let (other, to) = cross_receiver(&f, shared);
-    f.records = source_records.clone();
     transfer(&f, &to, &transfer_request(&f, &to));
     f.json(&["done", &f.id, "transferred"]);
     f.json(&["park", &to, "succession"]);

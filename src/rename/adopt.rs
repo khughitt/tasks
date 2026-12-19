@@ -301,9 +301,12 @@ fn classify_registry(
     // project's shape: for a detached project the config lives in the old records
     // directory (`scope::config_dir`), not the code root, so the check reads the
     // registration's config directory and compares it with this project's records.
+    // Late adoption of a completed two-step prefix handoff is the one exception:
+    // the successor has already moved into `old_dir` naming `new` as its predecessor.
     if let Some(old_dir) = crate::scope::config_dir(registry, old)
         && crate::rename::dir_identity(&old_dir)? != project.records
         && old_dir.join(crate::repo::CONFIG_REL).is_file()
+        && !is_reclaimed_successor(&old_dir, project, &root, old, new)
     {
         return Ok(Stage::Refuse(format!(
             "old registration {} still holds a tasks project",
@@ -362,6 +365,41 @@ pub(crate) fn accepts(registry: &Registry, project: &Project, old: &str) -> Resu
             }
         },
     )
+}
+
+/// Whether `old_dir` holds the successor project that reclaimed `old` after `project`
+/// was retired and renamed to `new` (late adoption of a two-step prefix handoff).
+fn is_reclaimed_successor(
+    old_dir: &std::path::Path,
+    project: &Project,
+    root: &std::path::Path,
+    old: &str,
+    new: &str,
+) -> bool {
+    if project.predecessor.is_some()
+        || project
+            .retired
+            .as_ref()
+            .and_then(|r| r.successor.as_deref())
+            != Some(old)
+    {
+        return false;
+    }
+    let Ok(records) = old_dir.canonicalize() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(records.join(crate::repo::CONFIG_REL)) else {
+        return false;
+    };
+    let Ok(occupant) = Project::from_config(records, &text) else {
+        return false;
+    };
+    occupant.prefix == old
+        && occupant
+            .predecessor
+            .as_ref()
+            .is_some_and(|pred| pred.prefix == new)
+        && root_identity(&occupant.root).is_ok_and(|occupant_root| occupant_root != root)
 }
 
 fn exists(path: &std::path::Path) -> Result<bool> {
