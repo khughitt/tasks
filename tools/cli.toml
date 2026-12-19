@@ -802,6 +802,38 @@ options = [
 ]
 
 [[cli.tasks.commands]]
+path = ["intent"]
+summary = "Trace the passages that shaped work"
+
+[[cli.tasks.commands]]
+path = ["intent", "record"]
+summary = "Record a citation on a pinned task or entry"
+args = [{ name = "id", value = "ref", required = true }]
+options = [
+  { names = ["--expect-task-revision"], value = "string", required = true },
+]
+
+[[cli.tasks.commands]]
+path = ["intent", "behind"]
+summary = "Show the passages behind a task or entry"
+args = [{ name = "id", value = "ref", required = true }]
+options = [
+  { names = ["--entry"], value = "string" },
+  { shared = "all_projects", value = "none" },
+]
+
+[[cli.tasks.commands]]
+path = ["intent", "affected"]
+summary = "Find work shaped by a passage"
+options = [{ shared = "all_projects", value = "none" }]
+
+[[cli.tasks.commands]]
+path = ["intent", "inspect"]
+summary = "Check the evidence in a citation"
+args = [{ name = "hash", value = "string", required = true }]
+options = [{ shared = "all_projects", value = "none" }]
+
+[[cli.tasks.commands]]
 path = ["attach"]
 summary = "Copy a file into the task's tasks/files/<id>/ and record it in a ledger note; --multipart accepts exactly one source and conflicts with --clipboard"
 args = [{ name = "id", value = "ref", required = true }, { name = "source", value = "string", required = false, variadic = true }]
@@ -1213,14 +1245,6 @@ verb = "list"
 exception = "noun command on a wallpaper remote whose verbs are the navigation; see the design"
 
 [[cli.walictl.commands]]
-path = ["import-favorites"]
-summary = "build favorites.json from the legacy favorites.txt"
-args = [{ name = "source", value = "string", required = true }]
-options = [
-  { shared = "force", value = "none" },
-]
-
-[[cli.walictl.commands]]
 path = ["neighbors"]
 summary = "capture-time neighbours of the current photo"
 verb = "list"
@@ -1349,8 +1373,8 @@ summary = "snapshot static harness context"
 
 [[cli.obs.commands]]
 path = ["report"]
-summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, failures, recurrences, revisits, doc_findings, long_doing, profile, usage-trend, trace or lore-context"
-args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "failures", "recurrences", "revisits", "doc_findings", "long_doing", "profile", "usage-trend", "trace", "lore-context"], required = true }]
+summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, failures, recurrences, revisits, doc_findings, curation, long_doing, profile, usage-trend, trace or lore-context"
+args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "failures", "recurrences", "revisits", "doc_findings", "curation", "long_doing", "profile", "usage-trend", "trace", "lore-context"], required = true }]
 options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy", "pi"], repeatable = false },
@@ -1360,7 +1384,7 @@ options = [
   { names = ["--days"], value = "int", exception = "usage-trend only; exactly one of --days or --since" },
   { names = ["--bucket"], value = "enum", values = ["day", "week"], exception = "usage-trend only; effective default day" },
   { names = ["--compact"], value = "none", exception = "usage-trend only; resolved pretty mode only, rejecting --json and OBS_FORMAT=json before index access; explicit --pretty overrides OBS_FORMAT" },
-  { shared = "color", value = "enum", values = ["auto", "always", "never"], exception = "usage-trend only, rejected on other views before index access; styles full and compact pretty output and never adds ANSI to JSON or errors. Reads OBS_COLOR like dashboard summary: explicit always or never wins, otherwise nonempty NO_COLOR suppresses color; auto requires terminal stdout; without a flag or suppression use OBS_COLOR or never; parser default stays unset to detect the explicit flag" },
+  { shared = "color", value = "enum", values = ["auto", "always", "never"], exception = "usage-trend and curation only. Reject other views before index access. Style pretty output only. Explicit always or never wins, otherwise nonempty NO_COLOR suppresses color. Auto requires terminal stdout. Without a flag or suppression use OBS_COLOR, defaulting to auto for curation and never for usage-trend. Leave the parser default unset." },
   { names = ["--capture-input"], value = "path", exception = "lore-context only; a capture needs --since, --until, --capture-input and --write-receipt" },
   { names = ["--write-receipt"], value = "path", exception = "lore-context only; publishes canonical bytes atomically to a new path and refuses a different existing document" },
   { names = ["--receipt"], value = "path", exception = "lore-context only; replay reads no index" },
@@ -1429,7 +1453,7 @@ options = [
 [[cli.obs.commands]]
 path = ["dashboard", "summary"]
 summary = "print the health view: a typical session per harness and model against its 30-day normal"
-exception = "Automation-tier summary and report usage-trend read OBS_COLOR: explicit always or never wins, otherwise nonempty NO_COLOR suppresses color; auto requires terminal stdout; without a flag or suppression use OBS_COLOR or never. Absent color/graph-height parser defaults stay unset to detect explicit flags; help documents effective graph height 2 and color never. Invalid OBS_COLOR uses argparse plain stderr/exit 2 like OBS_FORMAT; other commands ignore OBS_COLOR. Explicit graph-height with effective JSON instead emits invalid_usage JSON on stderr/exit 2."
+exception = "Automation-tier summary and report usage-trend and curation read OBS_COLOR. Explicit always or never wins, otherwise nonempty NO_COLOR suppresses color. Auto requires terminal stdout. Without a flag or suppression use OBS_COLOR, defaulting to never except for curation (auto). Absent color/graph-height parser defaults stay unset to detect explicit flags; help documents effective graph height 2 and color never. Invalid OBS_COLOR uses argparse plain stderr/exit 2 like OBS_FORMAT; other commands ignore OBS_COLOR. Explicit graph-height with effective JSON instead emits invalid_usage JSON on stderr/exit 2."
 options = [
   { names = ["--window"], value = "enum", values = ["24h", "7d", "30d"], default = "24h" },
   { names = ["--graph-height"], value = "enum", values = ["1", "2", "3"] },
@@ -1490,6 +1514,16 @@ output = "json"
 summary = "record follow-up link judgments from a JSONL file"
 options = [
   { names = ["--input"], value = "path", required = true },
+]
+
+[[cli.obs.commands]]
+path = ["outcomes", "overrides"]
+output = "json"
+summary = "count flow-run closes by arm override or non-verified last gate per UTC week and project"
+options = [
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "since", role = "bound", value = "when", repeatable = false },
+  { shared = "until", role = "bound", value = "when", repeatable = false },
 ]
 
 [[cli.obs.commands]]
@@ -1622,6 +1656,7 @@ options = [
   { names = ["--release"], value = "string", required = true },
   { names = ["--partition"], value = "string", repeatable = true },
   { names = ["--workers"], value = "int", default = "4" },
+  { names = ["--repair"], value = "none" },
 ]
 
 [[cli.lit.commands]]
@@ -2652,6 +2687,7 @@ options = [
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
   { names = ["--address"], value = "string", required = true },
+  { names = ["--expected-revision"], value = "string" },
   { names = ["--name"], value = "string" },
   { names = ["--body"], value = "string" },
   { names = ["--query"], value = "string" },
@@ -2659,6 +2695,19 @@ options = [
   { names = ["--depends"], value = "string", repeatable = true },
   { names = ["--clear-depends", "--no-clear-depends"], value = "none" },
   { names = ["--repair", "--no-repair"], value = "none" },
+]
+
+[[cli.science.commands]]
+path = ["project-claim"]
+summary = "Add existing world records to a project's explicit address claims"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--invocation-id"], value = "string" },
+  { names = ["--continue"], value = "string" },
+  { names = ["--target"], value = "string", required = true },
+  { names = ["--address"], value = "string", repeatable = true, required = true },
+  { names = ["--expected-revision"], value = "string" },
 ]
 
 [[cli.science.commands]]
@@ -3086,7 +3135,7 @@ options = [
 
 [[cli.survey.commands]]
 path = ["status"]
-summary = "Show the run's freezes, stages and human-work budget"
+summary = "Show the run's freezes, stages, reader coverage, audit and model spending"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
 ]
@@ -3156,7 +3205,7 @@ options = [
 
 [[cli.survey.commands]]
 path = ["assist"]
-summary = "Ask both model readers for parser options for refused tables"
+summary = "Ask both primary readers for parser options for refused tables"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
   { names = ["--cohort"], value = "enum", values = ["calibration", "sample"], default = "sample" },
@@ -3168,8 +3217,14 @@ summary = "Make one reader's initial eligibility readings"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
   { names = ["--cohort"], value = "enum", values = ["calibration", "sample"], default = "sample" },
-  { names = ["--reader"], value = "enum", values = ["claude", "gpt", "human"], required = true },
-  { names = ["--human"], value = "string" },
+  { names = ["--reader"], value = "enum", values = ["claude", "gpt", "gemini"], required = true },
+]
+
+[[cli.survey.commands]]
+path = ["review-calibration"]
+summary = "Ask the third reader once for advice on the calibration wording"
+options = [
+  { names = ["--run"], value = "string", default = "p1" },
 ]
 
 [[cli.survey.commands]]
@@ -3177,7 +3232,6 @@ path = ["freeze-rubric"]
 summary = "Freeze the calibrated rubric and name the three readers"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
-  { names = ["--human"], value = "string", required = true },
 ]
 
 [[cli.survey.commands]]
@@ -3189,7 +3243,7 @@ options = [
 
 [[cli.survey.commands]]
 path = ["exchange"]
-summary = "Run the one exchange round between the two model readers"
+summary = "Run the one exchange round between the two primary readers"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
 ]
@@ -3216,24 +3270,29 @@ options = [
 ]
 
 [[cli.survey.commands]]
-path = ["report"]
-summary = "Render the run report"
+path = ["audit"]
+summary = "Ask the third reader to audit the report's redacted source rows"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
 ]
 
 [[cli.survey.commands]]
-path = ["clock"]
-summary = "Time a spell of rubric preparation or audit work"
+path = ["verify-audit"]
+summary = "Check the audit and recompute the report's figures offline"
 options = [
   { names = ["--run"], value = "string", default = "p1" },
-  { names = ["--human"], value = "string", required = true },
-  { names = ["--activity"], value = "enum", values = ["rubric", "audit"], required = true },
+]
+
+[[cli.survey.commands]]
+path = ["report"]
+summary = "Write the run report once its audit verifies"
+options = [
+  { names = ["--run"], value = "string", default = "p1" },
 ]
 
 [[cli.survey.commands]]
 path = ["probe"]
-summary = "Send each kind of request to each model reader once, outside any run"
+summary = "Check every kind of model request on locked synthetic inputs, outside any run"
 
 # ---- mindful
 
@@ -3799,8 +3858,7 @@ summary = "Check the installation and the sinks"
 
 [[cli.prism.commands]]
 path = ["migrate"]
-summary = "Migrate the store to the current definitions, or its pairs to the current layout"
-args = [{ name = "target", value = "enum", values = ["pairs"], required = false }]
+summary = "Migrate the store to the current definitions"
 
 [[cli.prism.commands]]
 path = ["commit"]
@@ -3978,14 +4036,6 @@ options = [
 ]
 
 [[cli.familiar.commands]]
-path = ["install", "opencode"]
-summary = "Install the OpenCode integration"
-options = [
-  { names = ["--project-dir"], value = "path" },
-  { names = ["--config-dir"], value = "path" },
-]
-
-[[cli.familiar.commands]]
 path = ["setup"]
 summary = "Print a harness's integration settings"
 
@@ -4062,6 +4112,7 @@ path = ["reap"]
 summary = "Reconcile the registry against live processes"
 options = [
   { names = ["--outer-ms"], value = "int" },
+  { names = ["--subscribers"], value = "path", required = true },
 ]
 
 [[cli.relay.commands]]
@@ -4070,9 +4121,9 @@ protocol = "harness hook: stdout is the reply, exit code is the guard's"
 summary = "Dispatch one harness hook event to the subscribers and guards"
 args = [{ name = "event", value = "string", required = true }]
 options = [
-  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex", "opencode", "agy", "pi"], required = true, repeatable = false },
+  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex", "agy", "pi"], required = true, repeatable = false },
   { names = ["--outer-ms"], value = "int" },
-  { names = ["--subscribers"], value = "path" },
+  { names = ["--subscribers"], value = "path", required = true },
 ]
 
 [[cli.relay.commands]]
@@ -4080,10 +4131,9 @@ path = ["install"]
 output = "json"
 summary = "Plan, and with --apply write, a harness's hook installation"
 options = [
-  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex", "opencode"], required = true, repeatable = false },
+  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex"], required = true, repeatable = false },
   { names = ["--subscribers"], value = "path", required = true },
-  { names = ["--target"], value = "path" },
-  { names = ["--config-dir"], value = "path" },
+  { names = ["--target"], value = "path", required = true },
   { names = ["--evidence"], value = "path" },
   { names = ["--retire"], value = "enum", values = ["familiar"] },
   { names = ["--with"], value = "enum", values = ["ask"] },
@@ -4124,7 +4174,7 @@ protocol = "harness hook: stdout is the reply; always exits 0"
 summary = "Route one harness question through the inbox"
 args = [{ name = "event", value = "enum", values = ["PreToolUse", "PostToolUse"], required = true }]
 options = [
-  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex", "opencode"], required = true, repeatable = false },
+  { shared = "harness", role = "select", value = "enum", values = ["claude-code", "codex"], required = true, repeatable = false },
   { names = ["--handback"], value = "none" },
 ]
 
@@ -4554,3 +4604,33 @@ exception = "Single-command wrapper (`tint [--] <command> [args...]`) with no su
 
 [[cli.tint.commands]]
 path = []
+
+[cli.about]
+project = "ops"
+tier = "typed"
+default_output = "json"
+env = "ABOUT"
+
+[[cli.about.commands]]
+path = []
+args = [{ name = "subject", value = "string", required = false }]
+options = [
+  { names = ["--section"], value = "enum", values = ["identity", "model", "connections", "interfaces", "references"] },
+]
+
+[cli.about-docs]
+project = "ops"
+tier = "typed"
+default_output = "json"
+env = "ABOUT-DOCS"
+
+[[cli.about-docs.commands]]
+path = ["write"]
+summary = "Write the marked model and connections region from pinned inputs"
+args = [{ name = "manifest", value = "path", required = true }]
+
+[[cli.about-docs.commands]]
+path = ["check"]
+verb = "check"
+summary = "Check the marked model and connections region against pinned inputs"
+args = [{ name = "manifest", value = "path", required = true }]

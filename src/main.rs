@@ -35,6 +35,7 @@ mod history;
 mod holds;
 mod hooks;
 mod hq_palette;
+mod intent;
 mod inventory;
 mod lanes;
 mod lifecycle;

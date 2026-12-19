@@ -144,6 +144,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::Groups(o) => projects::groups(o, painter),
         Output::Projects(o) => projects::projects(o, painter, layout),
         Output::Show(o) => crate::show_text::render(&o.fields, painter, layout.width),
+        Output::Intent(o) => super::intent::render(&o.fields),
         Output::Doc(o) => o.body.clone(),
         Output::DocList(o) if o.inventory.is_empty() => String::new(),
         Output::DocList(o) => crate::show_text::references(

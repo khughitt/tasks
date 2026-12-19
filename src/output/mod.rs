@@ -3,6 +3,7 @@ mod check;
 mod contract;
 mod frontier;
 mod goals;
+mod intent;
 mod links;
 mod meta;
 mod migrate;

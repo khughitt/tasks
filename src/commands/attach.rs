@@ -282,47 +282,7 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
             None,
         )
     };
-    let ledger = attachments::ledger(&task);
-    let mut pending = Vec::new();
-    let mut files = Vec::new();
-    for (name, bytes, caption) in sources {
-        attachments::refuse_reserved(&ctx.project, &task, &name)?;
-        let note = attachments::attached_note(&name, bytes.len() as u64, caption.as_deref());
-        crate::format::validate_note_text(&note)?;
-        let target = attachments::task_dir(&ctx.project, &task.id).join(&name);
-        let live = ledger.get(&name) == Some(&Ledger::Attached);
-        if live {
-            return Err(Error::AttachmentExists(format!(
-                "{} already has {name}",
-                task.id
-            )));
-        }
-        let write = match attachments::entry_state(&target)? {
-            EntryState::Absent => true,
-            EntryState::Unsafe(detail) => return Err(Error::AttachmentUnsafe(detail)),
-            EntryState::File(size) => {
-                if size != bytes.len() as u64 || std::fs::read(&target)? != bytes {
-                    return Err(Error::AttachmentExists(format!(
-                        "{} holds an unrecorded {name} with different bytes; detach it or choose another --name",
-                        task.id
-                    )));
-                }
-                false // Matching unrecorded bytes from an earlier writer are already in place.
-            }
-        };
-        let size = bytes.len() as u64;
-        if write {
-            pending.push((name.clone(), bytes));
-        }
-        files.push(FileInfo {
-            name,
-            path: target.display().to_string(),
-            bytes: size,
-            member_of: None,
-        });
-        append_note(&mut task, &owner, &note)?;
-    }
-
+    let prepared = prepare_ordinary(&ctx, &mut task, &owner, sources)?;
     if let Some(declaration) = &declaration {
         append_note(&mut task, &owner, &declaration.note())?;
         crate::refs::refuse_members(&ctx.project, &task)?;
@@ -330,23 +290,7 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
     if !notes.is_empty() {
         super::status::append_caller_notes(&mut ctx, &mut task, &owner, &notes, stamp)?;
     }
-    // Identity and the claim store resolve before any write, as for `note`.
-    let me = ctx.resolve_for_guard()?;
-    ctx.claims_mut()?;
-    super::save_with(&mut ctx, &mut task, |ctx, task| {
-        ctx.project.publish_validated_task(
-            &ctx.registry,
-            task,
-            crate::retained::publish::WritePermission::Ordinary,
-            |path, raw| {
-                attachments::transaction::publish(&ctx.project, &task.id, path, raw, &pending)
-            },
-        )
-    })?;
-    for file in &files {
-        crate::written::record(&ctx.project.records, Path::new(&file.path));
-    }
-    super::follow_holder(&mut ctx, &task.id, Some(&me), "the attachments landed");
+    let files = publish_ordinary(&mut ctx, &mut task, prepared)?;
     let publication = if let Some(declaration) = &declaration {
         let commits = super::finish_report(&mut ctx);
         if let Some(cause) =
@@ -389,6 +333,87 @@ pub fn attach(mut ctx: Ctx, id: String, args: crate::cli::AttachArgs) -> Result<
         validation,
         warnings: ctx.warnings,
     }))
+}
+
+pub(super) struct Ordinary {
+    pending: Vec<(String, Vec<u8>)>,
+    files: Vec<FileInfo>,
+}
+
+pub(super) fn prepare_ordinary(
+    ctx: &Ctx,
+    task: &mut crate::model::Task,
+    owner: &str,
+    sources: Vec<(String, Vec<u8>, Option<String>)>,
+) -> Result<Ordinary> {
+    let ledger = attachments::ledger(task);
+    let mut pending = Vec::new();
+    let mut files = Vec::new();
+    for (name, bytes, caption) in sources {
+        attachments::refuse_reserved(&ctx.project, task, &name)?;
+        let note = attachments::attached_note(&name, bytes.len() as u64, caption.as_deref());
+        crate::format::validate_note_text(&note)?;
+        let target = attachments::task_dir(&ctx.project, &task.id).join(&name);
+        let live = ledger.get(&name) == Some(&Ledger::Attached);
+        if live {
+            return Err(Error::AttachmentExists(format!(
+                "{} already has {name}",
+                task.id
+            )));
+        }
+        let write = match attachments::entry_state(&target)? {
+            EntryState::Absent => true,
+            EntryState::Unsafe(detail) => return Err(Error::AttachmentUnsafe(detail)),
+            EntryState::File(size) => {
+                if size != bytes.len() as u64 || std::fs::read(&target)? != bytes {
+                    return Err(Error::AttachmentExists(format!(
+                        "{} holds an unrecorded {name} with different bytes; detach it or choose another --name",
+                        task.id
+                    )));
+                }
+                false // Matching unrecorded bytes from an earlier writer are already in place.
+            }
+        };
+        let size = bytes.len() as u64;
+        if write {
+            pending.push((name.clone(), bytes));
+        }
+        files.push(FileInfo {
+            name,
+            path: target.display().to_string(),
+            bytes: size,
+            member_of: None,
+        });
+        append_note(task, owner, &note)?;
+    }
+
+    Ok(Ordinary { pending, files })
+}
+
+pub(super) fn publish_ordinary(
+    ctx: &mut Ctx,
+    task: &mut crate::model::Task,
+    prepared: Ordinary,
+) -> Result<Vec<FileInfo>> {
+    let Ordinary { pending, files } = prepared;
+    // Identity and the claim store resolve before any write, as for `note`.
+    let me = ctx.resolve_for_guard()?;
+    ctx.claims_mut()?;
+    super::save_with(ctx, task, |ctx, task| {
+        ctx.project.publish_validated_task(
+            &ctx.registry,
+            task,
+            crate::retained::publish::WritePermission::Ordinary,
+            |path, raw| {
+                attachments::transaction::publish(&ctx.project, &task.id, path, raw, &pending)
+            },
+        )
+    })?;
+    for file in &files {
+        crate::written::record(&ctx.project.records, Path::new(&file.path));
+    }
+    super::follow_holder(ctx, &task.id, Some(&me), "the attachments landed");
+    Ok(files)
 }
 
 enum StagedBatchItem {

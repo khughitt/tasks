@@ -47,6 +47,7 @@ impl Output {
             Output::RetainedState(o) => OutputMeta::plain(&o.warnings),
             Output::RetainedMutation(o) => OutputMeta::plain(&o.warnings),
             Output::AttachmentEligibility(_) => OutputMeta::plain(&[]),
+            Output::Intent(o) => OutputMeta::plain(&o.warnings),
             Output::Init(o) => OutputMeta::plain(&o.warnings),
             Output::Retire(o) => OutputMeta::plain(&o.warnings),
             Output::Rename(o) => OutputMeta::plain(&o.warnings),
@@ -126,6 +127,7 @@ impl Output {
 /// fail before running so a presentation error cannot follow a successful mutation.
 pub fn defers_width_error(command: &Command) -> bool {
     match command {
+        Command::Intent { .. } => command.commit_verb().is_none(),
         Command::Hook { .. } => false,
         Command::Export {
             output: Some(path), ..

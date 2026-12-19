@@ -24,6 +24,7 @@ pub mod group;
 pub(crate) mod hooks;
 pub mod identity;
 pub mod init;
+pub(crate) mod intent;
 pub mod lanes;
 pub mod list;
 mod migrate;
@@ -103,6 +104,7 @@ fn dispatch(
         Command::Records { action } => records::run(dir, &action),
         Command::Retained { action } => retained::dispatch(dir, action, host.clone()),
         Command::Decision { action } => decision::dispatch(dir, action, host.clone()),
+        Command::Intent { action } => intent::dispatch(dir, action, host),
         Command::Attachments { paths } => attachments::run(dir, paths),
         Command::Init {
             prefix,

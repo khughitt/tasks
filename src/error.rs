@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Intent(#[from] crate::intent::Failure),
     #[error("{0}")]
     RetainedInput(String),
     #[error("{0}")]
@@ -229,6 +231,7 @@ impl Error {
     /// Appends `suffix` to the human-readable detail; the kind is unchanged.
     pub fn with_suffix(self, suffix: &str) -> Error {
         match self {
+            error @ Error::Intent(_) => error,
             Error::NoProjectNext { dir, next } => Error::NoProjectNext {
                 dir,
                 next: next + suffix,
@@ -389,6 +392,7 @@ impl Error {
 
     pub fn kind(&self) -> &'static str {
         match self {
+            Error::Intent(f) => f.kind(),
             Error::SummaryRequiresJson => "summary_requires_json",
             Error::SummaryTooLarge => "summary_too_large",
             Error::ShowSummaryRequiresJson => "show_summary_requires_json",

@@ -877,6 +877,11 @@ pub struct EditArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Trace the passages that shaped work
+    Intent {
+        #[command(subcommand)]
+        action: IntentAction,
+    },
     /// Protect and synchronize committed records.
     Records {
         #[command(subcommand)]
@@ -1658,6 +1663,50 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
 }
 
 #[derive(Subcommand, Debug)]
+pub enum IntentAction {
+    /// Record a citation on a pinned task or entry
+    #[command(
+        after_help = "Pipe one JSON request on stdin (up to 2 MiB including whitespace). Terminal input is refused."
+    )]
+    Record {
+        #[arg(value_name="ID",add=ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+        #[arg(long,value_name="SHA256",value_parser=parse_task_revision)]
+        expect_task_revision: String,
+    },
+    /// Show the passages behind a task or entry
+    #[command(
+        after_help = "Without --entry, show the formulation and list available decisions and resolutions. Never reads stdin."
+    )]
+    Behind {
+        #[arg(value_name="ID",add=ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+        #[arg(long, value_name = "UUID")]
+        entry: Option<String>,
+        #[arg(long)]
+        all_projects: bool,
+    },
+    /// Find work shaped by a passage
+    #[command(
+        after_help = "Pipe one JSON selector on stdin (up to 2 MiB including whitespace). Terminal input is refused."
+    )]
+    Affected {
+        #[arg(long)]
+        all_projects: bool,
+    },
+    /// Check the evidence in a citation
+    #[command(
+        after_help = "Optionally pipe JSON sources on stdin (up to 2 MiB including whitespace). Empty or terminal input leaves bytes unchecked."
+    )]
+    Inspect {
+        #[arg(value_name = "HASH")]
+        hash: String,
+        #[arg(long)]
+        all_projects: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum HookAction {
     /// Refuse a turn end while this session holds a live task claim
     ClaimGuard,
@@ -1930,6 +1979,9 @@ impl Command {
             } => return None,
             Command::Retained { .. } => "retained",
             Command::Decision { .. } => "decision",
+            Command::Intent {
+                action: IntentAction::Record { .. },
+            } => "intent",
             Command::Add { .. } => "add",
             Command::Edit { .. } => "edit",
             Command::Note { .. } => "note",
