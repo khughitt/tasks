@@ -19,7 +19,8 @@ checks unfinished at the shared budget). These remain unverified.
 
 ## Read on trigger
 
-Read each linked file completely before acting on its trigger.
+Read each linked file completely before acting on its trigger. Installed skills are
+symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` link.
 
 | File | Read it when |
 | --- | --- |

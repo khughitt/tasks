@@ -145,6 +145,7 @@ Color is opt-in for pretty output (prefixes, `show`/`next`, and multi-task views
 | How do I choose and record work? | [User guide](docs/user-guide.md) |
 | How do session hooks report claims and halts? | [Hook protocol](docs/hooks.md) |
 | What is stored and returned? | [Task model](docs/task-model.md) |
+| Which words shaped this work? | [Intent citations](docs/intent.md) |
 | Which settings apply? | [Configuration](docs/configuration.md) |
 | Who holds a task, and how is it released? | [Ownership](docs/ownership.md) |
 | How do I adopt, move, rename or recover projects? | [Project operations](docs/project-operations.md) |
