@@ -408,10 +408,11 @@ fn sample_bounds_older_than_at_the_cli() {
     assert!(sampled_ids(&v).is_empty(), "{v}");
 }
 
-/// Pins the seeded draw so a change of generator or generator width is caught. The
-/// expected indices were computed with fastrand 2.5.0 by the same algorithm
-/// (`Rng::with_seed(seed)`, then `rng.u64(i..n)` for each slot) over a pool of twenty
-/// ids sorted lexically; on a 32-bit target `Rng::usize` would give different values.
+/// Pins the seeded draw so a change of generator or generator width is caught. All twenty
+/// tasks share one `updated` timestamp, so GCD scaling normalizes every weight to 1 and
+/// each slot draws `rng.u64(0..n - i)` over the pool sorted lexically by id — matching the
+/// original `fastrand 2.5.0` sequence on every calendar day; on a 32-bit target
+/// `Rng::usize` would give different values.
 #[test]
 fn sample_seeded_draw_is_a_known_answer() {
     let mut env = TestEnv::new();
@@ -532,4 +533,181 @@ fn sample_scopes_like_the_other_read_commands() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains(&f) && text.contains("F"), "{text}");
+}
+
+fn days_ago_stamp(days: i64) -> String {
+    let ts =
+        (time::OffsetDateTime::now_utc() - time::Duration::days(days) - time::Duration::hours(1))
+            .replace_nanosecond(0)
+            .unwrap();
+    ts.format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+fn stamped_task(env: &TestEnv, dir: &std::path::Path, title: &str, updated: &str) -> String {
+    let id = id_of(env.json(dir, &["add", title, "-p", "2"]));
+    stamp(dir, &id, "2026-01-01T00:00:00Z", updated);
+    id
+}
+
+#[test]
+fn sample_weights_draws_by_days_since_updated() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let old = stamped_task(&env, &dir, "Long untouched", &days_ago_stamp(180));
+    let recent_stamp = days_ago_stamp(8);
+    let recents: Vec<String> = (0..5)
+        .map(|i| stamped_task(&env, &dir, &format!("Recent {i}"), &recent_stamp))
+        .collect();
+
+    let mut old_draws = 0usize;
+    let mut recent_draws = 0usize;
+    for seed in 1..=40u64 {
+        let seed_arg = seed.to_string();
+        let v = env.json(&dir, &["sample", "-n", "1", "--seed", &seed_arg]);
+        let ids = sampled_ids(&v);
+        assert_eq!(ids.len(), 1, "{v}");
+        if ids[0] == old {
+            old_draws += 1;
+        } else if recents.contains(&ids[0]) {
+            recent_draws += 1;
+        } else {
+            panic!("unexpected id {ids:?}");
+        }
+    }
+    assert!(
+        old_draws >= 25,
+        "expected long-untouched task (180d vs 5x8d) to dominate across 40 seeds, got old={old_draws} recent={recent_draws}"
+    );
+    assert!(
+        recent_draws > 0,
+        "recent tasks should retain a nonzero chance, got old={old_draws} recent={recent_draws}"
+    );
+
+    let zero = env.json(&dir, &["sample", "-n", "0", "--seed", "7"]);
+    assert!(sampled_ids(&zero).is_empty(), "{zero}");
+    assert_eq!(
+        zero["sample"]["sci"],
+        serde_json::json!({"eligible": 6, "drawn": 0})
+    );
+}
+
+#[test]
+fn sample_gives_floor_weight_to_zero_day_and_future_records() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let older = stamped_task(&env, &dir, "Older", &days_ago_stamp(10));
+    let today = stamped_task(&env, &dir, "Today", &days_ago_stamp(0));
+    let future = stamped_task(&env, &dir, "Future", "2999-01-01T00:00:00Z");
+
+    let mut older_draws = 0usize;
+    let mut today_draws = 0usize;
+    let mut future_draws = 0usize;
+    for seed in 1..=60u64 {
+        let seed_arg = seed.to_string();
+        let v = env.json(
+            &dir,
+            &[
+                "sample",
+                "-n",
+                "1",
+                "--older-than",
+                "0d",
+                "--seed",
+                &seed_arg,
+            ],
+        );
+        let ids = sampled_ids(&v);
+        assert_eq!(ids.len(), 1, "{v}");
+        if ids[0] == older {
+            older_draws += 1;
+        } else if ids[0] == today {
+            today_draws += 1;
+        } else if ids[0] == future {
+            future_draws += 1;
+        } else {
+            panic!("unexpected id {ids:?}");
+        }
+    }
+    assert!(
+        older_draws >= 35 && older_draws > today_draws && older_draws > future_draws,
+        "10d task should dominate 0d/future floor-weight tasks: older={older_draws} today={today_draws} future={future_draws}"
+    );
+    assert!(
+        today_draws > 0 && future_draws > 0,
+        "0d and future-dated records must keep nonzero floor weight: older={older_draws} today={today_draws} future={future_draws}"
+    );
+}
+
+#[test]
+fn sample_weights_flagged_group_while_preserving_flag_priority() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let old_flagged = id_of(env.json(
+        &dir,
+        &["add", "Old flagged", "-p", "2", "--tag", "needs-curation"],
+    ));
+    stamp(
+        &dir,
+        &old_flagged,
+        "2026-01-01T00:00:00Z",
+        &days_ago_stamp(180),
+    );
+    let fresh_flagged = id_of(env.json(
+        &dir,
+        &["add", "Fresh flagged", "-p", "2", "--tag", "needs-curation"],
+    ));
+    stamp(
+        &dir,
+        &fresh_flagged,
+        "2026-01-01T00:00:00Z",
+        &days_ago_stamp(0),
+    );
+    let ancient_ordinary = stamped_task(&env, &dir, "Ancient ordinary", &days_ago_stamp(500));
+
+    let mut old_draws = 0usize;
+    let mut fresh_draws = 0usize;
+    for seed in 1..=30u64 {
+        let seed_arg = seed.to_string();
+        let v = env.json(&dir, &["sample", "-n", "1", "--seed", &seed_arg]);
+        let ids = sampled_ids(&v);
+        assert_eq!(ids.len(), 1, "{v}");
+        assert_ne!(
+            ids[0], ancient_ordinary,
+            "flagged tasks must still draw ahead of older ordinary tasks"
+        );
+        if ids[0] == old_flagged {
+            old_draws += 1;
+        } else if ids[0] == fresh_flagged {
+            fresh_draws += 1;
+        } else {
+            panic!("unexpected id {ids:?}");
+        }
+    }
+    assert!(
+        old_draws >= 25,
+        "within flagged group, 180d task should dominate 0d floor task: old={old_draws} fresh={fresh_draws}"
+    );
+
+    let all = sampled_ids(&env.json(&dir, &["sample", "-n", "3", "--seed", "7"]));
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2], ancient_ordinary);
+    assert!(all[..2].contains(&old_flagged) && all[..2].contains(&fresh_flagged));
+}
+
+#[test]
+fn sample_help_describes_activity_weighted_draw() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let out = env
+        .cmd(dir.path())
+        .args(["sample", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        help.contains("weighted") && help.contains("updated"),
+        "expected sample --help to describe activity-weighted draw:\n{help}"
+    );
 }

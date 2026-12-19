@@ -1228,8 +1228,12 @@ pub enum Command {
     Recent(RecentArgs),
     /// Random open tasks for a curation pass: idea, todo, or blocked; not live-claimed;
     /// not updated within the --older-than age. Rows are list rows.
+    ///
+    /// Flagged (`needs-curation`) tasks draw first, then the remaining pool. Within each
+    /// group, draws are weighted without replacement by whole days since `updated` (floor
+    /// 1, including future-dated records under `--older-than 0d`).
     Sample {
-        /// At most this many, drawn without replacement.
+        /// At most this many, drawn without replacement, weighted by days since `updated`.
         #[arg(short = 'n', long, value_name = "N", default_value_t = 3)]
         limit: usize,
         /// Exclude tasks updated within this age, `<n>d` or `<n>w` up to 36500 days;
