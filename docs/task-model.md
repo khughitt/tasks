@@ -659,6 +659,17 @@ rows (`list --parked`, `quiet`), pending task refs (`list --pending`),
 goal rows (`goals`) and blocker rows (`blockers`); unset, they are omitted.
 Relationship entries (`depends_on`, `related_to`, `dependents` and the others
 below) carry `title` only. `prime --summary` drops both keys from every row.
+`activity` on summary, park, goal and blocker rows is the score the pretty title
+shade uses: the larger of the task's own recent activity and a damped share, at most
+0.75, of its immediate neighbors' activity, as a number from 0 to 1 rounded to three
+decimals ([what counts](configuration.md#environment-and-precedence)). Pretty output shades
+from 255 steps, so a consumer matching its colors exactly first takes
+`round(255 * activity) / 255`. It is computed at read time from the records in
+scope, so it falls as records age and can differ between scopes; a row read from
+another checkout is scored from that checkout's records. A cold row has `0.0`.
+The key is omitted for a blocker outside the scope and an unresolved park, on every
+row of `prime --summary`, and from `show`, `next`, `recent` and `graph`. Neither
+sorting nor picking uses it.
 Resolved relationship entries on `show` and `next` (`parent`, `children`,
 `depends_on`, `dependents`, `related_to`, `follows_tasks`, `followed_by`,
 `wake_targets` and `source_task`) carry `id`, `title`, `status` and `updated`

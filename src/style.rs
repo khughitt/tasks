@@ -232,6 +232,16 @@ impl Activity {
     }
 }
 
+/// The unit value at three decimals: short on every row, and `from_unit` recovers the step.
+impl serde::Serialize for Activity {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_f64((self.unit() * 1000.0).round() / 1000.0)
+    }
+}
+
 /// A role, never a color. Call sites name what a span means; this module decides how that
 /// looks, so the same meaning renders identically in every view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1070,6 +1080,18 @@ mod tests {
         assert!(dated.enabled());
         assert!(!off.enabled());
     }
+    #[test]
+    fn activity_serializes_to_three_decimals_that_recover_every_step() {
+        for step in 0..=u8::MAX {
+            let json = serde_json::to_string(&Activity(step)).unwrap();
+            assert!(json.len() <= "0.749".len(), "{step}: {json}");
+            let unit: f64 = json.parse().unwrap();
+            assert_eq!(Activity::from_unit(unit), Activity(step), "{json}");
+        }
+        assert_eq!(serde_json::to_string(&Activity::COLD).unwrap(), "0.0");
+        assert_eq!(serde_json::to_string(&Activity::HOT).unwrap(), "1.0");
+    }
+
     #[test]
     fn activity_title_scale_covers_palette_edges() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(

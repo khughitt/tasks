@@ -93,7 +93,7 @@ pub fn bound(out: &mut PrimeOut, full: Vec<String>) -> Result<()> {
     for root in &mut out.roadmap {
         root.children.clear();
     }
-    drop_titles(out);
+    drop_row_extras(out);
     out.parked.truncate(3);
     out.doing.truncate(5);
     out.ready.truncate(5);
@@ -124,11 +124,12 @@ pub fn bound(out: &mut PrimeOut, full: Vec<String>) -> Result<()> {
 }
 
 /// The summary is a bounded session context: the concise title is enough, so the
-/// `long_title` and `tldr` of every row are dropped before measuring the budget.
-fn drop_titles(out: &mut PrimeOut) {
+/// `long_title`, `tldr` and `activity` of every row are dropped before measuring the budget.
+fn drop_row_extras(out: &mut PrimeOut) {
     fn clear(row: &mut crate::output::TaskSummary) {
         row.long_title = None;
         row.tldr = None;
+        row.activity = None;
     }
     fn tree(nodes: &mut [TreeNode]) {
         for node in nodes {
@@ -144,6 +145,7 @@ fn drop_titles(out: &mut PrimeOut) {
     for row in &mut out.parked {
         row.long_title = None;
         row.tldr = None;
+        row.activity = None;
     }
     for lane in &mut out.lanes {
         clear(&mut lane.lane);

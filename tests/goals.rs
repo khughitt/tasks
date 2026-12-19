@@ -155,7 +155,9 @@ fn goals_activity_mapping_distinguishes_scores_with_fixed_ids() {
     for id in [&hot, &cold, &closed] {
         assert_eq!(row(&json, id)["color"], "#123456");
         assert_eq!(row(&json, id)["id_color"], "#546c87");
-        assert!(row(&json, id).get("activity").is_none());
+    }
+    for (id, activity) in [(&hot, 1.0), (&cold, 0.0), (&closed, 1.0)] {
+        assert_eq!(row(&json, id)["activity"], activity);
     }
 }
 

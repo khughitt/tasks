@@ -971,7 +971,7 @@ pub struct TaskSummary {
     pub tldr: Option<String>,
     #[serde(skip)]
     pub project_color: Option<crate::palette::Rgb>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::style::Activity>,
     #[serde(skip)]
     pub goal_work: Option<GoalWork>,
@@ -1313,7 +1313,7 @@ pub struct ParkedRow {
     pub tldr: Option<String>,
     #[serde(skip)]
     pub project_color: Option<crate::palette::Rgb>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::style::Activity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
@@ -1878,7 +1878,7 @@ pub struct BlockerRow {
     pub tldr: Option<String>,
     #[serde(skip)]
     pub project_color: Option<crate::palette::Rgb>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::style::Activity>,
     pub status: Status,
     pub priority: u8,

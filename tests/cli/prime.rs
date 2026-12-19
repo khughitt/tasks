@@ -7,6 +7,20 @@ use crate::common::{
     write_claim, write_claim_in_view, write_doc, write_park,
 };
 
+/// Full `prime` rows as `prime --summary` prints them: without the activity score.
+fn without_activity(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .filter(|(key, _)| *key != "activity")
+            .map(|(key, inner)| (key.clone(), without_activity(inner)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        serde_json::Value::Array(items) => items.iter().map(without_activity).collect(),
+        other => other.clone(),
+    }
+}
+
 #[test]
 fn prime_summary_empty_project() {
     let mut env = TestEnv::new();
@@ -70,7 +84,7 @@ fn prime_summary_caps_and_recovery() {
     for name in ["ready", "roadmap"] {
         assert_eq!(
             summary[name].as_array().unwrap().as_slice(),
-            &full[name].as_array().unwrap()[..5]
+            &without_activity(&full[name]).as_array().unwrap()[..5]
         );
         let meta = &summary["summary"]["sections"][name];
         assert_eq!(meta["total"], 80);
@@ -235,7 +249,7 @@ fn prime_summary_scopes_and_recovery() {
         let raw: serde_json::Value = serde_json::from_slice(&replay.stdout).unwrap();
         assert!(raw.get("summary").is_none());
         for key in ["prefix", "group", "projects", "counts", "warnings", "ready"] {
-            assert_eq!(v[key], raw[key]);
+            assert_eq!(v[key], without_activity(&raw[key]));
         }
     }
     std::fs::remove_file(dir.join("tasks/.config.toml")).unwrap();
@@ -267,7 +281,7 @@ fn prime_summary_large_roadmap() {
     let roots = v["roadmap"].as_array().unwrap();
     assert!(roots.len() <= 5);
     for (at, root) in roots.iter().enumerate() {
-        let mut expected = full["roadmap"][at].clone();
+        let mut expected = without_activity(&full["roadmap"][at]);
         expected.as_object_mut().unwrap().remove("children");
         assert_eq!(*root, expected);
         assert_eq!(root["child_count"], 20);
@@ -275,7 +289,7 @@ fn prime_summary_large_roadmap() {
     }
     assert_eq!(
         v["ready"].as_array().unwrap().as_slice(),
-        &full["ready"].as_array().unwrap()[..5]
+        &without_activity(&full["ready"]).as_array().unwrap()[..5]
     );
 }
 
@@ -366,7 +380,7 @@ fn prime_summary_claims_and_parks() {
         let shown = v[name].as_array().unwrap().len();
         assert_eq!(
             v[name].as_array().unwrap().as_slice(),
-            &full[name].as_array().unwrap()[..shown]
+            &without_activity(&full[name]).as_array().unwrap()[..shown]
         );
         assert_eq!(
             v["summary"]["sections"][name]["first_omitted"],
@@ -542,7 +556,7 @@ fn prime_summary_lane_states_and_selection() {
             let count = v[name].as_array().unwrap().len();
             assert_eq!(
                 v[name].as_array().unwrap().as_slice(),
-                &full[name].as_array().unwrap()[..count]
+                &without_activity(&full[name]).as_array().unwrap()[..count]
             );
         }
         assert!(

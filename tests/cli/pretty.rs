@@ -1942,23 +1942,17 @@ fn activity_modulates_titles_across_pretty_views_without_fading_ids_or_show() {
         before[start..].to_string()
     }
 
-    fn no_activity(value: &serde_json::Value) {
+    /// The `activity` of the first row with this `id` anywhere in `value`.
+    fn activity(value: &serde_json::Value, id: &str) -> Option<f64> {
         match value {
+            serde_json::Value::Object(fields) if fields.get("id").is_some_and(|at| at == id) => {
+                fields.get("activity").and_then(serde_json::Value::as_f64)
+            }
             serde_json::Value::Object(fields) => {
-                assert!(
-                    !fields.contains_key("activity"),
-                    "activity leaked into JSON: {value}"
-                );
-                for child in fields.values() {
-                    no_activity(child);
-                }
+                fields.values().find_map(|child| activity(child, id))
             }
-            serde_json::Value::Array(items) => {
-                for child in items {
-                    no_activity(child);
-                }
-            }
-            _ => {}
+            serde_json::Value::Array(items) => items.iter().find_map(|child| activity(child, id)),
+            _ => None,
         }
     }
 
@@ -2032,8 +2026,11 @@ fn activity_modulates_titles_across_pretty_views_without_fading_ids_or_show() {
             "cold title must fade in {args:?}: {text:?}"
         );
         assert_eq!(strip_ansi(&text), env.pretty(&dir, &args));
-        no_activity(&env.json(&dir, &args));
+        let json = env.json(&dir, &args);
+        assert_eq!(activity(&json, id), Some(0.0), "{args:?}: {json}");
         if args == ["list"] {
+            assert_eq!(activity(&json, &hot), Some(1.0));
+            assert_eq!(activity(&json, &neighbor), Some(0.549));
             assert_eq!(title_sgr(&text, "Hot active task"), hot_sgr);
             let warm_sgr = title_sgr(&text, "Warm neighbor task");
             assert_ne!(warm_sgr, cold_sgr);
@@ -2069,6 +2066,8 @@ fn activity_modulates_titles_across_pretty_views_without_fading_ids_or_show() {
         !title_sgr(&text, "Plain cold task").starts_with("\x1b[38;2;"),
         "unassigned project gets no truecolor titles: {text:?}"
     );
+    let json = env.json(&plain, &["list"]);
+    assert_eq!(activity(&json, &plain_id), Some(0.0), "{json}");
 }
 
 #[test]
