@@ -2436,7 +2436,11 @@ fn move_explain_classifies_source_worktree_refusal() {
     assert_eq!(out["recovery"], "refuse");
     assert_eq!(out["from"], a);
     assert_eq!(out["id"], "");
-    assert!(out["warnings"].to_string().contains("registered checkout"));
+    assert!(
+        out["warnings"]
+            .to_string()
+            .contains("registered records directory")
+    );
     assert!(!journal_path(&env, &a).exists());
     assert_eq!(
         std::fs::read(dots.join(format!("tasks/{a}.md"))).unwrap(),

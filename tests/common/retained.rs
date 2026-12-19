@@ -272,15 +272,24 @@ pub fn cross_receiver_layout(
     git_fixture::assert_repo(f.env.home.path(), &root);
     let mut args = vec!["-C", root.to_str().unwrap(), "init", "--prefix", "fam"];
     let checkout = root.with_file_name("other-code");
+    let shared_root = if shared {
+        assert_eq!(
+            f.layout, "detached",
+            "shared records require a detached sender"
+        );
+        f.records.parent().unwrap().to_path_buf()
+    } else {
+        f.records.clone()
+    };
     if shared {
-        args.extend(["--records", f.records.to_str().unwrap()]);
+        args.extend(["--records", shared_root.to_str().unwrap()]);
     } else if !in_tree {
         repository(f.env.home.path(), &checkout);
         args.extend(["--checkout", checkout.to_str().unwrap()]);
     }
     f.json(&args);
     let records = if shared {
-        f.records.join("fam")
+        shared_root.join("fam")
     } else {
         root.clone()
     };

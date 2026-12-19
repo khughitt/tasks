@@ -579,11 +579,31 @@ fn external_doc_check_production_deadline() {
     let dir = env.init("sci");
     let docs = DocFixture::new(&env, "# Plan\n");
     for name in ["a", "b", "c", "d", "e", "f"] {
-        env.json(&dir, &["add", name, "--plan", &format!("stub:{name}")]);
+        env.json(
+            &dir,
+            &[
+                "add",
+                name,
+                "--tldr",
+                "External document fixture",
+                "--plan",
+                &format!("stub:{name}"),
+            ],
+        );
     }
     let local = dir.join("docs/plans/local.md");
     std::fs::write(&local, "# Local\n").unwrap();
-    env.json(&dir, &["add", "Local", "--plan", "local"]);
+    env.json(
+        &dir,
+        &[
+            "add",
+            "Local",
+            "--tldr",
+            "External document fixture",
+            "--plan",
+            "local",
+        ],
+    );
     std::fs::remove_file(local).unwrap();
     std::fs::write(&docs.script, "sleep 60\n").unwrap();
     let started = std::time::Instant::now();
