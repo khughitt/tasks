@@ -147,13 +147,27 @@ pub(crate) fn open_registered_declared(
         {
             return Err(crate::link::records_unpaired(live, &dir));
         }
+        // A paired prefix whose records directory exists without a config is repaired
+        // by re-running the pairing command, which writes the missing config there; a
+        // plain `init` in the records directory would create an in-tree project instead.
         let advice = if dir.is_dir() {
-            "run `tasks init` there"
+            match registry.records_dir(live) {
+                Some(_) => {
+                    let records_root = dir.parent().unwrap_or(&dir);
+                    format!(
+                        "re-pair it with `tasks init --prefix {live} --records {}` in the \
+                         checkout, which writes the missing config there",
+                        records_root.display()
+                    )
+                }
+                None => "run `tasks init` there".into(),
+            }
         } else if dir.exists() {
-            "it is not a directory; repoint it with `tasks init --force` in the checkout"
+            "it is not a directory; repoint it with `tasks init --force` in the checkout".into()
         } else {
             "it is not on this machine; restore it, or repoint it with `tasks init --force` \
              in the checkout"
+                .into()
         };
         return Err(fail(format!(
             "project {live:?} at {} has no {CONFIG_REL}; {advice}",
@@ -168,7 +182,8 @@ pub(crate) fn open_registered_declared(
         let records_root = project.records.parent().unwrap_or(&project.records);
         return Err(Error::Config(format!(
             "registry maps {live} to {}, whose config is detached; pair it with `tasks init \
-             --prefix {live} --records {}` from {}",
+             --prefix {live} --records {} --force` from {} (the registry already names \
+             {live}, so the re-point needs `--force`)",
             dir.display(),
             records_root.display(),
             project.root.display()
@@ -219,7 +234,14 @@ pub(crate) enum ScopeWarning {
     RegistryEmpty,
     CurrentUnregistered(String),
     RecordsUnpaired(String),
-    ProjectUnreachable { prefix: String, root: PathBuf },
+    ProjectUnreachable {
+        prefix: String,
+        /// The directory reachability was tested in: the records directory a paired
+        /// prefix keeps, else the registered root. Naming the code root for a detached
+        /// project whose records are missing would send the reader to a checkout that
+        /// cannot repair it.
+        dir: PathBuf,
+    },
 }
 
 impl std::fmt::Display for ScopeWarning {
@@ -230,8 +252,8 @@ impl std::fmt::Display for ScopeWarning {
                 write!(f, "current project {prefix} is not registered")
             }
             Self::RecordsUnpaired(detail) => f.write_str(detail),
-            Self::ProjectUnreachable { prefix, root } => {
-                write!(f, "project {prefix} at {} is unreachable", root.display())
+            Self::ProjectUnreachable { prefix, dir } => {
+                write!(f, "project {prefix} at {} is unreachable", dir.display())
             }
         }
     }
@@ -371,7 +393,7 @@ impl Scope {
         let mut warnings = registry_warnings_typed(registry, cwd)?;
         let mut projects = Vec::new();
         let mut retired = Vec::new();
-        for (prefix, root) in registry
+        for (prefix, _) in registry
             .projects
             .iter()
             .filter(|(prefix, _)| members.contains(prefix))
@@ -379,7 +401,8 @@ impl Scope {
             if !is_reachable(registry, prefix)? {
                 warnings.push(ScopeWarning::ProjectUnreachable {
                     prefix: prefix.clone(),
-                    root: root.clone(),
+                    dir: config_dir(registry, prefix)
+                        .expect("a registered prefix has a config directory"),
                 });
                 continue;
             }

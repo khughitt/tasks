@@ -132,7 +132,7 @@ pub fn run(ctx: ReadCtx, kinds: &[String], text: Option<TextQuery>) -> Result<Ou
                 .to_string();
             let bytes = std::fs::read(&file).map_err(io_at(&file))?;
             let (title, body) = match String::from_utf8(bytes) {
-                Ok(body) => (title_of(&body).unwrap_or(stem), Some(body)),
+                Ok(body) => (title_of(&body).unwrap_or_else(|| stem.clone()), Some(body)),
                 Err(_) => {
                     let fate = if text.is_some() {
                         "not listed, since --search cannot match it"
@@ -143,13 +143,13 @@ pub fn run(ctx: ReadCtx, kinds: &[String], text: Option<TextQuery>) -> Result<Ou
                         "{}: {path} is not UTF-8 text; {fate}",
                         project.prefix
                     ));
-                    (stem, None)
+                    (stem.clone(), None)
                 }
             };
             if let Some(text) = &text
-                && !body
-                    .as_deref()
-                    .is_some_and(|body| text.matches_text(&title, body))
+                && !body.as_deref().is_some_and(|body| {
+                    text.matches_text(&title, body) || text.matches_field(&stem)
+                })
             {
                 continue;
             }

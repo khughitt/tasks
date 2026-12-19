@@ -120,10 +120,25 @@ impl Registry {
             expand("project", prefix, root)?;
         }
         for (prefix, dir) in &mut registry.records {
+            if let Some(target) = registry.aliases.get(prefix) {
+                return Err(Error::Config(format!(
+                    "{}: [records] names {prefix:?}, an alias of {target:?}; pair the live \
+                     prefix instead",
+                    path.display()
+                )));
+            }
             if !registry.projects.contains_key(prefix) {
                 return Err(Error::Config(format!(
                     "{}: [records] names unregistered prefix {prefix:?}",
                     path.display()
+                )));
+            }
+            if !records_dir_matches_prefix(dir, prefix) {
+                return Err(Error::Config(format!(
+                    "{}: [records] {prefix:?} names {}, whose name is not {prefix:?}; a \
+                     pairing is <records-root>/<prefix>",
+                    path.display(),
+                    dir.display()
                 )));
             }
             expand("records of", prefix, dir)?;
@@ -248,6 +263,15 @@ impl Registry {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        for (prefix, dir) in &self.records {
+            if !records_dir_matches_prefix(dir, prefix) {
+                return Err(Error::Config(format!(
+                    "[records] {prefix:?} names {}, whose name is not {prefix:?}; a pairing is \
+                     <records-root>/<prefix>",
+                    dir.display()
+                )));
+            }
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -565,8 +589,17 @@ impl Registry {
     }
 
     /// Pairs `prefix` with the records directory `dir`, replacing any earlier pairing.
-    pub fn pair_records(&mut self, prefix: &str, dir: &Path) {
+    /// Refuses a directory whose final path component is not `prefix`, matching `Registry::load`.
+    pub fn pair_records(&mut self, prefix: &str, dir: &Path) -> Result<()> {
+        if !records_dir_matches_prefix(dir, prefix) {
+            return Err(Error::Config(format!(
+                "[records] {prefix:?} cannot pair with {}, whose name is not {prefix:?}; a \
+                 pairing is <records-root>/<prefix>",
+                dir.display()
+            )));
+        }
         self.records.insert(prefix.into(), dir.into());
+        Ok(())
     }
 
     /// Removes `prefix`'s pairing, returning the records directory it named.
@@ -575,10 +608,10 @@ impl Registry {
     }
 
     /// Moves `from`'s pairing, if any, to `to`, its directory unchanged: a rename moves
-    /// the key, never the records.
+    /// the key in memory before the caller pairs `to` with the renamed records directory.
     fn move_records(&mut self, from: &str, to: &str) {
         if let Some(dir) = self.records.remove(from) {
-            self.pair_records(to, &dir);
+            self.records.insert(to.into(), dir);
         }
     }
 
@@ -700,6 +733,13 @@ impl Registry {
             members.dedup();
         }
     }
+}
+
+/// Whether a `[records]` directory's final path component matches `prefix`.
+/// Registry load and `init --records` share this rule so `init` never writes a pairing
+/// that `Registry::load` rejects.
+pub(crate) fn records_dir_matches_prefix(dir: &Path, prefix: &str) -> bool {
+    dir.file_name().and_then(|name| name.to_str()) == Some(prefix)
 }
 
 fn unknown_group(name: &str) -> Error {
@@ -1352,17 +1392,81 @@ suffixes = ["0e720e"]
     }
 
     #[test]
+    fn records_for_an_alias_key_names_the_live_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.toml");
+        std::fs::write(
+            &path,
+            "[projects]\ndtx = \"/code\"\n\n[aliases]\ndet = \"dtx\"\n\n[records]\ndet = \"/records/det\"\n",
+        )
+        .unwrap();
+        let error = Registry::load_from(&path).unwrap_err();
+        assert_eq!(error.kind(), "config");
+        let text = error.to_string();
+        assert!(
+            text.contains("an alias of") && text.contains("dtx"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn records_for_a_directory_not_named_for_the_prefix_is_a_config_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.toml");
+        std::fs::write(
+            &path,
+            "[projects]\ndet = \"/code\"\n\n[records]\ndet = \"/records/elsewhere\"\n",
+        )
+        .unwrap();
+        let error = Registry::load_from(&path).unwrap_err();
+        assert_eq!(error.kind(), "config");
+        let text = error.to_string();
+        assert!(
+            text.contains("whose name is not")
+                && text.contains("det")
+                && text.contains("elsewhere"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn unregister_and_rename_carry_the_records_entry() {
         let mut r = Registry::default();
         r.register("det", Path::new("/tmp/code")).unwrap();
-        r.pair_records("det", Path::new("/tmp/records/det"));
-        r.pair_records("det", Path::new("/tmp/records2/det"));
+        r.pair_records("det", Path::new("/tmp/records/det"))
+            .unwrap();
+        r.pair_records("det", Path::new("/tmp/records2/det"))
+            .unwrap();
         assert_eq!(r.records_dir("det"), Some(Path::new("/tmp/records2/det")));
         r.rename("det", "dtx").unwrap();
         assert_eq!(r.records_dir("dtx"), Some(Path::new("/tmp/records2/det")));
         assert_eq!(r.records_dir("det"), None);
         r.unregister("dtx").unwrap();
         assert!(r.records.is_empty());
+    }
+
+    #[test]
+    fn pair_records_and_save_refuse_mismatched_directory_name() {
+        let mut r = Registry::default();
+        r.register("det", Path::new("/tmp/code")).unwrap();
+        let error = r
+            .pair_records("det", Path::new("/tmp/elsewhere"))
+            .unwrap_err();
+        assert_eq!(error.kind(), "config");
+        assert!(error.to_string().contains("/tmp/elsewhere"), "{error}");
+        assert_eq!(r.records_dir("det"), None);
+
+        // Transitional rename carries the old directory until the caller pairs the target;
+        // save_to refuses to persist it before that pairing lands.
+        r.pair_records("det", Path::new("/tmp/records/det"))
+            .unwrap();
+        r.rename("det", "dtx").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.toml");
+        let error = r.save_to(&path).unwrap_err();
+        assert_eq!(error.kind(), "config");
+        assert!(error.to_string().contains("/tmp/records/det"), "{error}");
+        assert!(!path.exists());
     }
 
     #[test]

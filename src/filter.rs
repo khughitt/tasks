@@ -376,7 +376,7 @@ impl TextQuery {
         self.matches_field(title) || self.matches_field(body)
     }
 
-    fn matches_field(&self, text: &str) -> bool {
+    pub(crate) fn matches_field(&self, text: &str) -> bool {
         let text = text.to_lowercase();
         match self.mode {
             TextMatch::Substring => text.contains(&self.phrase),

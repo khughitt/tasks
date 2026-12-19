@@ -54,7 +54,9 @@ along the title scale with the project's last change (hot today, cold from the d
 scale's horizon on; a retired project's at the cold end), and with kitty text sizing
 each prefix draws at one of five sizes from 1.2x to 2x normal by its task count
 against the largest listed project, on a log scale (the largest at 2x), and each
-project row takes two terminal rows ([configuration](configuration.md#host-settings-and-document-providers)).
+project row takes two terminal rows: the prefix draws from the upper one, bottom-aligned
+when smaller than 2x, and the other columns on the lower one, so a row's name and
+numbers share a line ([configuration](configuration.md#host-settings-and-document-providers)).
 `resolve` is read-only: path classification precedes full ids and prefixes, and
 id resolution does not prove a task exists. Each batch item can be resolved,
 unregistered, ambiguous or invalid without failing other rows; registry errors
@@ -305,11 +307,25 @@ or refuses a commit, and check does not refresh or write the snapshot.
 Remove in-tree tasks/config from working tree and index before detached init;
 otherwise `records_in_tree` refuses. A staged removal with HEAD still tracking
 it is permitted so the removal commit can pass checks. Code main roots cannot
-overlap other projects or share their common git directory. Init refuses a
-linked worktree, nonexistent records root and duplicate checkout declarations.
+overlap other projects or share their common git directory. Projects may share one
+records root and its repository: the derived `<records-root>/<prefix>` is checked,
+not the root. It is refused when it contains or lies inside another registered
+project's root or records directory, or when it is in another project's code
+repository, including a worktree stored elsewhere. Other entries of the same
+records root, in-tree and linked ones included, are not a conflict unless an
+in-tree entry shares the derived directory's repository as a separate worktree
+when the records root itself is not in that repository.
+Init refuses a linked worktree, a records root that is a file,
+a derived path that exists as a file or a symlink whose target is broken or not
+named `<prefix>`, a nonexistent records root and duplicate checkout declarations.
+
+The records directory is `<records-root>/<prefix>`: the registry's `[records]`
+value's name is the prefix, and a key that is an alias instead of a live prefix
+is a registry load error naming the live prefix.
 
 Run detached init on each host after records sync. A missing pairing yields
-`records_unpaired`; an old branch still keeping in-tree records yields
+`records_unpaired`; a paired records directory that exists without a config
+names the re-pair command; an old branch still keeping in-tree records yields
 `records_moved` and is read-only history until merged/rebased. Plain init in a
 paired checkout cannot undo detachment. Present invalid configuration never
 falls back to another layout.
@@ -459,6 +475,39 @@ The records repository's hook selects the projects with staged paths, refuses a 
 directory whose index holds files but no config, skips a directory removed whole, and
 runs `tasks check --staged -C <project>` with an absolute `GIT_INDEX_FILE`. Every host
 writing the repository needs a `tasks` that knows `--staged` before the hook calls it.
+
+## Record-write timing log
+
+Every record write that reaches the commit path and every `tasks check --staged` run
+appends one JSON line to `$XDG_STATE_HOME/tasks/timing/record-writes.jsonl` (or
+`~/.local/state/tasks/timing/record-writes.jsonl`), beside `claims/` and
+`staged-checks/`. Record-write lines are appended only after the repository commit lock
+is released, so logging adds nothing to the lock hold. Appends are non-blocking and
+best-effort: a failed or refused log write never fails, delays or warns on the command
+and never enters JSON output. When appending would push the active file past 10 MiB, a
+non-blocking rotation shifts up to two backup files (`record-writes.1.jsonl`,
+`record-writes.2.jsonl`), bounding host-local storage to at most ~30 MiB.
+
+The log holds verbs, IDs, the records repository root, timestamps and durations only:
+no note text, titles, commit messages or paths outside the records root.
+
+Every line carries `v` (`1`), `kind`, `at` (UTC RFC 3339 with millisecond precision,
+`YYYY-MM-DDTHH:MM:SS.mmmZ`), `prefix` (project prefix, or comma-separated sorted
+prefixes when one commit covers multiple projects) and `records_repo` (canonical
+records repository top-level path):
+
+- `kind: "record_write"` — `verb` (command verb, such as `"note"`, `"add"`, `"commit"`,
+  `"identity refresh"`, `"retained"`), `prefix_lock_wait_ms`, `commit_lock_wait_ms`,
+  `hold_ms` (total commit-lock hold), `staging_ms`, `commit_ms` (`git commit`, including
+  hooks and staged checks), `cleanup_ms` (ledger removal, post-commit verification or
+  failure unstaging), `outcome` (`"committed"`, `"deferred"`, `"failed"` or
+  `"nothing_to_commit"`), and optional `commit` (Git commit SHA when `outcome` is
+  `"committed"`).
+- `kind: "staged_check"` — `route` (`"note"` or `"full"`), optional `reason` (present
+  when `route` is `"full"`: `"guard_error"`, `"recovery"`, `"no_head"`,
+  `"unvalidated"`, `"not_one_record"`, `"not_append"`, `"structured"` or
+  `"note_check_failed"`), `wall_ms`, `tree` (staged records tree Git object ID), and
+  `outcome` (`"passed"`, `"failed"` or `"error"`).
 
 ## Move tasks and resume
 
@@ -693,8 +742,9 @@ parks remain source-keyed. Power-loss recovery is not promised.
 
 ## Retirement and backfills
 
-`retire --reason "<why>" [--successor <prefix>]` runs in registered checkout and
-refuses open work in any checkout, live claims or unreadable linked worktrees.
+`retire --reason "<why>" [--successor <prefix>]` runs in the registered records
+directory (the project root for in-tree and linked projects) and refuses open
+work in any checkout, live claims or unreadable linked worktrees.
 It writes retired date/reason/canonical successor. Writes from old worktrees then
 refuse retired_project. Explicit reads warn; group/all-project reads omit it,
 projects keeps the row and old ids still resolve. Explicit config and document

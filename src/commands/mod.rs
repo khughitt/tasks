@@ -30,12 +30,15 @@ pub mod list;
 mod migrate;
 pub(crate) mod move_;
 mod mutate;
+pub(crate) mod next;
 mod occupants;
 mod ownership;
 pub mod park;
 pub mod parked;
+pub(crate) mod prime;
 pub mod projects;
 pub mod quiet;
+pub(crate) mod ready;
 mod recent;
 mod records;
 mod recovery;
@@ -48,6 +51,7 @@ pub mod retire;
 pub(crate) mod revive;
 pub mod root;
 pub mod sample;
+pub(crate) mod select;
 pub mod show;
 pub mod status;
 pub mod tags;
@@ -262,6 +266,7 @@ fn dispatch(
         Command::Search {
             query,
             word,
+            ranked,
             projects,
             list: args,
         } => {
@@ -282,7 +287,12 @@ fn dispatch(
                     host.clone(),
                 ),
             }?;
-            list::list(ctx, args, Some(text), paint_tags)
+            let search = if ranked {
+                list::Search::Ranked(query)
+            } else {
+                list::Search::Literal(text)
+            };
+            list::list(ctx, args, Some(search), paint_tags)
         }
         Command::Ready {
             filter,
@@ -290,7 +300,7 @@ fn dispatch(
             max_complexity,
             without,
             scope,
-        } => list::ready(
+        } => ready::ready(
             open_filtered_read_ctx(
                 dir,
                 &scope,
@@ -310,7 +320,7 @@ fn dispatch(
             under,
             no_fetch,
             scope,
-        } => list::next(
+        } => next::next(
             open_filtered_read_ctx(dir, &scope, None, under.as_deref(), host.clone())?,
             max_complexity,
             without.without,
@@ -357,7 +367,7 @@ fn dispatch(
             } else {
                 None
             };
-            list::prime(
+            prime::prime(
                 open_read_ctx(dir, &scope, host.clone())?,
                 closed,
                 without.without,
@@ -700,6 +710,7 @@ pub fn run(
     paint_tags: bool,
 ) -> Result<Output> {
     crate::history::begin_metrics();
+    crate::timing::begin_command();
     let started = std::time::Instant::now();
     crate::written::begin(cli.command.commit_verb());
     let result = dispatch(cli, host, format, paint_tags);

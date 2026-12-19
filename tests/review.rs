@@ -984,13 +984,15 @@ fn simultaneous_awaiting_user_and_reviewed_at_report_both_in_check_and_first_in_
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for id in [&idea, &todo] {
+        // Format-1 records cannot carry tldr without promoting to format 2 (which forbids
+        // awaiting_user), so only the unrelated tldr_missing warning may appear for them.
         assert!(
             report["warnings"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|w| w["id"] != id.as_str()),
-            "{id} should not appear in warnings: {report}"
+                .all(|w| w["id"] != id.as_str() || w["kind"] == "tldr_missing"),
+            "{id} should not appear in non-tldr warnings: {report}"
         );
         let findings: Vec<(String, String)> = report["errors"]
             .as_array()

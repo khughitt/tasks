@@ -2376,3 +2376,114 @@ fn retention_rename_staged_hook_judges_protected_history_as_staged() {
         assert_eq!(full, expect_full, "{note}");
     }
 }
+
+#[test]
+fn retention_rename_staged_check_batches_lineage_reads() {
+    let mut f = observed("detached");
+    // Add 30 additional tasks before rename so per-record git spawns would be unmistakable.
+    for i in 1..=30usize {
+        let id = format!("sci-{i:06x}");
+        let body = format!(
+            "---\nid: {id}\ntitle: Batch task {i}\nstatus: todo\npriority: 2\n\
+             created: 2026-11-10T00:00:00Z\nupdated: 2026-11-10T00:00:00Z\n\
+             depends: []\ntags: []\n---\n\n## Notes\n\n\
+             - 2026-11-10T00:00:00Z (main): created\n"
+        );
+        std::fs::write(f.records.join(format!("tasks/{id}.md")), body).unwrap();
+    }
+    let root = f.records.parent().unwrap().to_path_buf();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "seed 30 tasks before rename"]);
+
+    renamed_live(&mut f, "new");
+    commit_rename(&f, "sci");
+
+    let trace = f.dir.join("staged-batch-trace.jsonl");
+    let state_dir = f.dir.join("isolated-state");
+    let out = f
+        .cmd()
+        .env("XDG_STATE_HOME", &state_dir)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["check", "--staged"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "staged check failed: {} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["errors"], json!([]), "{json}");
+
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for line in std::fs::read_to_string(&trace).unwrap().lines() {
+        let ev: serde_json::Value = serde_json::from_str(line).unwrap();
+        if ev["event"] == "start" {
+            let argv = ev["argv"].as_array().unwrap();
+            let args: Vec<&str> = argv.iter().filter_map(|v| v.as_str()).collect();
+            let mut i = 1;
+            let mut cmd = Vec::new();
+            while i < args.len() {
+                if args[i] == "-C" {
+                    i += 2;
+                    continue;
+                }
+                if args[i] == "--literal-pathspecs" {
+                    i += 1;
+                    continue;
+                }
+                cmd.push(args[i]);
+                i += 1;
+            }
+            if let Some(&sub) = cmd.first() {
+                *counts.entry(sub.to_string()).or_default() += 1;
+            }
+        }
+    }
+    let ls_tree = counts.get("ls-tree").copied().unwrap_or(0);
+    let cat_file = counts.get("cat-file").copied().unwrap_or(0);
+    let merge_base = counts.get("merge-base").copied().unwrap_or(0);
+    let log = counts.get("log").copied().unwrap_or(0);
+    assert!(
+        ls_tree <= 4,
+        "expected batched tree reads (ls-tree <= 4), saw {ls_tree}: {counts:?}"
+    );
+    assert!(
+        cat_file <= 5,
+        "expected batched blob reads (cat-file <= 5), saw {cat_file}: {counts:?}"
+    );
+    assert!(
+        merge_base <= 2,
+        "expected first-parent ancestry index (merge-base <= 2), saw {merge_base}: {counts:?}"
+    );
+    assert!(
+        log <= 3,
+        "expected batched directory logs (log <= 3), saw {log}: {counts:?}"
+    );
+
+    // Tampering with a renamed task's staged history is still caught under batched reads.
+    let target = f.records.join("tasks/new-000001.md");
+    let orig = std::fs::read_to_string(&target).unwrap();
+    std::fs::write(&target, orig.replacen("): created\n", "): tampered\n", 1)).unwrap();
+    git(&root, &["add", "new/tasks/new-000001.md"]);
+    let bad = f
+        .cmd()
+        .env("XDG_STATE_HOME", &state_dir)
+        .args(["check", "--staged"])
+        .output()
+        .unwrap();
+    assert!(
+        !bad.status.success(),
+        "tampered lineage must fail staged check"
+    );
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert!(
+        bad_json["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "retention_lineage"),
+        "expected retention_lineage error, got {bad_json}"
+    );
+}

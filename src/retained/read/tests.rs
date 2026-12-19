@@ -1462,3 +1462,313 @@ fn validation_read_refresh_discards_recovery_source_view() {
             .success()
     );
 }
+
+#[test]
+fn lineage_audit_batch_matches_raw_tree_blob_size_and_errors() {
+    if isolated("retained::read::tests::lineage_audit_batch_matches_raw_tree_blob_size_and_errors")
+    {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, p) = fixture();
+    let nested = dir.path().join("a/b");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("reg.txt"), b"regular bytes\n").unwrap();
+    let exec_path = nested.join("run.sh");
+    std::fs::write(&exec_path, b"#!/bin/sh\necho ok\n").unwrap();
+    std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(nested.join("bin.dat"), b"\x00\xff\n\r\xfe").unwrap();
+    std::os::unix::fs::symlink("reg.txt", nested.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink("a", dir.path().join("a_link")).unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-qm", "batch tree fixture"]);
+
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let raw_p = start(&p).unwrap();
+    let batch_p = start_lineage_audit(&p).unwrap();
+
+    let paths = [
+        "tasks/.config.toml",
+        "a/b/reg.txt",
+        "a/b/run.sh",
+        "a/b/bin.dat",
+        "a/b/link.txt",
+        "a/b",
+        "a/b/missing.txt",
+        "a_link/b/reg.txt",
+    ];
+    for path in paths {
+        let raw_out = run(&raw_p, &["ls-tree", "-z", &head, "--", path]).unwrap();
+        let batch_out = run(&batch_p, &["ls-tree", "-z", &head, "--", path]).unwrap();
+        assert_eq!(
+            batch_out.output.status.code(),
+            raw_out.output.status.code(),
+            "ls-tree status mismatch for {path}"
+        );
+        assert_eq!(
+            batch_out.output.stdout, raw_out.output.stdout,
+            "ls-tree stdout mismatch for {path}"
+        );
+    }
+
+    for path in [
+        "tasks/.config.toml",
+        "a/b/reg.txt",
+        "a/b/run.sh",
+        "a/b/bin.dat",
+        "a/b/link.txt",
+        "a/b",
+        "a/b/missing.txt",
+    ] {
+        let obj = format!("{head}:{path}");
+        for verb in ["-s", "blob"] {
+            let raw_out = run(&raw_p, &["cat-file", verb, &obj]).unwrap();
+            let batch_out = run(&batch_p, &["cat-file", verb, &obj]).unwrap();
+            assert_eq!(
+                batch_out.output.status.success(),
+                raw_out.output.status.success(),
+                "cat-file {verb} success mismatch for {path}"
+            );
+            if raw_out.output.status.success() {
+                assert_eq!(
+                    batch_out.output.stdout, raw_out.output.stdout,
+                    "cat-file {verb} stdout mismatch for {path}"
+                );
+            }
+        }
+    }
+
+    // Bare tree OID on `cat-file blob` exercises drain_payload and must leave the stream usable.
+    let tree_oid = git(dir.path(), &["rev-parse", "HEAD^{tree}"]);
+    assert!(
+        !run(&batch_p, &["cat-file", "blob", &tree_oid])
+            .unwrap()
+            .output
+            .status
+            .success()
+    );
+    let after_drain = run(
+        &batch_p,
+        &["cat-file", "blob", &format!("{head}:a/b/reg.txt")],
+    )
+    .unwrap();
+    assert!(after_drain.output.status.success());
+    assert_eq!(after_drain.output.stdout, b"regular bytes\n");
+
+    let ctx = at(&batch_p, &batch_p.records).unwrap();
+    let mut bytes_read = 0;
+    assert_eq!(
+        basis::blob(&ctx, &head, "a/b/bin.dat", Some(16), &mut bytes_read).unwrap(),
+        b"\x00\xff\n\r\xfe"
+    );
+    assert_eq!(bytes_read, 5);
+    assert!(
+        basis::blob(&ctx, &head, "a/b/link.txt", None, &mut bytes_read).is_err(),
+        "symlink must still be rejected by basis::blob"
+    );
+    let too_big = basis::blob(&ctx, &head, "a/b/reg.txt", Some(4), &mut bytes_read).unwrap_err();
+    assert!(
+        matches!(too_big, crate::error::Error::AttachmentTooLarge(_)),
+        "expected AttachmentTooLarge, got {too_big:?}"
+    );
+    let bad_commit = "0".repeat(40);
+    assert!(
+        !run(
+            &batch_p,
+            &["ls-tree", "-z", &bad_commit, "--", "a/b/reg.txt"]
+        )
+        .unwrap()
+        .output
+        .status
+        .success()
+    );
+
+    // Count only the batched session's spawns by running a clean check in a fresh audit session.
+    drop(batch_p);
+    let batch2 = start_lineage_audit(&p).unwrap();
+    let ls_before2 = starts("ls-tree");
+    let cat_before2 = starts("cat-file");
+    let ctx2 = at(&batch2, &batch2.records).unwrap();
+    for path in [
+        "tasks/.config.toml",
+        "a/b/reg.txt",
+        "a/b/run.sh",
+        "a/b/bin.dat",
+    ] {
+        let mut n = 0;
+        basis::blob(&ctx2, &head, path, Some(1024), &mut n).unwrap();
+    }
+    assert_eq!(
+        starts("ls-tree") - ls_before2,
+        0,
+        "batched audit spawns no ls-tree"
+    );
+    assert!(
+        starts("cat-file") - cat_before2 <= 2,
+        "batched audit spawns at most cat-file --batch and --batch-check"
+    );
+}
+
+#[test]
+fn lineage_audit_batch_ancestry_handles_first_parent_merges_and_errors() {
+    if isolated(
+        "retained::read::tests::lineage_audit_batch_ancestry_handles_first_parent_merges_and_errors",
+    ) {
+        return;
+    }
+    let (dir, p) = fixture();
+    let c1 = git(dir.path(), &["rev-parse", "HEAD"]);
+    commit_file(dir.path(), "f1", "1");
+    let c2 = git(dir.path(), &["rev-parse", "HEAD"]);
+    git(dir.path(), &["checkout", "-qb", "side", &c1]);
+    commit_file(dir.path(), "side.txt", "s");
+    let s1 = git(dir.path(), &["rev-parse", "HEAD"]);
+    git(dir.path(), &["checkout", "-q", "main"]);
+    git(
+        dir.path(),
+        &["merge", "--no-ff", "-qm", "merge side", "side"],
+    );
+    let m1 = git(dir.path(), &["rev-parse", "HEAD"]);
+    git(dir.path(), &["checkout", "--orphan", "other"]);
+    git(dir.path(), &["rm", "-rfq", "."]);
+    commit_file(dir.path(), "orphan.txt", "o");
+    let o1 = git(dir.path(), &["rev-parse", "HEAD"]);
+    git(dir.path(), &["checkout", "-q", "main"]);
+
+    let batch_p = start_lineage_audit(&p).unwrap();
+    let mb_before = starts("merge-base");
+    let rl_before = starts("rev-list");
+
+    // First-parent chain queries resolve without spawning merge-base.
+    assert!(ancestor(&batch_p, &c1, &m1).unwrap());
+    assert!(ancestor(&batch_p, &c2, &m1).unwrap());
+    assert!(ancestor(&batch_p, &m1, &m1).unwrap());
+    assert!(!ancestor(&batch_p, &m1, &c1).unwrap());
+    assert!(!ancestor(&batch_p, &c2, &c1).unwrap());
+    assert_eq!(starts("merge-base") - mb_before, 0);
+    assert_eq!(starts("rev-list") - rl_before, 1);
+
+    // Second-parent merge commit and unrelated orphan branch fall back accurately.
+    assert!(ancestor(&batch_p, &s1, &m1).unwrap());
+    assert!(!ancestor(&batch_p, &o1, &m1).unwrap());
+    // Invalid commit OIDs still fail and are never cached.
+    let bad = "0".repeat(40);
+    let err_before = starts("merge-base");
+    assert!(ancestor(&batch_p, &bad, &m1).is_err());
+    assert!(ancestor(&batch_p, &bad, &m1).is_err());
+    assert_eq!(starts("merge-base") - err_before, 2);
+}
+
+#[test]
+fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
+    if isolated(
+        "retained::read::tests::lineage_audit_batch_dir_log_matches_per_file_log_across_merges",
+    ) {
+        return;
+    }
+    let (dir, p) = fixture();
+    commit_file(dir.path(), "tasks/a.md", "v1");
+    commit_file(dir.path(), "tasks/b.md", "b1");
+    git(dir.path(), &["checkout", "-qb", "side"]);
+    commit_file(dir.path(), "tasks/a.md", "v2-side");
+    commit_file(dir.path(), "tasks/c.md", "c1-side");
+    git(dir.path(), &["checkout", "-q", "main"]);
+    commit_file(dir.path(), "tasks/b.md", "b2-main");
+    git(
+        dir.path(),
+        &["merge", "--no-ff", "-qm", "merge side", "side"],
+    );
+    commit_file(dir.path(), "tasks/a.md", "v3-main");
+
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    // Ensure batched log is immune to user Git config that alters merge/root diffs.
+    git(dir.path(), &["config", "log.diffMerges", "combined"]);
+    git(dir.path(), &["config", "log.showRoot", "false"]);
+    let raw_p = start(&p).unwrap();
+    let batch_p = start_lineage_audit(&p).unwrap();
+
+    let log_before = starts("log");
+    for path in [
+        "tasks/.config.toml",
+        "tasks/a.md",
+        "tasks/b.md",
+        "tasks/c.md",
+        "tasks/missing.md",
+    ] {
+        let got = run(
+            &batch_p,
+            &[
+                "log",
+                "--first-parent",
+                "--reverse",
+                "--format=%H",
+                &head,
+                "--",
+                path,
+            ],
+        )
+        .unwrap();
+        let expected = run(
+            &raw_p,
+            &[
+                "log",
+                "--first-parent",
+                "--reverse",
+                "--format=%H",
+                &head,
+                "--",
+                path,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            got.output.stdout, expected.output.stdout,
+            "mismatch for {path}"
+        );
+    }
+    assert_eq!(
+        starts("log") - log_before,
+        6,
+        "1 batched dir log + 5 raw comparison logs"
+    );
+}
+
+#[test]
+fn lineage_audit_batch_separates_repositories() {
+    if isolated("retained::read::tests::lineage_audit_batch_separates_repositories") {
+        return;
+    }
+    let (a, p) = fixture();
+    let (b, q) = fixture();
+    let head = git(a.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(git(b.path(), &["rev-parse", "HEAD"]), head);
+    let p = start_lineage_audit(&p).unwrap();
+    let q = inherit(&p, q).unwrap();
+    basis::blob(
+        &at(&p, &p.records).unwrap(),
+        &head,
+        "tasks/.config.toml",
+        None,
+        &mut 0,
+    )
+    .unwrap();
+    let oid = git(b.path(), &["rev-parse", "HEAD:tasks/.config.toml"]);
+    std::fs::remove_file(
+        b.path()
+            .join(".git/objects")
+            .join(&oid[..2])
+            .join(&oid[2..]),
+    )
+    .unwrap();
+    assert!(
+        basis::blob(
+            &at(&q, &q.records).unwrap(),
+            &head,
+            "tasks/.config.toml",
+            None,
+            &mut 0,
+        )
+        .is_err()
+    );
+}

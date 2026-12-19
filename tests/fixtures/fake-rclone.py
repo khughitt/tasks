@@ -8,6 +8,7 @@ Configured via FAKE_RCLONE_DIR (a temporary directory containing):
     "about_error": null | {"code": 1, "stderr": "..."},
     "list_override": null | {"entries": [...], "code": 0, "stderr": "", "raw": null},
     "read_fail_once": { "<name>": "corrupt" | "error" | "auth" },
+    "cat_fail": null | {"code": 1, "stderr": "..."},
     "rcat_fail": null | {"code": 1, "stderr": "..."},
     "rcat_corrupt": false
   }
@@ -36,6 +37,10 @@ def save_state(root: pathlib.Path, state: dict) -> None:
 
 def record_call(root: pathlib.Path, argv: list[str], stdin_bytes: int | None = None, stdin_sha256: str | None = None) -> None:
     entry = {"argv": argv}
+    entry["test_env_isolated"] = (
+        os.environ.get("HOME") == str(root)
+        and set(os.environ).issubset({"PATH", "HOME", "LC_CTYPE", "FAKE_RCLONE_DIR"})
+    )
     if stdin_bytes is not None:
         entry["stdin_bytes"] = stdin_bytes
     if stdin_sha256 is not None:
@@ -130,6 +135,11 @@ def main() -> int:
 
     if cmd == "cat":
         record_call(root, argv)
+        cat_fail = state.get("cat_fail")
+        if cat_fail:
+            sys.stderr.write(cat_fail.get("stderr", "cat failed") + "\n")
+            sys.stderr.flush()
+            return int(cat_fail.get("code", 1))
         target = argv[1]
         name = target.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
         read_fail = state.get("read_fail", {})

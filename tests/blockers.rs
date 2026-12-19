@@ -505,7 +505,13 @@ fn blockers_pretty_contract_and_existing_reads() {
     std::fs::write(&config, format!("color = \"#00d7ff\"\n{text}")).unwrap();
     let title = "Ünïcode blocker — 長いタイトル with a deliberately long title that has to wrap \
                  across several lines in a narrow terminal";
-    let blocker = add(&env, &sci, title, &["-p", "1"]);
+    // add refuses titles over 48 cells; a record written before that limit keeps one.
+    let blocker = add(&env, &sci, "Legacy title fixture", &["-p", "1"]);
+    let path = sci.join(format!("tasks/{blocker}.md"));
+    let record = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("title: Legacy title fixture", &format!("title: {title}"));
+    std::fs::write(&path, record).unwrap();
     let mut consumers = Vec::new();
     for name in ["shelved", "user-held", "claimed", "deferred"] {
         let mut extra = vec!["--depends", blocker.as_str()];

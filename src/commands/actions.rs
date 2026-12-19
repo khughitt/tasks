@@ -206,7 +206,7 @@ impl<'a> Actions<'a> {
         let mut actions = vec![explanation(ActionKind::PickUp, pickup, signals.clone())];
         if park.is_some() || claim.is_some() || task.status == Status::Doing {
             let mut resume = reasons;
-            if !super::parked::resumable_lifecycle(task) {
+            if !super::select::resumable_lifecycle(task) {
                 resume.push(self.pickup_lifecycle(task));
             } else if park.is_none() && claim.is_none() {
                 resume.push(evidence("evidence_unknown", json!({
@@ -436,7 +436,7 @@ impl<'a> Actions<'a> {
             } else {
                 // The picker treats known holders as foreign when identity is unavailable.
                 // Identity diagnostics do not make an unrelated free need uncertain.
-                super::list::view_holds(&snapshot, &mut Vec::new(), self.observation.host)
+                super::select::view_holds(&snapshot, &mut Vec::new(), self.observation.host)
             };
             let mine = mine.unwrap_or_else(|error| {
                 warnings.push(error.to_string());

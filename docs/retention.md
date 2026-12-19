@@ -97,10 +97,18 @@ stops validation and reports alone, starting `unsupported_version`.
 
 Manifest 1 is `{version:1,entries:[...]}`; members have path and type file
 (sha256), directory, or symlink (literal target). Preflight strictly requires
-integer `version: 1` on existing record manifests and refuses pre-`Manifest 1` or
-unversioned historical formats (`unsupported historical manifest format; preserve
-and migrate it explicitly`); historical formats never acquire `Manifest 1`
-authority by inference. Paths are normalized relative
+valid `Manifest 1` JSON (`{"version":1,"entries":[...]}`) on existing readable
+record manifests (including prior verified manifest requirements for `unknown`
+records) and refuses pre-`Manifest 1`, plain `sha256sum` / non-JSON, unversioned,
+or invalid `version: 1` manifest formats before `publish::intent` (`unsupported
+historical manifest format; preserve and migrate it explicitly`, naming the
+manifest path, observed format mismatch, and the adoption or manual custody
+route); historical formats never acquire `Manifest 1` authority by inference.
+Non-JSON or invalid `version: 1` on-disk corruption of a recorded `Manifest 1`
+file whose digest no longer matches the verified record's `sha256` reports
+`previous manifest digest mismatch` during inspection rather than a
+historical-format refusal, and missing or unreadable manifest files continue to
+defer to post-intent `unknown` observation. Paths are normalized relative
 components: no absolute/drive prefix, backslash, empty, dot or dot-dot components.
 Include hidden files, empty directories and literal links without following them.
 Sort by path and hash exact saved UTF-8 bytes. Duplicate paths, special/unreadable/
@@ -454,10 +462,12 @@ Common repairs include the following cases.
   only); once verified, `incoming` clears the spaceless diagnostic and replays the
   spaced successor normally across unfiltered and `--host` queries.
 
-Because `verify::preflight` strictly requires integer `version: 1` and refuses
-pre-`Manifest 1` historical manifests (`unsupported historical manifest format;
-preserve and migrate it explicitly`), adopt a pre-`Manifest 1` directory manifest
-explicitly before running `checkpoint` or `transfer`:
+Because `verify::preflight` strictly requires valid `Manifest 1` JSON
+(`{"version":1,"entries":[...]}`) and refuses pre-`Manifest 1` historical
+manifests (including plain `sha256sum` / non-JSON files and invalid `version: 1`
+JSON, with `unsupported historical manifest format; preserve and migrate it
+explicitly`) before `publish::intent`, adopt a pre-`Manifest 1` directory
+manifest explicitly before running `checkpoint` or `transfer`:
 
 1. Keep the historical manifest file untouched, generate a canonical `Manifest 1`
    JSON file (`{"version":1,"entries":[...]}`) outside the inventoried container,

@@ -9,7 +9,8 @@ see [Project routing](../../docs/user-guide.md#route-across-projects).
 
 ID-valued read filters route the same way: list/search/ready `--parent` and
 `--under`, and next `--under`, select the named project inside or outside another
-project. Matching prefixes keep the local checkout/worktree. With both filters,
+project. Literal `--parent none` carries no routing ID, follows ambient or explicit
+scope, and conflicts with `--under`. Matching prefixes keep the local checkout/worktree. With both filters,
 their canonical prefixes must agree unless explicit scope is set. `--project`,
 `--group`, `--all-projects` and search's `--projects` take precedence; filters narrow that scope and a
 target absent from it is `task_not_found`. Cross-project parent/ancestor predicates

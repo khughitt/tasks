@@ -506,6 +506,8 @@ import sys
 root = Path(os.environ["FIXTURE_BACKUP_REMOTE"])
 objects = root / "objects"
 objects.mkdir(exist_ok=True)
+trash = root / "trash"
+trash.mkdir(exist_ok=True)
 op, *args = sys.argv[1:]
 route = root / "live-route"
 if route.exists():
@@ -548,7 +550,8 @@ elif op == "about":
         (root / "quota").write_text("\n".join(answers[1:]))
 elif op == "lsjson":
     assert args[-1] == "crypt:records-backup", args
-    entries = [{"Name": p.name, "Size": p.stat().st_size} for p in objects.iterdir()]
+    trashed = "--drive-trashed-only=true" in args
+    entries = [{"Name": p.name, "Size": p.stat().st_size} for p in (trash if trashed else objects).iterdir()]
     if (root / "duplicate").exists():
         entries.append(entries[0])
     if (root / "duplicate-name").exists():
@@ -564,7 +567,10 @@ elif op == "copyto":
         (root / "provider-refuses").unlink()
         sys.exit(5)
     with target.open("xb") as out:
-        out.write(Path(source).read_bytes())
+        content = Path(source).read_bytes()
+        if (root / "corrupt-upload").exists():
+            content = content[:-1] + bytes([content[-1] ^ 1])
+        out.write(content)
     with (root / "uploads").open("a") as log:
         log.write(target.name + "\n")
     if (root / "lost-ack").exists():
@@ -580,7 +586,7 @@ elif op == "deletefile":
     target = object_path(args[0])
     with (root / "pruned").open("a") as log:
         log.write(target.name + "\n")
-    target.unlink()
+    target.rename(trash / target.name)
 else:
     raise AssertionError(sys.argv)
 "#
@@ -609,6 +615,65 @@ else:
         let out = self.cmd("backup").output().unwrap();
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// Take `count` captures of distinct tips, oldest first.
+    fn captures(&self, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|_| {
+                self.repo
+                    .commit(&self.repo.source, "chore: new recovery point");
+                self.capture()["capture"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    fn roll(&self) {
+        let config = fs::read_to_string(&self.config).unwrap();
+        fs::write(&self.config, format!("rolling_retention = true\n{config}")).unwrap();
+    }
+
+    fn set_capacity(&self, bytes: u64) {
+        let config = fs::read_to_string(&self.config).unwrap();
+        let changed = config.replace(
+            "capacity_bytes = 2000000",
+            &format!("capacity_bytes = {bytes}"),
+        );
+        assert_ne!(config, changed);
+        fs::write(&self.config, changed).unwrap();
+    }
+
+    fn refused(&self) -> String {
+        let out = self.cmd("backup").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        common::err_detail(&out)
+    }
+
+    /// Capture identifiers with both objects in `place` ("objects" or "trash").
+    fn pairs(&self, place: &str) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.directory.join(place))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+            .chunks(2)
+            .map(|pair| {
+                let id = pair[0].strip_suffix(".bundle").unwrap();
+                assert_eq!(pair[1], format!("{id}.json"));
+                id.to_owned()
+            })
+            .collect()
+    }
+
+    fn charged(&self, place: &str) -> u64 {
+        fs::read_dir(self.directory.join(place))
+            .unwrap()
+            .map(|entry| {
+                let bytes = entry.unwrap().metadata().unwrap().len();
+                bytes + 32 + 16 * bytes.div_ceil(65536)
+            })
+            .sum()
     }
 
     fn uploads(&self) -> usize {
@@ -940,70 +1005,203 @@ fn source_and_post_cutover_seed_hold_separate_pins_and_restore_earlier_points() 
     );
 }
 
-#[test]
-fn retention_trashes_only_the_named_old_pair_and_keeps_charging_it() {
-    let b = BackupFixture::new();
-    let first = b.capture();
-    let id = first["capture"].as_str().unwrap();
-    for _ in 1..8 {
-        b.repo.commit(&b.repo.source, "chore: new recovery point");
-        b.capture();
-    }
-    let full = fs::read_dir(b.directory.join("objects"))
-        .unwrap()
-        .map(|entry| {
-            let bytes = entry.unwrap().metadata().unwrap().len();
-            bytes + 32 + 16 * bytes.div_ceil(65536)
-        })
-        .sum::<u64>();
-    let initial = fs::read_to_string(&b.config).unwrap();
-    let config = initial.replace(
-        "capacity_bytes = 2000000",
-        &format!("capacity_bytes = {full}"),
-    );
-    fs::write(&b.config, format!("{config}prune_capture = {id:?}\n")).unwrap();
-    assert_eq!(b.capture()["pruned"], id);
-    assert_eq!(
-        fs::read_to_string(b.directory.join("pruned")).unwrap(),
-        format!("{id}.json\n{id}.bundle\n")
-    );
+fn sorted(ids: &[String]) -> Vec<String> {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids
+}
 
-    b.repo.commit(
-        &b.repo.source,
-        "chore: another point would exceed charged capacity",
-    );
-    let refused = b.cmd("backup").output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    assert!(common::err_detail(&refused).contains("charged trash"));
+#[test]
+fn rolling_retention_trashes_the_oldest_beyond_the_seven_newest() {
+    let b = BackupFixture::new();
+    b.roll();
+    let ids = b.captures(7);
+    assert!(b.pairs("trash").is_empty());
+
+    b.repo.commit(&b.repo.source, "chore: eighth point");
+    let eighth = b.capture();
+    assert_eq!(eighth["pruned"], serde_json::json!([ids[0]]));
+    b.repo.commit(&b.repo.source, "chore: ninth point");
+    let ninth = b.capture();
+    assert_eq!(ninth["pruned"], serde_json::json!([ids[1]]));
+
+    assert_eq!(b.pairs("trash"), sorted(&ids[..2]));
+    let mut kept = ids[2..].to_vec();
+    kept.extend([&eighth, &ninth].map(|c| c["capture"].as_str().unwrap().to_owned()));
+    assert_eq!(b.pairs("objects"), sorted(&kept));
+}
+
+#[test]
+fn without_rolling_retention_the_eighth_capture_stops_uploads() {
+    let b = BackupFixture::new();
+    let ids = b.captures(8);
+    assert_eq!(b.capture()["status"], "already-verified");
+    b.repo.commit(&b.repo.source, "chore: one point too many");
+    assert!(b.refused().contains("set rolling_retention"));
     assert_eq!(b.uploads(), 16);
-    assert_eq!(
-        fs::read_dir(b.directory.join("objects")).unwrap().count(),
-        14
-    );
+    assert_eq!(b.pairs("objects"), sorted(&ids));
+    assert!(b.pairs("trash").is_empty());
+}
+
+#[test]
+fn enabling_rolling_retention_at_the_cap_captures_before_it_trashes() {
+    let b = BackupFixture::new();
+    let ids = b.captures(8);
+    b.roll();
+    let head = b.repo.commit(&b.repo.source, "chore: first rolling point");
+    let fresh = b.capture();
+    assert_eq!(fresh["status"], "captured");
+    assert_eq!(fresh["refs"]["refs/heads/main"], head);
+    assert_eq!(fresh["pruned"], serde_json::json!(ids[..2]));
+    assert_eq!(b.pairs("objects").len(), 7);
+}
+
+#[test]
+fn an_unchanged_tip_still_trashes_a_capture_beyond_the_seven_newest() {
+    let b = BackupFixture::new();
+    let ids = b.captures(8);
+    b.roll();
+    let current = b.capture();
+    assert_eq!(current["status"], "already-verified");
+    assert_eq!(current["pruned"], serde_json::json!([ids[0]]));
+}
+
+#[test]
+fn nothing_is_trashed_when_the_newest_capture_does_not_verify() {
+    let b = BackupFixture::new();
+    let ids = b.captures(8);
+    b.roll();
+
+    // An unchanged tip rereads the newest stored payload.
+    let newest = b.directory.join(format!("objects/{}.bundle", ids[7]));
+    let intact = fs::read(&newest).unwrap();
+    let mut damaged = intact.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&newest, damaged).unwrap();
+    assert!(b.refused().contains("payload digest mismatch"));
+    assert!(b.pairs("trash").is_empty());
+    fs::write(&newest, intact).unwrap();
+
+    // A new tip rereads the payload it has just uploaded.
+    b.repo.commit(&b.repo.source, "chore: damaged upload");
+    fs::write(b.directory.join("corrupt-upload"), "").unwrap();
+    assert!(b.refused().contains("payload digest mismatch"));
+    assert_eq!(fs::read_dir(b.directory.join("trash")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_future_dated_capture_stops_the_run_before_it_uploads() {
+    use sha2::{Digest, Sha256};
+
+    let b = BackupFixture::new();
+    b.roll();
+    let ids = b.captures(7);
+    let remote = b.directory.join(format!("objects/{}.json", ids[6]));
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&remote).unwrap()).unwrap();
+    manifest["captured_at"] = "2999-01-01T00:00:00Z".into();
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    fs::write(&remote, &bytes).unwrap();
+    let ledger = b.repo.state.join("custody.json");
+    let mut custody: serde_json::Value =
+        serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    custody["verified"][&ids[6]] = format!("{:x}", Sha256::digest(&bytes)).into();
+    fs::write(&ledger, serde_json::to_vec(&custody).unwrap()).unwrap();
+
+    b.repo
+        .commit(&b.repo.source, "chore: after the clock moved back");
+    let refused = b.refused();
+    assert!(refused.contains(&ids[6]) && refused.contains("2999-01-01"));
+    assert_eq!(b.uploads(), 14);
+    assert_eq!(b.pairs("objects"), sorted(&ids));
+    assert!(b.pairs("trash").is_empty());
+    assert!(!b.repo.state.join("pending").exists());
+}
+
+#[test]
+fn trashed_bytes_stay_charged_until_drive_drops_both_objects() {
+    let b = BackupFixture::new();
+    b.roll();
+    b.captures(8);
+    let trashed = b.pairs("trash")[0].clone();
+    // Seven live captures fit with a new one, but not with the trashed one too.
+    b.set_capacity(b.charged("objects") + b.charged("trash"));
+    b.repo.commit(&b.repo.source, "chore: waits for the trash");
+    assert!(b.refused().contains("capacity ceiling"));
+    let charge = |b: &BackupFixture| {
+        let custody = fs::read(b.repo.state.join("custody.json")).unwrap();
+        let custody: serde_json::Value = serde_json::from_slice(&custody).unwrap();
+        custody["trashed"].get(&trashed).cloned()
+    };
+
+    fs::remove_file(b.directory.join(format!("trash/{trashed}.json"))).unwrap();
+    assert!(b.refused().contains("capacity ceiling"));
+    assert!(charge(&b).is_some());
+
+    fs::remove_file(b.directory.join(format!("trash/{trashed}.bundle"))).unwrap();
+    let config = fs::read_to_string(&b.config).unwrap();
+    let room = format!("capacity_bytes = {}", b.charged("objects") * 2);
+    let config: Vec<_> = config
+        .lines()
+        .map(|line| {
+            if line.starts_with("capacity_bytes") {
+                room.as_str()
+            } else {
+                line
+            }
+        })
+        .collect();
+    fs::write(&b.config, config.join("\n")).unwrap();
+    assert_eq!(b.capture()["status"], "captured");
+    assert!(charge(&b).is_none());
+}
+
+#[test]
+fn a_live_name_in_trash_keeps_every_charge_and_backups_continue() {
+    let b = BackupFixture::new();
+    b.roll();
+    let ids = b.captures(8);
+    let trashed = |b: &BackupFixture| {
+        let custody = fs::read(b.repo.state.join("custody.json")).unwrap();
+        let custody: serde_json::Value = serde_json::from_slice(&custody).unwrap();
+        custody["trashed"].as_object().unwrap().clone()
+    };
+    let before = trashed(&b);
+
+    // An upload that was trashed and retried leaves its name in both places,
+    // and so does a listing that ignores the trash filter.
+    let name = format!("{}.bundle", ids[7]);
+    fs::copy(
+        b.directory.join("objects").join(&name),
+        b.directory.join("trash").join(&name),
+    )
+    .unwrap();
+    for extension in ["json", "bundle"] {
+        fs::remove_file(b.directory.join(format!("trash/{}.{extension}", ids[0]))).unwrap();
+    }
+    let out = b.cmd("backup").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(warning.contains(&name), "{warning}");
+    assert_eq!(trashed(&b), before);
+
+    fs::remove_file(b.directory.join("trash").join(&name)).unwrap();
+    b.capture();
+    assert!(trashed(&b).is_empty());
 }
 
 #[test]
 fn a_failed_retention_operation_preserves_backups_and_halts_uploads() {
     let b = BackupFixture::new();
-    let first = b.capture();
-    let id = first["capture"].as_str().unwrap();
-    for _ in 1..8 {
-        b.repo.commit(&b.repo.source, "chore: new recovery point");
-        b.capture();
-    }
-    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
-    use std::io::Write;
-    writeln!(config, "prune_capture = {id:?}").unwrap();
+    b.roll();
+    b.captures(7);
+    b.repo.commit(&b.repo.source, "chore: eighth point");
     fs::write(b.directory.join("deletion-refuses"), "").unwrap();
-    let refused = b.cmd("backup").output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    let blocked = b.cmd("backup").output().unwrap();
-    assert!(common::err_detail(&blocked).contains("retention stopped during deletion"));
+    assert!(b.refused().contains("trash named backup object"));
+    fs::remove_file(b.directory.join("deletion-refuses")).unwrap();
+    assert!(b.refused().contains("retention stopped during deletion"));
     assert_eq!(b.uploads(), 16);
-    assert_eq!(
-        fs::read_dir(b.directory.join("objects")).unwrap().count(),
-        16
-    );
+    assert_eq!(b.pairs("objects").len(), 8);
 }
 
 #[test]
@@ -1189,30 +1387,6 @@ fn a_prior_restore_ignores_unrelated_partial_and_duplicate_objects() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(common::err_detail(&output).contains("duplicate backup object"));
     assert!(!rejected.exists());
-}
-
-#[test]
-fn eligible_catchup_prune_proceeds_to_capture_the_new_tip() {
-    use std::io::Write;
-
-    let b = BackupFixture::new();
-    let first = b.capture();
-    for _ in 1..8 {
-        b.repo
-            .commit(&b.repo.source, "chore: recent recovery point");
-        b.capture();
-    }
-    let head = b
-        .repo
-        .commit(&b.repo.source, "chore: records after the old backup");
-    let id = first["capture"].as_str().unwrap();
-    let mut config = fs::OpenOptions::new().append(true).open(&b.config).unwrap();
-    writeln!(config, "prune_capture = {id:?}").unwrap();
-    let fresh = b.capture();
-    assert_eq!(fresh["status"], "captured");
-    assert_eq!(fresh["refs"]["refs/heads/main"], head);
-    assert_eq!(fresh["pruned"], id);
-    assert_eq!(b.uploads(), 18);
 }
 
 struct RouteFixture {

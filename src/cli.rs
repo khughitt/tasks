@@ -1137,8 +1137,9 @@ pub enum Command {
             value_parser = ValueSet
         )]
         kinds: Vec<String>,
-        /// Only documents whose title or body contains this phrase, matched as `search`
-        /// matches tasks: literal and case-insensitive.
+        /// Only documents whose title, body or filename (without `.md` or directories)
+        /// contains this phrase, matched as `search` matches tasks: literal and
+        /// case-insensitive.
         #[arg(long, value_name = "PHRASE")]
         search: Option<String>,
         #[command(flatten)]
@@ -1152,17 +1153,20 @@ pub enum Command {
         #[command(flatten)]
         list: ListArgs,
     },
-    /// List tasks whose title or body contains a phrase; takes every list option.
+    /// Search tasks by literal phrase or ranked terms.
     #[command(
-        after_help = "By default, search matches a literal, case-insensitive substring of the title,\nlong title, tldr or body. With --word, both ends of the phrase must be at a\ntext edge or next to a character other than a Unicode alphanumeric or an\nunderscore. Notes, other frontmatter, and attachments are not searched.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
+        after_help = "Literal search matches a case-insensitive substring of the title, long title,\ntldr or body. With --word, both ends of the phrase must be at a text edge or\nnext to a character other than a Unicode alphanumeric or an underscore.\n\nWith --ranked, any matching term can contribute. Rank across titles, tldr,\nbody, logical notes (including archives) and tags. Use -n to replace the\ndefault five hits. Only open tasks are searched unless filters widen the pool.\nCommon words and single letters alone yield no hits. Compare scores only within\nthe same query and pool. Direct dependency warnings cover returned rows.\nCannot combine with --word, --sort, --reverse, --pending, --parked,\n--waiting-on, --periodic or --deferred.\n\nExamples:\n  tasks search \"text search\"\n  tasks search --word \"new tab\"\n  tasks search --ranked \"parser archive\" --all-projects\n  tasks search --ranked parser --status done -n 10\n  tasks search claim --all-projects --status idea\n  tasks search uncertainty --projects beliefs,sci\n  tasks search --parked worktree\n  tasks search parser --since 2h --min-priority 2\n  tasks --pretty search claim --all-projects --by-project"
     )]
     Search {
-        /// The phrase to find; quote several words to search for them together.
+        /// The phrase or ranked terms to find. Quote multiple words as one argument.
         #[arg(value_name = "QUERY")]
         query: String,
         /// Require word boundaries at both ends of the phrase.
         #[arg(long)]
         word: bool,
+        /// Rank matching terms across titles, TLDR, body, notes and tags (default limit 5).
+        #[arg(long, conflicts_with_all=["word","sort","reverse","pending","parked","waiting_on","periodic","deferred"])]
+        ranked: bool,
         /// Search a comma-separated list of registered project prefixes.
         #[arg(
             long,
@@ -1229,8 +1233,12 @@ pub enum Command {
     Recent(RecentArgs),
     /// Random open tasks for a curation pass: idea, todo, or blocked; not live-claimed;
     /// not updated within the --older-than age. Rows are list rows.
+    ///
+    /// Flagged (`needs-curation`) tasks draw first, then the remaining pool. Within each
+    /// group, draws are weighted without replacement by whole days since `updated` (floor
+    /// 1, including future-dated records under `--older-than 0d`).
     Sample {
-        /// At most this many, drawn without replacement.
+        /// At most this many, drawn without replacement, weighted by days since `updated`.
         #[arg(short = 'n', long, value_name = "N", default_value_t = 3)]
         limit: usize,
         /// Exclude tasks updated within this age, `<n>d` or `<n>w` up to 36500 days;

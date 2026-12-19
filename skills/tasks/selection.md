@@ -29,22 +29,37 @@ order, in every list mode and in `search`.
 `--by-project` (pretty only) groups `list` and `search` rows into A–Z project
 sections after that order and limit, so it never changes which rows appear; JSON
 refuses it with `requires_pretty`.
-`list` and `ready` also take `-p/--priority`, `--size`, `--complexity`, and `--process`,
-each repeatable: repeats of one of these widen (any of them), and different flags
-narrow (all of them). `--size`, `--complexity`, and `--process` accept `none` for an
-unset field; `--priority` does not, since every task has one. `--tag` stays all-of: a
-task must carry every tag given. `--owner`, `--source`, and `--parent` take one value,
-and `--parallel` is a switch. `--need` is all-of, like `--tag`. `--complexity` is a selection over the effective rating,
-not the session cutoff: a session under a cutoff still picks only through `ready` and
-`next`.
+`list` and `ready` also take `-p/--priority`, `--size`, `--complexity`, `--process`,
+and `--origin`, each repeatable: repeats of one of these widen (any of them), and
+different flags narrow (all of them). `--size`, `--complexity`, `--process`, and
+`--origin` accept `none` for an unset field; `--priority` does not, since every task
+has one. `--tag` stays all-of: a task must carry every tag given. `--owner`, `--source`,
+and `--parent` take one value, and `--parallel` is a switch. `--parent none` selects
+unparented (root) tasks across `list` (every mode), `search`, and `ready` (not `tree`),
+follows ambient or explicit project scope without ID routing, and conflicts with
+`--under`. `--need` is all-of, like `--tag`. `--complexity` is a selection over the
+effective rating, not the session cutoff: a session under a cutoff still picks only
+through `ready` and `next`.
 On builds whose help lists it, use `--exclude-tag TAG` on `list`, `search`,
 `ready` and ordinary `tree`. Repeat it to hide tasks carrying any named tag.
 For example, `tasks list --exclude-tag feedback` hides feedback tasks.
 On builds whose help lists them, combine `--min-priority N` (P0 through N)
-with `--since` and `--until` on `list`, `search`, `ready` and ordinary `tree`.
-For example, `tasks search parser --since 2h --min-priority 2` selects recent
-matches at P0–P2. Active bounds use the task's `updated` stamp by default.
-`--date-field` changes the field being tested. `unbounded` disables a bound.
+with `--since`, `--until`, and `--date-field` on `list`, `search`, `ready` and
+ordinary `tree`. For example, `tasks search parser --since 2h --min-priority 2`
+selects recent matches at P0–P2. Bounds accept a UTC date (`YYYY-MM-DD`, whole
+UTC day for `--until`), explicit-offset RFC3339 (up to 9 fractional digits),
+positive `<n>h`/`<n>d`/`<n>w` back from invocation `now`, `now`, or `unbounded`
+(zero durations rejected). Active bounds test `updated` by default;
+`--date-field created|updated|completed|closed` requires an active bound.
+`completed` uses stored `completed` on `done` tasks only (auto-widening ordinary
+`list`/`search`/`tree` to `done` when `--status` is omitted); `closed` uses stored
+`closed` or `done` `completed` (never `updated`, auto-widening to `done`+`dropped`);
+`created`/`updated` keep the open default pool; `ready` keeps its actionable pool
+without widening; `--deferred`/`--parked`/`--pending` accept `created`/`updated`
+only. Records missing the applicable stored timestamp (older schema history,
+imports, or reopened tasks) fall outside every window. See
+[Retrospective queries](../../docs/user-guide.md#retrospective-queries) for live
+corpus window recipes.
 Filtered tree keeps only matched rows and hoists a match whose direct parent
 is absent. A rooted tree limits candidates to the root and its descendants.
 `--needs-review` keeps the scope queue (`needs_review: true`), each row carrying a
@@ -60,7 +75,7 @@ a re-review with `--reviewed` clears `awaiting_user` unless `--awaiting-user` is
 again, and `--no-reviewed` readmits it with the answer.
 `tasks search "<phrase>"` is `list` narrowed to tasks whose title, long title, tldr or body contains the
 phrase (a literal, case-insensitive substring by default). Add `--word` to require
-a word boundary at both ends of the phrase. Notes are not searched. Search takes
+a word boundary at both ends of the phrase. Literal search skips notes and takes
 every `list` option, so `tasks search "<phrase>" --all-projects` (all open work, including shelves) is the
 duplicate check before filing. Decayed tasks (dropped and tagged `decayed`) are not open,
 so they leave `list`, `ready`, `next`, `sample` and the review queue; find them with
@@ -68,6 +83,19 @@ so they leave `list`, `ready`, `next`, `sample` and the review queue; find them 
 `tasks search "<phrase>" --status dropped --tag decayed --all-projects`. A decayed match
 can be revived (`tasks revive <id>`) instead of filed again. To search a specific set, give comma-separated registered
 prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
+
+For recall across fields, check that `tasks search --help` lists `--ranked`,
+then try `tasks search --ranked "parser archive" --all-projects`. Keep the
+verbatim filing check above. Any term can match across titles, tldr, body,
+tags and logical notes including archives. Newer park boilerplate can match.
+This is lexical matching with ASCII words and code identifiers. Stop words
+alone return no hits. Filters choose the pool first. For closed work use
+`tasks search --ranked parser --status done -n 10`. The default is five hits
+globally. `-n` replaces it. Read `matched_fields` for evidence and compare
+`score` only within a query and pool. Direct dependency warnings cover returned
+rows only. Scope, scan and review warnings remain. Omit `--word`, `--sort`,
+`--reverse`, `--pending`, `--parked`, `--waiting-on`, `--periodic` and `--deferred`
+when ranking.
 
 ## Goals and lanes
 

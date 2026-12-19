@@ -302,6 +302,7 @@ struct Reporter {
 }
 impl Reporter {
     fn start(
+        start: Instant,
         scope: String,
         records: String,
         path: String,
@@ -316,7 +317,6 @@ impl Reporter {
         let cancel = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_cancel = cancel.clone();
         let worker_label = label.clone();
-        let start = Instant::now();
         match std::thread::Builder::new()
             .name("tasks-lock-wait".into())
             .spawn(move || {
@@ -382,10 +382,10 @@ pub(super) fn lock(
     path: &std::path::Path,
     scope: &str,
     records: Option<&std::path::Path>,
-) -> io::Result<()> {
+) -> io::Result<Duration> {
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(Duration::ZERO),
             Err(std::fs::TryLockError::WouldBlock) => break,
             Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Interrupted => {
                 continue;
@@ -393,11 +393,13 @@ pub(super) fn lock(
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
     }
+    let start = Instant::now();
     if scope.starts_with("prefix ") {
         crate::retained::test_observer::event("prefix_wait", scope)
             .map_err(|e| io::Error::other(e.to_string()))?;
     }
     let reporter = Reporter::start(
+        start,
         scope.into(),
         records.map_or_else(
             || "unavailable".into(),
@@ -406,7 +408,8 @@ pub(super) fn lock(
         path.to_string_lossy().into_owned(),
         Identity::of(file),
     );
-    blocking(file, reporter)
+    blocking(file, reporter)?;
+    Ok(start.elapsed())
 }
 fn blocking(file: &File, reporter: Option<Reporter>) -> io::Result<()> {
     let result = loop {
@@ -434,7 +437,13 @@ mod tests {
             assert!(cadence.due(Duration::from_secs(seconds)));
             assert!(!cadence.due(Duration::from_secs(seconds + 29)));
         }
-        let reporter = Reporter::start("prefix sci".into(), "records".into(), "lock".into(), None);
+        let reporter = Reporter::start(
+            Instant::now(),
+            "prefix sci".into(),
+            "records".into(),
+            "lock".into(),
+            None,
+        );
         let before = Instant::now();
         assert!(!reporter.unwrap().finish(false));
         assert!(

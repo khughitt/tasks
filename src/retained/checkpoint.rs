@@ -156,10 +156,12 @@ fn inventory(
         }
     }
     let mut records = BTreeMap::new();
+    let mut known_kept = BTreeSet::new();
     for item in local.items {
         if let Some(record) = item.record
             && record.state == "kept"
         {
+            known_kept.insert(item.identity.clone());
             records.insert(item.identity, record);
         }
     }
@@ -179,17 +181,12 @@ fn inventory(
         }
     }
     let fresh = ctx.phase(id)?.is_none();
-    for record in records.values() {
-        let manifest = record
-            .manifest
-            .value()
-            .map(|_| verify::manifest_path(ctx.project(id), &ctx.tasks[id], record))
-            .transpose()?;
-        verify::preflight_with_task(
+    for (identity, record) in &records {
+        verify::preflight_record(
             ctx.project(id),
-            Some(&ctx.tasks[id].task),
+            &ctx.tasks[id],
             record,
-            manifest.as_deref(),
+            known_kept.contains(identity),
         )?;
         let path = verify::current_path(ctx.project(id), &record.path)?;
         let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());

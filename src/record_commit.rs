@@ -80,21 +80,6 @@ fn state_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_string())
 }
 
-/// Commits `paths` (relative to `dir`, any directory inside the working tree) in one
-/// commit. Returns `(refused, warnings)`: an empty `refused` means committed, or nothing
-/// differed from HEAD.
-#[allow(dead_code)]
-pub fn commit_paths(dir: &Path, paths: &[PathBuf], message: &str) -> (Vec<String>, Vec<String>) {
-    match state_home() {
-        Ok(state) => {
-            let (refused, warnings, _) =
-                commit_paths_report_in(dir, paths, message, &state, &mut || {}, &mut || {}, git);
-            (refused, warnings)
-        }
-        Err(error) => (vec![failed(dir, paths, &error, None)], Vec::new()),
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct Recovery {
     pub unstaged: Vec<PathBuf>,
@@ -494,6 +479,7 @@ pub(crate) fn commit_paths_in(
     (refused, warnings)
 }
 
+#[cfg(test)]
 fn commit_paths_report_in(
     dir: &Path,
     paths: &[PathBuf],
@@ -515,6 +501,15 @@ fn commit_paths_report_in(
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PhaseTimings {
+    staging: std::time::Duration,
+    commit: std::time::Duration,
+    cleanup: std::time::Duration,
+    outcome: crate::timing::WriteOutcome,
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn commit_paths_report_with_links(
     dir: &Path,
@@ -535,7 +530,7 @@ fn commit_paths_report_with_links(
         Ok(lock) => lock,
         Err(error) => return (vec![failed(dir, paths, &error, None)], Vec::new(), None),
     };
-    commit_under_lock(
+    let (refused, warnings, committed, _) = commit_under_lock(
         &repo,
         dir,
         paths,
@@ -544,7 +539,28 @@ fn commit_paths_report_with_links(
         state,
         before_commit,
         after_commit,
-    )
+    );
+    (refused, warnings, committed)
+}
+
+fn cleanup_timed(
+    repo: &Repo,
+    targets: &[String],
+    ledger_path: &Path,
+    staging_start: std::time::Instant,
+    staging: &mut Option<std::time::Duration>,
+    cleanup_dur: &mut std::time::Duration,
+) -> Option<String> {
+    if staging.is_none() {
+        *staging = Some(staging_start.elapsed());
+    }
+    let start = std::time::Instant::now();
+    let cl = cleanup(repo, targets);
+    if cl.is_none() {
+        let _ = remove_staged_ledger(ledger_path);
+    }
+    *cleanup_dur = cleanup_dur.saturating_add(start.elapsed());
+    cl
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,10 +573,14 @@ fn commit_under_lock(
     state: &Path,
     before_commit: &mut dyn FnMut(),
     after_commit: &mut dyn FnMut(),
-) -> (Vec<String>, Vec<String>, Option<Committed>) {
+) -> (Vec<String>, Vec<String>, Option<Committed>, PhaseTimings) {
     let git = repo.git;
     let mut committed = None;
     let mut warnings = Vec::new();
+    let staging_start = std::time::Instant::now();
+    let mut staging = None;
+    let mut commit_phase = std::time::Duration::ZERO;
+    let mut cleanup_dur = std::time::Duration::ZERO;
     let refused = (|| {
         if let Some(what) = in_progress(&repo.git_dir) {
             return vec![deferred(
@@ -704,10 +724,14 @@ fn commit_under_lock(
                             );
                         }
                         Err(error) => {
-                            let cl = cleanup(repo, &staged_groups);
-                            if cl.is_none() {
-                                let _ = remove_staged_ledger(&ledger_path);
-                            }
+                            let cl = cleanup_timed(
+                                repo,
+                                &staged_groups,
+                                &ledger_path,
+                                staging_start,
+                                &mut staging,
+                                &mut cleanup_dur,
+                            );
                             return vec![failed(dir, paths, &error, cl)];
                         }
                     }
@@ -717,7 +741,10 @@ fn commit_under_lock(
                 Err(error) => error.to_string(),
             };
             if staged_groups.is_empty() && cause.starts_with("index locked") {
+                staging = Some(staging_start.elapsed());
+                let start = std::time::Instant::now();
                 let _ = remove_staged_ledger(&ledger_path);
+                cleanup_dur = cleanup_dur.saturating_add(start.elapsed());
                 return vec![failed(dir, paths, &cause, None)];
             }
             let cleanup_targets: Vec<String> = if staged_groups.is_empty() {
@@ -746,46 +773,67 @@ fn commit_under_lock(
                 Ok(()) => String::new(),
                 Err(write_err) => format!("; could not update staged ledger ({write_err})"),
             };
-            let cl = cleanup(repo, &cleanup_targets);
-            if cl.is_none() {
-                let _ = remove_staged_ledger(&ledger_path);
-            }
+            let cl = cleanup_timed(
+                repo,
+                &cleanup_targets,
+                &ledger_path,
+                staging_start,
+                &mut staging,
+                &mut cleanup_dur,
+            );
             return vec![failed(dir, paths, &format!("{cause}{write_note}"), cl)];
         }
         before_commit();
         let now = match staged(repo) {
             Ok(now) => now,
             Err(error) => {
-                let cl = cleanup(repo, &ours);
-                if cl.is_none() {
-                    let _ = remove_staged_ledger(&ledger_path);
-                }
+                let cl = cleanup_timed(
+                    repo,
+                    &ours,
+                    &ledger_path,
+                    staging_start,
+                    &mut staging,
+                    &mut cleanup_dur,
+                );
                 return vec![failed(dir, paths, &error, cl)];
             }
         };
         if now.is_empty() {
+            staging = Some(staging_start.elapsed());
+            let start = std::time::Instant::now();
             let _ = remove_staged_ledger(&ledger_path);
+            cleanup_dur = cleanup_dur.saturating_add(start.elapsed());
             return Vec::new(); // the files already match HEAD
         }
         let foreign: Vec<&String> = now.iter().filter(|path| !ours.contains(path)).collect();
         if !foreign.is_empty() {
             let cause = format!("staged changes appeared: {}", listed(&foreign));
-            let cl = cleanup(repo, &ours);
-            if cl.is_none() {
-                let _ = remove_staged_ledger(&ledger_path);
-            }
+            let cl = cleanup_timed(
+                repo,
+                &ours,
+                &ledger_path,
+                staging_start,
+                &mut staging,
+                &mut cleanup_dur,
+            );
             return vec![deferred(dir, paths, &cause, cl)];
         }
         let expected = match path_blobs(repo, None, &ours) {
             Ok(blobs) => blobs,
             Err(error) => {
-                let cl = cleanup(repo, &ours);
-                if cl.is_none() {
-                    let _ = remove_staged_ledger(&ledger_path);
-                }
+                let cl = cleanup_timed(
+                    repo,
+                    &ours,
+                    &ledger_path,
+                    staging_start,
+                    &mut staging,
+                    &mut cleanup_dur,
+                );
                 return vec![failed(dir, paths, &error, cl)];
             }
         };
+        staging = Some(staging_start.elapsed());
+        let commit_start = std::time::Instant::now();
         let output = git_mutating(
             repo,
             &[
@@ -801,30 +849,41 @@ fn commit_under_lock(
                 message,
             ],
         );
+        commit_phase = commit_start.elapsed();
         after_commit();
         let output = match output {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
-                let cl = cleanup(repo, &ours);
-                if cl.is_none() {
-                    let _ = remove_staged_ledger(&ledger_path);
-                }
+                let cl = cleanup_timed(
+                    repo,
+                    &ours,
+                    &ledger_path,
+                    staging_start,
+                    &mut staging,
+                    &mut cleanup_dur,
+                );
                 return vec![failed(dir, paths, &cause_of("commit", &output), cl)];
             }
             Err(error) => {
-                let cl = cleanup(repo, &ours);
-                if cl.is_none() {
-                    let _ = remove_staged_ledger(&ledger_path);
-                }
+                let cl = cleanup_timed(
+                    repo,
+                    &ours,
+                    &ledger_path,
+                    staging_start,
+                    &mut staging,
+                    &mut cleanup_dur,
+                );
                 return vec![failed(dir, paths, &error.to_string(), cl)];
             }
         };
+        let post_start = std::time::Instant::now();
         let _ = remove_staged_ledger(&ledger_path);
         let identified = commit_identity(&output.stdout).filter(|sha| {
             git(&repo.toplevel, &["cat-file", "-t", sha])
                 .is_ok_and(|out| out.status.success() && out.stdout == b"commit\n")
                 && path_blobs(repo, Some(sha), &ours).is_ok_and(|blobs| blobs == expected)
         });
+        cleanup_dur = cleanup_dur.saturating_add(post_start.elapsed());
         match identified {
             Some(commit) => {
                 committed = Some(Committed {
@@ -840,7 +899,29 @@ fn commit_under_lock(
             )],
         }
     })();
-    (refused, warnings, committed)
+    let staging = staging.unwrap_or_else(|| staging_start.elapsed());
+    let outcome = if refused.is_empty() {
+        if committed.is_some() {
+            crate::timing::WriteOutcome::Committed
+        } else {
+            crate::timing::WriteOutcome::NothingToCommit
+        }
+    } else if refused.iter().any(|r| r.starts_with("commit_deferred:")) {
+        crate::timing::WriteOutcome::Deferred
+    } else {
+        crate::timing::WriteOutcome::Failed
+    };
+    (
+        refused,
+        warnings,
+        committed,
+        PhaseTimings {
+            staging,
+            commit: commit_phase,
+            cleanup: cleanup_dur,
+            outcome,
+        },
+    )
 }
 
 fn working_tree_matches_index(
@@ -1192,9 +1273,22 @@ fn commit_drained(
             Err(error) => warnings.push(format!("commit_failed: {}: {error}", records.display())),
         }
     }
+    let tree_prefix = |projects: &[crate::repo::Project]| -> String {
+        let prefixes: BTreeSet<&str> = projects.iter().map(|p| p.prefix.as_str()).collect();
+        prefixes.into_iter().collect::<Vec<_>>().join(",")
+    };
     let mut commit_trees = |trees: BTreeMap<PathBuf, (Repo, Tree)>,
-                            state: Result<&Path, String>| {
+                            state: Result<&Path, String>,
+                            commit_lock_wait: std::time::Duration,
+                            lock_acquired_at: Option<std::time::Instant>|
+     -> Vec<crate::timing::PendingRecordWrite> {
+        let mut pending = Vec::new();
+        let single_tree = trees.len() == 1;
+        let mut first = true;
         for (top, (repo, tree)) in trees {
+            let tree_start = std::time::Instant::now();
+            let prefix = tree_prefix(&tree.projects);
+            let records_repo = repo.toplevel.to_string_lossy().into_owned();
             let ids: Vec<String> = tree.ids.into_iter().collect();
             let linked_docs: Vec<LinkedDoc> = tree.linked_docs.into_iter().collect();
             let relative: Vec<PathBuf> = tree
@@ -1213,7 +1307,7 @@ fn commit_drained(
                     continue;
                 }
             };
-            let (refused, recovery_warnings, report) = commit_under_lock(
+            let (refused, recovery_warnings, report, phases) = commit_under_lock(
                 &repo,
                 &top,
                 &relative,
@@ -1223,44 +1317,102 @@ fn commit_drained(
                 &mut || {},
                 &mut || {},
             );
+            let commit_sha = report.as_ref().map(|c| c.commit.clone());
             if refused.is_empty() {
                 paths.extend(tree.absolute);
             }
             warnings.extend(recovery_warnings);
             warnings.extend(refused);
             committed.extend(report);
+            let hold = if single_tree {
+                lock_acquired_at.map_or_else(|| tree_start.elapsed(), |t| t.elapsed())
+            } else {
+                tree_start.elapsed()
+            };
+            pending.push(crate::timing::PendingRecordWrite {
+                state: state.to_path_buf(),
+                verb: verb.to_string(),
+                prefix,
+                records_repo,
+                prefix_lock_wait: crate::timing::take_prefix_wait(),
+                commit_lock_wait: if first {
+                    commit_lock_wait
+                } else {
+                    std::time::Duration::ZERO
+                },
+                hold,
+                staging: phases.staging,
+                commit_phase: phases.commit,
+                cleanup: phases.cleanup,
+                outcome: phases.outcome,
+                commit: commit_sha,
+            });
+            first = false;
         }
+        pending
     };
 
     // A shared common directory covers all its worktree indexes. Finish each
-    // repository before acquiring the next common-directory lock.
+    // repository and drop its commit lock before appending its timing line or
+    // acquiring the next common-directory lock.
+    let mut held = held;
     for (common, trees) in repositories {
-        if let Some(held) = &held {
-            let state = if held.common == common {
-                Ok(held.state.as_path())
+        if held.is_some() {
+            let matches = held.as_ref().is_some_and(|h| h.common == common);
+            if matches {
+                let lock = held.take().expect("checked");
+                let pending = commit_trees(
+                    trees,
+                    Ok(lock.state.as_path()),
+                    lock.wait,
+                    Some(lock.acquired_at),
+                );
+                drop(lock);
+                for entry in pending {
+                    entry.write();
+                }
             } else {
-                Err("held commit lock no longer matches records repository".into())
-            };
-            commit_trees(trees, state);
+                let _ = commit_trees(
+                    trees,
+                    Err("held commit lock no longer matches records repository".into()),
+                    std::time::Duration::ZERO,
+                    None,
+                );
+            }
             continue;
         }
         match state_home() {
             Ok(state) => {
                 let top = trees.first_key_value().expect("at least one worktree").0;
                 match lock_for(&common, &state, top) {
-                    Ok(_lock) => commit_trees(trees, Ok(&state)),
-                    Err(error) => commit_trees(trees, Err(error)),
+                    Ok(lock) => {
+                        let acquired_at = std::time::Instant::now();
+                        let wait = lock.wait();
+                        let pending = commit_trees(trees, Ok(&state), wait, Some(acquired_at));
+                        drop(lock);
+                        for entry in pending {
+                            entry.write();
+                        }
+                    }
+                    Err(error) => {
+                        let _ = commit_trees(trees, Err(error), std::time::Duration::ZERO, None);
+                    }
                 }
             }
-            Err(error) => commit_trees(trees, Err(error)),
+            Err(error) => {
+                let _ = commit_trees(trees, Err(error), std::time::Duration::ZERO, None);
+            }
         }
     }
+    drop(held);
     (committed, paths)
 }
 
 pub struct CommitLock {
     common: PathBuf,
     state: PathBuf,
+    acquired_at: std::time::Instant,
+    wait: std::time::Duration,
     _guard: MutationLock,
 }
 pub(crate) fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
@@ -1276,9 +1428,12 @@ pub fn try_lock(dir: &Path) -> Result<Option<CommitLock>, String> {
     };
     let state = state_home()?;
     let guard = lock_for(&repo.common, &state, &repo.toplevel)?;
+    let wait = guard.wait();
     Ok(Some(CommitLock {
         common: repo.common,
         state,
+        acquired_at: std::time::Instant::now(),
+        wait,
         _guard: guard,
     }))
 }
@@ -1286,9 +1441,12 @@ pub fn lock(dir: &Path) -> Result<CommitLock, String> {
     let common = common_dir(dir)?;
     let state = state_home()?;
     let guard = lock_for(&common, &state, dir)?;
+    let wait = guard.wait();
     Ok(CommitLock {
         common,
         state,
+        acquired_at: std::time::Instant::now(),
+        wait,
         _guard: guard,
     })
 }
@@ -1336,7 +1494,7 @@ impl CommitLock {
                 );
             }
         };
-        let (refused, warnings, _) = commit_under_lock(
+        let (refused, warnings, _, _) = commit_under_lock(
             &repo,
             dir,
             paths,
@@ -1347,6 +1505,112 @@ impl CommitLock {
             &mut || {},
         );
         (refused, warnings)
+    }
+
+    /// Commits `paths` under this held lock and returns a pending timing entry that the
+    /// caller writes only after dropping the lock.
+    pub(crate) fn commit_paths_pending(
+        &self,
+        dir: &Path,
+        paths: &[PathBuf],
+        message: &str,
+        verb: &str,
+        prefix: &str,
+    ) -> (
+        Vec<String>,
+        Vec<String>,
+        Option<crate::timing::PendingRecordWrite>,
+    ) {
+        let started = std::time::Instant::now();
+        let repo = match discover(dir, git) {
+            Ok(Some(r)) if r.common == self.common => r,
+            _ => {
+                return (
+                    vec![failed(
+                        dir,
+                        paths,
+                        "held commit lock no longer matches records repository",
+                        None,
+                    )],
+                    Vec::new(),
+                    None,
+                );
+            }
+        };
+        let (refused, warnings, report, phases) = commit_under_lock(
+            &repo,
+            dir,
+            paths,
+            message,
+            &[],
+            &self.state,
+            &mut || {},
+            &mut || {},
+        );
+        let pending = crate::timing::PendingRecordWrite {
+            state: self.state.clone(),
+            verb: verb.to_string(),
+            prefix: prefix.to_string(),
+            records_repo: repo.toplevel.to_string_lossy().into_owned(),
+            prefix_lock_wait: crate::timing::take_prefix_wait(),
+            commit_lock_wait: self.wait,
+            hold: started.elapsed(),
+            staging: phases.staging,
+            commit_phase: phases.commit,
+            cleanup: phases.cleanup,
+            outcome: phases.outcome,
+            commit: report.map(|c| c.commit),
+        };
+        (refused, warnings, Some(pending))
+    }
+
+    /// Commits `paths`, releases this lock, and appends the timing line after release.
+    pub(crate) fn finish_paths(
+        self,
+        dir: &Path,
+        paths: &[PathBuf],
+        message: &str,
+        verb: &str,
+        prefix: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let (refused, warnings, mut pending) =
+            self.commit_paths_pending(dir, paths, message, verb, prefix);
+        if let Some(entry) = &mut pending {
+            entry.hold = self.acquired_at.elapsed();
+        }
+        drop(self);
+        if let Some(entry) = pending {
+            entry.write();
+        }
+        (refused, warnings)
+    }
+
+    /// Releases this lock when there was nothing to commit and appends the timing line
+    /// after release.
+    pub(crate) fn finish_empty(self, dir: &Path, verb: &str, prefix: &str) {
+        let records_repo = discover(dir, git)
+            .ok()
+            .flatten()
+            .map(|r| r.toplevel.to_string_lossy().into_owned());
+        let hold = self.acquired_at.elapsed();
+        let entry = records_repo.map(|records_repo| crate::timing::PendingRecordWrite {
+            state: self.state.clone(),
+            verb: verb.to_string(),
+            prefix: prefix.to_string(),
+            records_repo,
+            prefix_lock_wait: crate::timing::take_prefix_wait(),
+            commit_lock_wait: self.wait,
+            hold,
+            staging: std::time::Duration::ZERO,
+            commit_phase: std::time::Duration::ZERO,
+            cleanup: std::time::Duration::ZERO,
+            outcome: crate::timing::WriteOutcome::NothingToCommit,
+            commit: None,
+        });
+        drop(self);
+        if let Some(entry) = entry {
+            entry.write();
+        }
     }
 }
 
@@ -2462,10 +2726,13 @@ mod tests {
         assert!(warnings.is_empty());
         assert_eq!(staged(&root).trim(), "tasks/tst-000001.md");
         assert!(ledger_path.exists());
+        let guard = lock_for(&repo_git_dir(&root), state.path(), &root).unwrap();
         let commit_lock = CommitLock {
             common: repo_git_dir(&root),
             state: state.path().to_path_buf(),
-            _guard: lock_for(&repo_git_dir(&root), state.path(), &root).unwrap(),
+            acquired_at: std::time::Instant::now(),
+            wait: guard.wait(),
+            _guard: guard,
         };
         let recovery = commit_lock.recover(&root).unwrap();
         assert!(recovery.unstaged.is_empty() && recovery.warnings.is_empty());

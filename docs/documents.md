@@ -36,7 +36,8 @@ coverage notice, even for no matches. Use
 `tasks docs --kind report --kind review --kind note` to include older
 candidates along with other notes.
 
-`--search` matches title or body. Each row contains project, kind,
+`--search` matches title, body or filename stem (the file name without `.md`, not its
+directories), so a creation day or slug finds a dated record. Each row contains project, kind,
 stored path, absolute file, first H1 title (else stem), and tasks linking that exact
 path through spec, plan or ref, including closed tasks. A non-UTF8 file is listed
 under its stem with a warning and never matches search; broken `.md` symlinks warn,

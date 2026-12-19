@@ -7,11 +7,9 @@ pub mod remote;
 
 use crate::attachments::{self, Ledger, Problem, Severity};
 use crate::error::{Error, Result};
-use crate::model::{Task, TaskId};
+use crate::model::Task;
 use crate::multipart::audit::is_member;
 use crate::multipart::declaration::parse_declaration_note as parse_multipart_note;
-use crate::multipart::git_objects::Revision;
-use crate::repo::Project;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -57,7 +55,6 @@ pub struct BlobDeclaration {
     pub caption: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Serialize)]
 struct WireBlobDeclaration<'a> {
     version: u64,
@@ -70,7 +67,6 @@ struct WireBlobDeclaration<'a> {
 }
 
 impl BlobDeclaration {
-    #[allow(dead_code)]
     pub fn note(&self) -> String {
         let wire = WireBlobDeclaration {
             version: BLOB_VERSION,
@@ -375,7 +371,6 @@ pub fn live_declarations(task: &Task) -> BTreeMap<String, BlobDeclaration> {
 /// Downstream interface: returns the effective blob declaration for `(task, name)`.
 /// Fails explicitly if the task carries malformed blob declarations or ownership conflicts
 /// affecting `name`.
-#[allow(dead_code)]
 pub fn effective_declaration(task: &Task, name: &str) -> Result<Option<BlobDeclaration>> {
     attachments::validate_name(name)?;
     let folded = fold_ledger(task);
@@ -390,28 +385,6 @@ pub fn effective_declaration(task: &Task, name: &str) -> Result<Option<BlobDecla
         )));
     }
     Ok(folded.live_blobs.get(name).cloned())
-}
-
-/// Resolves the effective blob declaration for `(project, id, name)` at the working record
-/// (`commit == None`) or at a pinned Git commit (`commit == Some(rev)`).
-#[allow(dead_code)]
-pub fn effective_declaration_at(
-    project: &Project,
-    id: &TaskId,
-    name: &str,
-    commit: Option<&str>,
-) -> Result<Option<BlobDeclaration>> {
-    attachments::validate_name(name)?;
-    let task = match commit {
-        None => project.read_task(id)?,
-        Some(rev) => {
-            let revision = Revision::resolve(&project.records, rev)?;
-            revision
-                .task_at(project, id)?
-                .ok_or_else(|| Error::TaskNotFound(format!("{id} at {rev}")))?
-        }
-    };
-    effective_declaration(&task, name)
 }
 
 #[cfg(test)]

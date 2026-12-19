@@ -861,7 +861,15 @@ fn hooks_protocol_failures_are_explicit() {
     let reason = reply["reason"].as_str().unwrap();
     assert!(reason.contains("reply limit") && reason.contains("tasks claims --all-projects"));
     assert!(reason.encode_utf16().count() <= 10000);
-    env.json(&root, &["add", &"\u{1f600}".repeat(5000), "--tag", "halt"]);
+    // add refuses titles over 48 cells; seed an oversized legacy title on disk to exercise
+    // halt-notice's context-length guard.
+    let halt = common::id_of(env.json(&root, &["add", "Halt", "--tag", "halt"]));
+    let path = root.join(format!("tasks/{halt}.md"));
+    let record = std::fs::read_to_string(&path).unwrap().replace(
+        "title: Halt",
+        &format!("title: {}", "\u{1f600}".repeat(5000)),
+    );
+    std::fs::write(&path, record).unwrap();
     let out = env
         .cmd(&root)
         .args(["hook", "halt-notice"])

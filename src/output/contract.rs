@@ -952,7 +952,15 @@ pub struct GoalWork {
 }
 
 #[derive(Serialize, Clone)]
+pub(crate) struct SearchMatch {
+    pub score: f64,
+    pub matched_fields: Vec<&'static str>,
+}
+
+#[derive(Serialize, Clone)]
 pub struct TaskSummary {
+    #[serde(flatten)]
+    pub(crate) ranking: Option<SearchMatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub id: String,
@@ -1436,8 +1444,16 @@ pub(crate) struct RecentOut {
     pub(crate) activity: Option<crate::activity::ActivityIndex>,
 }
 
+#[derive(Default, Serialize)]
+pub struct SampleCounts {
+    pub eligible: usize,
+    pub drawn: usize,
+}
+
 #[derive(Serialize)]
 pub struct ListOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<std::collections::BTreeMap<String, SampleCounts>>,
     pub tasks: Vec<TaskSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub halts: Vec<HaltRow>,

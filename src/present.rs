@@ -455,16 +455,43 @@ mod tests {
     /// of them. Test code is exempt.
     #[test]
     fn field_roles_are_built_only_here() {
-        for (file, text) in [
-            ("output/mod.rs", include_str!("output/mod.rs")),
-            ("output/contract.rs", include_str!("output/contract.rs")),
-            ("output/project.rs", include_str!("output/project.rs")),
-            ("output/tables.rs", include_str!("output/tables.rs")),
-            ("output/meta.rs", include_str!("output/meta.rs")),
-            ("output/goals.rs", include_str!("output/goals.rs")),
-            ("blockers_text.rs", include_str!("blockers_text.rs")),
-            ("show_text.rs", include_str!("show_text.rs")),
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let output_dir = src_dir.join("output");
+        let mut files = Vec::new();
+        fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap_or_else(|err| panic!("read {}: {err}", dir.display()))
+                .map(|entry| entry.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    collect_rs(&path, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+        collect_rs(&output_dir, &mut files);
+        for required in [
+            "output/mod.rs",
+            "output/pretty.rs",
+            "output/tables.rs",
+            "output/links.rs",
         ] {
+            assert!(
+                files.iter().any(|path| path.ends_with(required)),
+                "expected {required} under {}, got {files:?}",
+                output_dir.display()
+            );
+        }
+        files.push(src_dir.join("blockers_text.rs"));
+        files.push(src_dir.join("show_text.rs"));
+
+        for path in files {
+            let file = path.strip_prefix(&src_dir).unwrap_or(&path).display();
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
             let code = text.split("#[cfg(test)]").next().unwrap();
             for role in [
                 "Style::Status(",

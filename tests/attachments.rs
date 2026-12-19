@@ -1288,7 +1288,7 @@ fn show_warns_about_a_leftover_temp_file_and_does_not_list_it() {
     let mut env = TestEnv::new();
     let dir = env.init("dot");
     common::configure_color(&dir);
-    let id = id_of(env.json(&dir, &["add", "T", "-p", "2"]));
+    let id = id_of(env.json(&dir, &["add", "T", "--tldr", "T", "-p", "2"]));
     write(&stored(&dir, &id, ".a.png.tmp-123"), b"partial");
     let show = env.json(&dir, &["show", &id]);
     assert!(show.get("files").is_none());
@@ -2291,6 +2291,17 @@ fn blob_cmd(env: &TestEnv, dir: &Path, fake_dir: &Path) -> assert_cmd::Command {
     cmd
 }
 
+fn set_noisy_cat_auth_failure(fake_dir: &Path, diagnostic: &str) {
+    let state_path = fake_dir.join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["cat_fail"] = serde_json::json!({
+        "code": 17,
+        "stderr": format!("{diagnostic}\n{}\n401 Unauthorized", "x".repeat(1024 * 1024)),
+    });
+    std::fs::write(state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+}
+
 #[test]
 fn blob_attach_mixed_order_collisions_and_unchanged_small_json() {
     let (env, dir, _cache_dir, fake_dir) =
@@ -2604,6 +2615,88 @@ fn blob_attach_upload_drains_and_bounds_noisy_rclone_stderr() {
     assert!(detail.contains("exit status: 17"), "{detail}");
     assert!(detail.contains("upload diagnostic"), "{detail}");
     assert!(notes(&env, &dir, &id).is_empty());
+}
+
+#[test]
+fn blob_attach_cat_drains_and_bounds_noisy_rclone_stderr() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Noisy read-back"]));
+    let src = write(&dir.join("scratch/capture.bin"), &[0x68u8; 96]);
+    set_noisy_cat_auth_failure(&fake_dir, "read-back diagnostic");
+
+    let output = blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(5))
+        .output()
+        .expect("noisy cat read-back should finish before the timeout");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stderr.len() < 32 * 1024,
+        "cat read-back error retained too much stderr"
+    );
+    let detail = common::err_detail(&output);
+    assert!(detail.contains("remote authentication failure"), "{detail}");
+    assert!(detail.contains("exit status: 17"), "{detail}");
+    assert!(detail.contains("read-back diagnostic"), "{detail}");
+    assert!(notes(&env, &dir, &id).is_empty());
+    assert!(
+        std::fs::read_dir(cache_dir.join("staging"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "failed read-back left a staged file"
+    );
+}
+
+#[test]
+fn blob_export_cat_drains_stderr_without_replacing_destination() {
+    let (env, dir, cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Noisy cold export"]));
+    let payload = [0x68u8; 96];
+    let src = write(&dir.join("scratch/capture.bin"), &payload);
+    blob_cmd(&env, &dir, &fake_dir)
+        .args(["attach", &id, src.to_str().unwrap()])
+        .assert()
+        .success();
+
+    std::fs::remove_dir_all(&cache_dir).unwrap();
+    let destination = dir.join("scratch/existing-export.bin");
+    write(&destination, b"previous destination bytes");
+    set_noisy_cat_auth_failure(&fake_dir, "cold export diagnostic");
+    let output = blob_cmd(&env, &dir, &fake_dir)
+        .args([
+            "export",
+            &id,
+            "capture.bin",
+            "-o",
+            destination.to_str().unwrap(),
+        ])
+        .timeout(std::time::Duration::from_secs(5))
+        .output()
+        .expect("noisy cold export should finish before the timeout");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stderr.len() < 32 * 1024,
+        "cold export error retained too much stderr"
+    );
+    let detail = common::err_detail(&output);
+    assert!(detail.contains("remote authentication failure"), "{detail}");
+    assert!(detail.contains("exit status: 17"), "{detail}");
+    assert!(detail.contains("cold export diagnostic"), "{detail}");
+    assert_eq!(
+        std::fs::read(&destination).unwrap(),
+        b"previous destination bytes"
+    );
+    assert!(
+        std::fs::read_dir(cache_dir.join("staging"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "failed cold export left a staged file"
+    );
 }
 
 #[test]

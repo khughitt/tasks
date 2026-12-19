@@ -1732,7 +1732,7 @@ fn closed_unportable_and_misdirected_moves_refuse() {
     );
 }
 
-/// A retired-prefix alias, as `tests/cli.rs::alias_registry` writes one.
+/// A retired-prefix alias, as `tests/common/mod.rs::alias_registry` writes one.
 fn alias_registry(env: &TestEnv, alias: &str, target: &str) {
     let path = env.home.path().join(".config/tasks/projects.toml");
     let mut registry: toml::Value =

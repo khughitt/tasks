@@ -207,9 +207,14 @@ older than `bad.ordinal` or lacks a version. Append a new versioned successor
 where needed. A refused `tasks note` names the scope and any missing or
 out-of-scope identities when coverage fails.
 
-`verify::preflight` strictly requires integer `version: 1` on existing manifests
-and refuses pre-`Manifest 1` historical formats (`unsupported historical manifest
-format; preserve and migrate it explicitly`). Before `checkpoint` or `transfer` on
+`verify::preflight` strictly requires valid `Manifest 1` JSON
+(`{"version":1,"entries":[...]}`) on existing readable record manifests
+(including prior verified requirements for `unknown` records) and refuses
+pre-`Manifest 1` historical formats — including plain `sha256sum` / non-JSON
+files and invalid `version: 1` JSON — before `publish::intent` (`unsupported
+historical manifest format; preserve and migrate it explicitly`, naming the
+manifest path, format mismatch, and explicit adoption or manual custody route).
+Before `checkpoint` or `transfer` on
 a pre-`Manifest 1` item: (1) leave the historical manifest untouched, build a
 canonical `Manifest 1` file (`{"version":1,"entries":[...]}`) outside the container,
 compute its SHA-256 `<sha>`, and `tasks attach <id> <tmp> --name

@@ -31,7 +31,9 @@ struct Config {
     source: Option<PathBuf>,
     seed_repo: Option<PathBuf>,
     state_dir: Option<PathBuf>,
-    prune_capture: Option<String>,
+    /// Let backups move captures beyond the `RETAIN` newest to Drive trash.
+    #[serde(default)]
+    rolling_retention: bool,
     #[serde(default)]
     refs: Refs,
 }
@@ -60,8 +62,8 @@ pub(crate) struct BackupReceipt {
     refs: Refs,
     uploaded_objects: u8,
     verified_objects: u8,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pruned: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pruned: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     destination: Option<PathBuf>,
 }
@@ -298,7 +300,7 @@ impl Manifest {
         self,
         status: &'static str,
         uploaded_objects: u8,
-        pruned: Option<String>,
+        pruned: Vec<String>,
         destination: Option<PathBuf>,
     ) -> BackupReceipt {
         BackupReceipt {
@@ -372,24 +374,60 @@ impl Custody {
         Ok(())
     }
 
-    fn prune(
+    /// Drop the charge for each trashed capture once Drive's trash holds neither object.
+    /// A trash listing that names a live object may have ignored its filter, so it drops none.
+    fn release_trashed(
         &mut self,
         path: &Path,
-        target: Option<&str>,
+        entries: &Inventory,
+        remote: &Remote<'_>,
+    ) -> Result<()> {
+        if self.trashed.is_empty() {
+            return Ok(());
+        }
+        let trash = remote.list_trash()?;
+        if let Some(name) = entries.keys().find(|name| trash.contains(*name)) {
+            eprintln!(
+                "tasks: records backup: Drive's trash listing also names live object {name}; keeping every trash charge for this run"
+            );
+            return Ok(());
+        }
+        let held = self.trashed.len();
+        self.trashed.retain(|id, _| {
+            [manifest_name(id), bundle_name(id)]
+                .iter()
+                .any(|name| trash.contains(name))
+        });
+        if self.trashed.len() != held {
+            durable_json(path, self)?;
+        }
+        Ok(())
+    }
+
+    /// Move captures beyond the `RETAIN` newest to Drive trash, oldest first.
+    /// The caller has just read back and verified the payload of the newest one.
+    fn roll(
+        &mut self,
+        path: &Path,
         captures: &[(OffsetDateTime, String)],
         entries: &Inventory,
         remote: &Remote<'_>,
-    ) -> Result<Option<String>> {
-        let Some(id) = target else { return Ok(None) };
-        if self.trashed.contains_key(id) {
-            return Ok(None);
+    ) -> Result<Vec<String>> {
+        let mut pruned = Vec::new();
+        for (_, id) in &captures[..captures.len().saturating_sub(RETAIN)] {
+            self.trash(path, id, entries, remote)?;
+            pruned.push(id.clone());
         }
-        let keep_from = captures.len().saturating_sub(RETAIN);
-        if !captures[..keep_from].iter().any(|(_, old)| old == id) {
-            return Err(invalid(format!(
-                "retention grant names {id}, which is outside the verified older captures eligible for pruning"
-            )));
-        }
+        Ok(pruned)
+    }
+
+    fn trash(
+        &mut self,
+        path: &Path,
+        id: &str,
+        entries: &Inventory,
+        remote: &Remote<'_>,
+    ) -> Result<()> {
         let names = [manifest_name(id), bundle_name(id)];
         let charged = sum(names
             .iter()
@@ -410,8 +448,7 @@ impl Custody {
         self.verified.remove(id);
         self.deleting = None;
         self.audit(&remaining, None)?;
-        durable_json(path, self)?;
-        Ok(Some(id.to_owned()))
+        durable_json(path, self)
     }
 }
 
@@ -442,13 +479,13 @@ fn build_pending(
     source: &Path,
     seed: &Path,
     refs: Refs,
+    instant: OffsetDateTime,
     limit: u64,
 ) -> Result<Manifest> {
     let stage = work.join("candidate");
     private_dir(&stage)?;
     bundle::create(&stage, source, seed, &refs, limit)?;
     let (bytes, sha256) = digest(&stage.join("bundle"))?;
-    let instant = OffsetDateTime::now_utc();
     let id = format!(
         "{:016x}{:016x}",
         instant.unix_timestamp(),
@@ -599,9 +636,6 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
             "state_dir must be a private owned directory separate from the source and seed",
         ));
     }
-    if let Some(id) = &config.prune_capture {
-        require_id(id)?;
-    }
 
     let lock = OpenOptions::new()
         .write(true)
@@ -626,10 +660,11 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
     let ledger = state.join("custody.json");
 
     let remote = config.remote(reserve)?;
-    let mut entries = remote.list()?;
+    let entries = remote.list()?;
     let mut custody = Custody::load(&ledger, &config, &entries)?;
     let pending_capture = pending_manifest(&pending, config.capacity_bytes)?;
     custody.audit(&entries, pending_capture.as_ref())?;
+    custody.release_trashed(&ledger, &entries, &remote)?;
     let mut captures = verified_captures(
         &custody,
         &remote,
@@ -639,7 +674,18 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
     )?;
 
     let refs = bundle::pin(&source, &seed, &config.refs)?;
-    let mut pruned = None;
+    // Retention keeps the newest by capture time, so this run's capture must be the newest.
+    let instant = match &pending_capture {
+        Some(pending) => pending.time()?,
+        None => OffsetDateTime::now_utc(),
+    };
+    if let Some((time, id)) = captures.last()
+        && *time > instant
+    {
+        return Err(invalid(format!(
+            "verified capture {id} is dated {time}, after this run's capture time {instant}; check the host clock and reconcile that capture before the next upload"
+        )));
+    }
     let manifest = if let Some(pending) = pending_capture {
         if pending
             .refs
@@ -662,29 +708,20 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
                 &verification,
                 config.capacity_bytes,
             )?;
-            if current.refs == refs || captures.len() > RETAIN {
+            if current.refs == refs {
                 current.verify_payload(&remote, &verification)?;
-                if current.refs != refs && config.prune_capture.is_none() {
-                    return Err(invalid(
-                        "eight verified captures remain; a named retention grant is required before another upload",
-                    ));
-                }
-                pruned = custody.prune(
-                    &ledger,
-                    config.prune_capture.as_deref(),
-                    &captures,
-                    &entries,
-                    &remote,
-                )?;
-                if current.refs == refs {
-                    return Ok(current.receipt("already-verified", 0, pruned, None));
-                }
-                let removed = pruned.as_ref().ok_or_else(|| invalid(
-                    "verified capture limit reached; the current retention grant removed no capture",
-                ))?;
-                entries = remote.list()?;
-                custody.audit(&entries, None)?;
-                captures.retain(|(_, id)| id != removed);
+                let pruned = if config.rolling_retention {
+                    custody.roll(&ledger, &captures, &entries, &remote)?
+                } else {
+                    Vec::new()
+                };
+                return Ok(current.receipt("already-verified", 0, pruned, None));
+            }
+            if captures.len() > RETAIN && !config.rolling_retention {
+                return Err(invalid(format!(
+                    "{} verified captures remain; set rolling_retention = true to let backups trash the oldest beyond {RETAIN}",
+                    captures.len()
+                )));
             }
         }
         let used = sum(entries
@@ -701,7 +738,7 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
             .ok_or_else(|| {
                 invalid("namespace capacity ceiling reached, including charged trash")
             })?;
-        build_pending(&work.0, &pending, &source, &seed, refs, limit)?
+        build_pending(&work.0, &pending, &source, &seed, refs, instant, limit)?
     };
 
     let (entries, uploaded) = transfer(
@@ -733,15 +770,11 @@ pub(crate) fn backup(path: &Path) -> Result<BackupReceipt> {
     durable_json(&ledger, &custody)?;
     bundle::install(&pending, &work.0.join("complete"))?;
     File::open(&state)?.sync_all()?;
-    if pruned.is_none() {
-        pruned = custody.prune(
-            &ledger,
-            config.prune_capture.as_deref(),
-            &captures,
-            &entries,
-            &remote,
-        )?;
-    }
+    let pruned = if config.rolling_retention {
+        custody.roll(&ledger, &captures, &entries, &remote)?
+    } else {
+        Vec::new()
+    };
     Ok(manifest.receipt("captured", uploaded, pruned, None))
 }
 
@@ -783,5 +816,5 @@ pub(crate) fn restore(path: &Path, capture: &str, destination: &Path) -> Result<
         config.capacity_bytes,
     )?;
     bundle::install(&checkout, &destination)?;
-    Ok(manifest.receipt("restored", 0, None, Some(destination)))
+    Ok(manifest.receipt("restored", 0, Vec::new(), Some(destination)))
 }

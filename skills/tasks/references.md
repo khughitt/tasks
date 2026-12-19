@@ -160,7 +160,8 @@ resolver, including linked projects and worktree/main-checkout fallback.
 Use `tasks list --plan <stored reference> --status done` to find completed steps
 across parents; list/search compare the stored value exactly and never fetch.
 `tasks docs [--kind <kind>]... [--search "<phrase>"]` lists records paths with
-linking tasks. Use `--all-projects` to widen it. See [all kinds and locations](../../docs/documents.md).
+linking tasks. `--search` matches title, body or filename stem, so a creation day or slug
+finds a dated record. Use `--all-projects` to widen it. See [all kinds and locations](../../docs/documents.md).
 For recent work scan the `docs/process/` rows in `tasks docs --pretty` by name.
 Newer creation days sort last within those rows. Flat `docs/notes/*-brief.md`
 and `*-handoff.md` retain their kinds. Other flat notes, including older reports

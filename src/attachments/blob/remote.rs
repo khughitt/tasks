@@ -1,8 +1,6 @@
 //! Encrypted rclone remote operations: candidate listing, quota binding & admission,
 //! streaming upload from a verified open handle, and verified streaming read-back/fetch.
 
-#![allow(dead_code)]
-
 use crate::attachments::blob::cache::{
     self, CHUNK_BYTES, CacheError, VerifiedCacheObject, create_private_staging_file,
 };
@@ -25,6 +23,7 @@ use std::time::Duration;
 pub struct RcloneClient {
     pub bin: PathBuf,
     pub extra_env: Vec<(OsString, OsString)>,
+    clear_env: bool,
     timeout: Option<&'static str>,
 }
 
@@ -36,6 +35,7 @@ impl Default for RcloneClient {
         Self {
             bin,
             extra_env: Vec::new(),
+            clear_env: false,
             timeout: None,
         }
     }
@@ -56,6 +56,7 @@ pub enum RemoteError {
     NotFound(String),
     Cancelled,
     Cache(String),
+    Local(String),
 }
 
 impl std::fmt::Display for RemoteError {
@@ -83,6 +84,7 @@ impl std::fmt::Display for RemoteError {
             Self::NotFound(d) => write!(f, "remote object not found: {d}"),
             Self::Cancelled => write!(f, "remote operation cancelled"),
             Self::Cache(d) => write!(f, "local cache error: {d}"),
+            Self::Local(d) => write!(f, "local error: {d}"),
         }
     }
 }
@@ -115,6 +117,7 @@ pub struct CandidateListing {
     pub ambiguous_names: Vec<String>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadOutcome {
     Reused {
@@ -202,9 +205,24 @@ fn is_auth_stderr(stderr: &str) -> bool {
     AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
-fn collect_upload(
+fn set_nonblocking(reader: &impl AsRawFd, description: &str) -> RemoteResult<()> {
+    let fd = reader.as_raw_fd();
+    // A wrapper's subprocess can keep a pipe open after the direct child exits.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(RemoteError::Availability(format!(
+            "failed to set {description} nonblocking: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn collect_child(
     child: &mut Child,
     cancel: &AtomicBool,
+    context: &str,
+    mut on_stdout: impl FnMut(&[u8]) -> RemoteResult<()>,
 ) -> RemoteResult<(ExitStatus, Vec<u8>, bool)> {
     const DIAGNOSTIC_BYTES: usize = 16 * 1024;
     let overlap = AUTH_MARKERS
@@ -214,28 +232,43 @@ fn collect_upload(
         .unwrap()
         - 1;
     let mut stderr = child.stderr.take().expect("stderr piped");
-    let fd = stderr.as_raw_fd();
-    // A wrapper's subprocess can keep stderr open after the direct child exits.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        return Err(RemoteError::Availability(format!(
-            "failed to set rclone rcat stderr nonblocking: {}",
-            io::Error::last_os_error()
-        )));
+    set_nonblocking(&stderr, &format!("{context} stderr"))?;
+    let mut stdout = child.stdout.take();
+    if let Some(reader) = stdout.as_ref() {
+        set_nonblocking(reader, &format!("{context} stdout"))?;
     }
+    let mut stdout_open = stdout.is_some();
+    let mut stdout_buf = vec![0u8; CHUNK_BYTES];
     let mut buf = [0u8; 8192];
     let mut retained = Vec::new();
     let mut seen_auth = false;
     let mut carry = 0;
     let mut status = None;
     loop {
+        let mut made_progress = false;
         if cancel.load(Ordering::Relaxed) {
             return Err(RemoteError::Cancelled);
         }
         if status.is_none() {
             status = child.try_wait().map_err(|e| {
-                RemoteError::Availability(format!("failed waiting on rclone rcat: {e}"))
+                RemoteError::Availability(format!("failed waiting on {context}: {e}"))
             })?;
+        }
+        if stdout_open {
+            match stdout.as_mut().unwrap().read(&mut stdout_buf) {
+                Ok(0) => stdout_open = false,
+                Ok(n) => {
+                    on_stdout(&stdout_buf[..n])?;
+                    made_progress = true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() != io::ErrorKind::WouldBlock => {
+                    return Err(RemoteError::Availability(format!(
+                        "failed to read {context} stdout: {e}"
+                    )));
+                }
+                Err(_) => {}
+            }
         }
         let n = match stderr.read(&mut buf[carry..]) {
             Ok(n) => n,
@@ -243,15 +276,19 @@ fn collect_upload(
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
             Err(e) => {
                 return Err(RemoteError::Availability(format!(
-                    "failed to read rclone rcat stderr: {e}"
+                    "failed to read {context} stderr: {e}"
                 )));
             }
         };
         if n == 0 {
-            if let Some(status) = status {
+            if let Some(status) = status
+                && !stdout_open
+            {
                 return Ok((status, retained, seen_auth));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if !made_progress {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             continue;
         }
         let total = carry + n;
@@ -295,7 +332,22 @@ fn wait_for_upload(
     mut child: Child,
     cancel: &AtomicBool,
 ) -> RemoteResult<(ExitStatus, Vec<u8>, bool)> {
-    let result = collect_upload(&mut child, cancel);
+    let result = collect_child(&mut child, cancel, "rclone rcat", |_| Ok(()));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn wait_for_cat(
+    mut child: Child,
+    cancel: &AtomicBool,
+    candidate: &str,
+    on_stdout: impl FnMut(&[u8]) -> RemoteResult<()>,
+) -> RemoteResult<(ExitStatus, Vec<u8>, bool)> {
+    let context = format!("rclone cat {candidate}");
+    let result = collect_child(&mut child, cancel, &context, on_stdout);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -316,34 +368,6 @@ fn join_remote(remote: &str, name: &str) -> String {
     }
 }
 
-fn random_uuid_v4() -> String {
-    let mut b = [0u8; 16];
-    for byte in &mut b {
-        *byte = fastrand::u8(..);
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        b[4],
-        b[5],
-        b[6],
-        b[7],
-        b[8],
-        b[9],
-        b[10],
-        b[11],
-        b[12],
-        b[13],
-        b[14],
-        b[15]
-    )
-}
-
 fn matches_digest_candidate(name: &str, sha256: &str) -> bool {
     let Some(rest) = name.strip_prefix(sha256) else {
         return false;
@@ -362,6 +386,7 @@ impl RcloneClient {
                 ("RCLONE_CONFIG".into(), config.as_os_str().to_owned()),
                 ("RCLONE_ASK_PASSWORD".into(), "false".into()),
             ],
+            clear_env: false,
             timeout: Some("300s"),
         }
     }
@@ -378,6 +403,9 @@ impl RcloneClient {
         } else {
             Command::new(&self.bin)
         };
+        if self.clear_env {
+            cmd.env_clear();
+        }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
@@ -626,7 +654,7 @@ impl RcloneClient {
         cancel: &AtomicBool,
     ) -> RemoteResult<u64> {
         let target = join_remote(remote, candidate);
-        let mut child = self
+        let child = self
             .command()
             .args(["cat", &target])
             .stdin(Stdio::null())
@@ -635,49 +663,22 @@ impl RcloneClient {
             .spawn()
             .map_err(|e| RemoteError::Availability(format!("failed to spawn rclone cat: {e}")))?;
 
-        let mut stdout = child.stdout.take().expect("stdout piped");
         let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; CHUNK_BYTES];
         let mut total: u64 = 0;
-
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(RemoteError::Cancelled);
-            }
-            let n = match stdout.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(RemoteError::Availability(format!(
-                        "read error from rclone cat {candidate}: {e}"
-                    )));
-                }
-            };
-            hasher.update(&buf[..n]);
-            total = total.checked_add(n as u64).ok_or_else(|| {
-                let _ = child.kill();
-                let _ = child.wait();
+        let (status, stderr_buf, is_auth) = wait_for_cat(child, cancel, candidate, |chunk| {
+            hasher.update(chunk);
+            total = total.checked_add(chunk.len() as u64).ok_or_else(|| {
                 RemoteError::Integrity("remote stream byte count overflow".into())
             })?;
-        }
-
-        let mut stderr_buf = Vec::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_end(&mut stderr_buf);
-        }
-        let status = child.wait().map_err(|e| {
-            RemoteError::Availability(format!("failed waiting on rclone cat {candidate}: {e}"))
+            Ok(())
         })?;
         if !status.success() {
             let stderr = String::from_utf8_lossy(&stderr_buf);
-            return Err(classify_rclone_failure(
+            return Err(rclone_failure(
                 &format!("cat {candidate}"),
                 status,
                 &stderr,
+                is_auth,
             ));
         }
 
@@ -707,6 +708,23 @@ impl RcloneClient {
         store: &BlobStoreConfig,
         obj: &mut VerifiedCacheObject,
         cancel: &AtomicBool,
+    ) -> RemoteResult<UploadOutcome> {
+        self.ensure_remote_verified_with_uuid(
+            store_id,
+            store,
+            obj,
+            cancel,
+            crate::entries::new_uuidv4,
+        )
+    }
+
+    fn ensure_remote_verified_with_uuid(
+        &self,
+        store_id: &str,
+        store: &BlobStoreConfig,
+        obj: &mut VerifiedCacheObject,
+        cancel: &AtomicBool,
+        new_uuid: impl FnOnce() -> crate::error::Result<String>,
     ) -> RemoteResult<UploadOutcome> {
         if cancel.load(Ordering::Relaxed) {
             return Err(RemoteError::Cancelled);
@@ -756,6 +774,9 @@ impl RcloneClient {
             return Err(RemoteError::Cancelled);
         }
 
+        let upload_uuid = new_uuid()
+            .map_err(|e| RemoteError::Local(format!("failed to generate upload UUID: {e}")))?;
+
         // Rewind verified open handle and pass duplicated fd as stdin to rclone rcat.
         obj.file
             .seek(SeekFrom::Start(0))
@@ -764,7 +785,7 @@ impl RcloneClient {
             RemoteError::Cache(format!("failed to duplicate verified file handle: {e}"))
         })?;
 
-        let candidate = format!("{}.{}", obj.sha256, random_uuid_v4());
+        let candidate = format!("{}.{}", obj.sha256, upload_uuid);
         let dest = join_remote(&store.remote, &candidate);
         let size_arg = obj.bytes.to_string();
 
@@ -885,7 +906,7 @@ impl RcloneClient {
     ) -> RemoteResult<PathBuf> {
         let (mut tmp_file, tmp_path) = create_private_staging_file(&store.cache_dir)?;
         let target = join_remote(&store.remote, candidate);
-        let mut child = match self
+        let child = match self
             .command()
             .args(["cat", &target])
             .stdin(Stdio::null())
@@ -903,67 +924,32 @@ impl RcloneClient {
             }
         };
 
-        let mut stdout = child.stdout.take().expect("stdout piped");
         let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; CHUNK_BYTES];
         let mut total: u64 = 0;
-
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                drop(tmp_file);
-                let _ = fs::remove_file(&tmp_path);
-                return Err(RemoteError::Cancelled);
-            }
-            let n = match stdout.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    drop(tmp_file);
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(RemoteError::Availability(format!(
-                        "read error from rclone cat {candidate}: {e}"
-                    )));
-                }
-            };
-            if let Err(e) = tmp_file.write_all(&buf[..n]) {
-                let _ = child.kill();
-                let _ = child.wait();
-                drop(tmp_file);
-                let _ = fs::remove_file(&tmp_path);
-                return Err(RemoteError::Cache(format!(
-                    "failed writing staged download: {e}"
-                )));
-            }
-            hasher.update(&buf[..n]);
-            total = total.saturating_add(n as u64);
-        }
-
-        let mut stderr_buf = Vec::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_end(&mut stderr_buf);
-        }
-        let status = match child.wait() {
-            Ok(s) => s,
+        let (status, stderr_buf, is_auth) = match wait_for_cat(child, cancel, candidate, |chunk| {
+            tmp_file
+                .write_all(chunk)
+                .map_err(|e| RemoteError::Cache(format!("failed writing staged download: {e}")))?;
+            hasher.update(chunk);
+            total = total.saturating_add(chunk.len() as u64);
+            Ok(())
+        }) {
+            Ok(output) => output,
             Err(e) => {
                 drop(tmp_file);
                 let _ = fs::remove_file(&tmp_path);
-                return Err(RemoteError::Availability(format!(
-                    "failed waiting on rclone cat {candidate}: {e}"
-                )));
+                return Err(e);
             }
         };
         if !status.success() {
             drop(tmp_file);
             let _ = fs::remove_file(&tmp_path);
             let stderr = String::from_utf8_lossy(&stderr_buf);
-            return Err(classify_rclone_failure(
+            return Err(rclone_failure(
                 &format!("cat {candidate}"),
                 status,
                 &stderr,
+                is_auth,
             ));
         }
 
@@ -1000,10 +986,19 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-rclone.py");
         RcloneClient {
             bin: script,
-            extra_env: vec![(
-                OsString::from("FAKE_RCLONE_DIR"),
-                dir.as_os_str().to_os_string(),
-            )],
+            extra_env: vec![
+                (
+                    OsString::from("PATH"),
+                    std::env::var_os("PATH").expect("PATH is set"),
+                ),
+                (OsString::from("HOME"), dir.as_os_str().to_os_string()),
+                (OsString::from("LC_CTYPE"), OsString::from("C.UTF-8")),
+                (
+                    OsString::from("FAKE_RCLONE_DIR"),
+                    dir.as_os_str().to_os_string(),
+                ),
+            ],
+            clear_env: true,
             timeout: None,
         }
     }
@@ -1028,6 +1023,20 @@ mod tests {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn blob_remote_fake_client_isolates_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_dir = tmp.path().join("fake");
+        let client = fake_rclone_client(&fake_dir);
+        client
+            .list_candidates("tasks-crypt:blobs", &"a".repeat(64))
+            .unwrap();
+
+        let calls = read_calls(&fake_dir);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["test_env_isolated"], true);
     }
 
     fn default_store(cache_dir: PathBuf, reserve_bytes: u64) -> BlobStoreConfig {
@@ -1160,6 +1169,38 @@ mod tests {
     }
 
     #[test]
+    fn blob_remote_quiet_cat_stream_does_not_sleep_per_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_dir = tmp.path().join("fake");
+        let client = fake_rclone_client(&fake_dir);
+        let payload = vec![0xabu8; 32 * 1024 * 1024];
+        let expected_sha = format!("{:x}", Sha256::digest(&payload));
+        let candidate = format!("{expected_sha}.quiet");
+        fs::create_dir_all(fake_dir.join("objects")).unwrap();
+        fs::write(fake_dir.join("objects").join(&candidate), &payload).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let started = std::time::Instant::now();
+        let bytes = client
+            .verify_candidate_stream(
+                "tasks-crypt:blobs",
+                &candidate,
+                &expected_sha,
+                Some(payload.len() as u64),
+                &cancel,
+            )
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(bytes, payload.len() as u64);
+        // 512 maximum-size chunks incur at least 2.56 seconds when every chunk sleeps.
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "quiet 32 MiB cat stream was throttled by per-chunk sleeps: {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn blob_remote_binding_mismatch_and_bad_quota_json_refuse_zero_transfers() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_dir = tmp.path().join("fake");
@@ -1260,10 +1301,22 @@ mod tests {
             .ensure_remote_verified("tasks-private", &store, &mut obj1, &cancel)
             .unwrap();
         let candidate1 = match out1 {
-            UploadOutcome::Uploaded { candidate, .. } => candidate,
+            UploadOutcome::Uploaded {
+                candidate,
+                ambiguous_names,
+            } => {
+                assert!(ambiguous_names.is_empty());
+                candidate
+            }
             other => panic!("expected Uploaded, got {other:?}"),
         };
-        assert!(candidate1.starts_with(&format!("{}.", obj1.sha256)));
+        let suffix = candidate1
+            .strip_prefix(&format!("{}.", obj1.sha256))
+            .expect("candidate starts with sha256.");
+        assert!(
+            crate::entries::is_valid_uuidv4(suffix),
+            "expected RFC 4122 UUIDv4 suffix, got {suffix:?}"
+        );
 
         // Inspect exact rcat argv and stdin bytes observed by child.
         let calls = read_calls(&fake_dir);
@@ -1441,5 +1494,51 @@ mod tests {
         let mut got = Vec::new();
         fetched.file.read_to_end(&mut got).unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[test]
+    fn blob_remote_upload_uuid_failure_reports_local_error_before_upload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_dir = tmp.path().join("fake");
+        let cache_dir = tmp.path().join("cache");
+        let client = fake_rclone_client(&fake_dir);
+        let payload = b"uuid-failure-payload";
+        let store = default_store(cache_dir.clone(), 1000);
+        let cancel = AtomicBool::new(false);
+        let mut obj = stage_blob(&cache_dir, payload);
+
+        write_state(
+            &fake_dir,
+            serde_json::json!({
+                "config": {
+                    "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" }
+                },
+                "about_queue": [{ "free": 999_999 }]
+            }),
+        );
+
+        let err = client
+            .ensure_remote_verified_with_uuid("tasks-private", &store, &mut obj, &cancel, || {
+                Err(Error::Io("getrandom unavailable".into()))
+            })
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err, RemoteError::Local(ref detail) if detail.contains("failed to generate upload UUID") && detail.contains("getrandom unavailable")),
+            "expected RemoteError::Local for UUID generation failure, got {err:?}"
+        );
+        assert!(
+            !matches!(err, RemoteError::Availability(_)),
+            "local UUID generation failure must not be misclassified as RemoteError::Availability"
+        );
+        assert!(
+            err.to_string()
+                .starts_with("local error: failed to generate upload UUID:"),
+            "unexpected display: {err}"
+        );
+        assert!(
+            read_calls(&fake_dir).iter().all(|c| c["argv"][0] != "rcat"),
+            "zero rcat calls may start after local UUID generation failure"
+        );
     }
 }

@@ -79,7 +79,7 @@ so the tracker on `PATH` is not repointed at a worktree:
   `attachments.rs` (tasks/files/<id>/ storage, the attached:/detached: ledger, and the audit behind show and check), `clipboard.rs` (wl-paste input for attach), `resolve.rs`
   (spec/plan links), `complete.rs` (shell completion candidates; best-effort, never errors), `query.rs`, `src/output/` / `format.rs` (JSON default, `--pretty`), `hierarchy.rs`
   (parent validation, subtree walks, forest).
-- `tests/cli.rs`, `tests/park_conditions.rs` — end-to-end tests against the built binary in temp repos.
+- `tests/cli/`, `tests/park_conditions.rs` — end-to-end tests against the built binary in temp repos.
 - `src/whoami.rs` — native session identity from `relay whoami --json`; `src/relay_cli.rs` is the bounded
   relay subprocess it shares with `src/codex_model.rs`. Relay-on tests run the frozen relay in
   `tests/fixtures/relay/`, under Node.
@@ -96,11 +96,11 @@ so the tracker on `PATH` is not repointed at a worktree:
   vocabulary plus a row for every in-scope command and option. `src/surface.rs` builds the
   live parser surface, and its `parser_surface_equals_table` test asserts it matches the
   rows here.
-- `bin/sweep-signals` — the read-only drift-signal script behind `/curate --all`, run by other projects by explicit path; `tests/sweep_signals.rs` covers it.
+- `bin/sweep-signals` — the read-only drift-signal script behind `/curate-tasks --all`, run by other projects by explicit path; `tests/sweep_signals.rs` covers it.
 - `skills/tasks/SKILL.md` — the agent skill shipped to other projects; keep it in step with CLI changes.
   Its entry (session protocol, rubrics, relation table) stays at 25 KB or less; its "Read on trigger" table routes to
   sibling `.md` files read on their trigger: selection, claims, parking, decisions, workspace, commits, retention, operations, attachments, locations, renames, references, feedback.
-  `skills/curate/SKILL.md` routes sampled maintenance, light grouping (`organize.md`)
+  `skills/curate-tasks/SKILL.md` routes sampled maintenance, light grouping (`organize.md`)
   and whole-project sweeps (`sweep.md`, for `--all` and `--resume`). Keep these in step with the CLI.
   `skills/scope/SKILL.md` — the deliberate idea scoping pass; same rule.
 - `docs/` — current typed public references; start with [task model](docs/task-model.md)

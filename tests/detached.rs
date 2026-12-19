@@ -1007,8 +1007,30 @@ fn init_records_refusals() {
     assert!(detail.contains("does not exist"), "{detail}");
     assert!(!missing.exists());
     // a records directory inside the checkout
-    assert_eq!(env.fail(&l.code, &init_records("det", &l.code)), "config");
+    let detail = fail_detail(&env, &l.code, &init_records("det", &l.code), "config");
+    assert!(
+        detail.contains("is in this checkout's repository; records must live outside"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&l.code.join("det").display().to_string()),
+        "{detail}"
+    );
     assert!(!l.code.join("det").exists());
+    // a records root that is a file, and a derived directory that exists as a file
+    let file_root = l.base.join("not-a-dir");
+    std::fs::write(&file_root, "x\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &file_root), "config");
+    assert!(detail.contains("is not a directory"), "{detail}");
+    let det_as_file = l.records.join("det");
+    std::fs::write(&det_as_file, "x\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &l.records), "config");
+    assert!(detail.contains("exists and is not a directory"), "{detail}");
+    assert!(
+        detail.contains(&det_as_file.display().to_string()),
+        "{detail}"
+    );
+    std::fs::remove_file(&det_as_file).unwrap();
     // a bad prefix never becomes a path
     assert_eq!(
         env.fail(&l.code, &init_records("../x", &l.records)),
@@ -1221,6 +1243,12 @@ fn resolve_matches_a_path_under_records_via_records_and_under_the_checkout_via_r
     let r = env.json(&l.base, &["resolve", "det"])["results"][0].clone();
     assert_eq!(r["root"], l.code.to_str().unwrap());
     assert_eq!(r["records"], l.project.to_str().unwrap());
+    // The id form carries the records location like the path and prefix forms.
+    let id = common::id_of(env.json(&l.project, &["add", "Resolve"]));
+    let r = env.json(&l.base, &["resolve", &id])["results"][0].clone();
+    assert_eq!(r["kind"], "id", "{r}");
+    assert_eq!(r["prefix"], "det", "{r}");
+    assert_eq!(r["records"], l.project.to_str().unwrap(), "{r}");
 }
 
 #[test]
@@ -1236,6 +1264,7 @@ fn check_in_the_code_checkout_refuses_an_index_held_config_and_passes_a_staged_d
     std::fs::remove_file(l.code.join("tasks/.config.toml")).unwrap();
     let detail = fail_detail(&env, &l.code, &["check"], "records_moved");
     assert!(detail.contains(l.project.to_str().unwrap()), "{detail}");
+    assert!(detail.contains("rebase or merge"), "{detail}");
     // opened by its records directory, the index check never runs
     assert_eq!(env.check(&l.project)["errors"].as_array().unwrap().len(), 0);
     // (b) the index deletes it while HEAD still tracks it: the removal commit's window
@@ -1333,6 +1362,50 @@ fn a_spec_under_records_and_a_retained_spec_in_the_code_tree_both_resolve() {
     assert_eq!(
         shown["spec_path"],
         l.wt.join("docs/specs/wt-only.md").to_str().unwrap(),
+        "{shown}"
+    );
+    // Records shadow the code tree: the same relpath in both resolves from records.
+    write_file(
+        &l.project.join("docs/specs/shared-design.md"),
+        "# Records\n",
+    );
+    write_file(&l.code.join("docs/specs/shared-design.md"), "# Code\n");
+    let t5 = common::id_of(env.json(
+        &l.code,
+        &["add", "T5", "--spec", "docs/specs/shared-design.md"],
+    ));
+    let shown = env.json(&l.code, &["show", &t5]);
+    assert_eq!(
+        shown["spec_path"],
+        l.project
+            .join("docs/specs/shared-design.md")
+            .to_str()
+            .unwrap(),
+        "{shown}"
+    );
+    // The code worktree shadows the code root: the same relpath in both resolves from
+    // the worktree (the resume root comes before the root).
+    write_file(&l.wt.join("docs/specs/overlap.md"), "# Wt\n");
+    write_file(&l.code.join("docs/specs/overlap.md"), "# Root\n");
+    let t6 = common::id_of(env.json(&l.wt, &["add", "T6", "--spec", "docs/specs/overlap.md"]));
+    let shown = env.json(&l.wt, &["show", &t6]);
+    assert_eq!(
+        shown["spec_path"],
+        l.wt.join("docs/specs/overlap.md").to_str().unwrap(),
+        "{shown}"
+    );
+    // A bare name breaks at the first base that matches: records win over the code tree
+    // instead of the two bases together being an ambiguity.
+    write_file(&l.project.join("docs/specs/bare-records.md"), "# R\n");
+    write_file(&l.code.join("docs/specs/bare-code.md"), "# C\n");
+    let t7 = common::id_of(env.json(&l.code, &["add", "T7", "--spec", "bare"]));
+    let shown = env.json(&l.code, &["show", &t7]);
+    assert_eq!(
+        shown["spec_path"],
+        l.project
+            .join("docs/specs/bare-records.md")
+            .to_str()
+            .unwrap(),
         "{shown}"
     );
 }
@@ -1788,6 +1861,33 @@ fn a_registry_mapping_a_prefix_to_its_detached_records_without_a_pairing_is_a_co
             "{args:?}: {detail}"
         );
     }
+    // The named remedy works: `init --records --force` from the declared checkout pairs
+    // the registry (the prefix being paired is exempt from the strict scan).
+    let id = common::id_of(env.json(&l.project, &["add", "First"]));
+    env.json(
+        &l.code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            l.records.to_str().unwrap(),
+            "--force",
+        ],
+    );
+    let out = env.json(&l.base, &["show", &id]);
+    assert_eq!(out["task"]["title"], "First", "{out}");
+    let registry: toml::Value = toml::from_str(&registry_text(&env)).unwrap();
+    assert_eq!(
+        registry["projects"]["det"].as_str(),
+        l.code.to_str(),
+        "{registry}"
+    );
+    assert_eq!(
+        registry["records"]["det"].as_str(),
+        l.project.to_str(),
+        "{registry}"
+    );
 }
 
 #[test]
@@ -2536,4 +2636,893 @@ fn a_registry_save_failure_during_relocation_restores_the_config() {
     assert!(detail.contains("Permission denied"), "{detail}");
     assert_eq!(std::fs::read(&config).unwrap(), bytes);
     assert_eq!(registry_text(&env), registry);
+}
+
+#[test]
+fn commit_from_the_code_checkout_of_a_detached_project_commits_in_the_records_repository() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("commit = true", "commit = false")).unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "no auto commit"]);
+    let before = l.porcelain(&l.code);
+    let commits: u32 = l
+        .git(&l.records, &["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap();
+    // The pairing opens the project from the code checkout; its records commit there.
+    let id = common::id_of(env.json(&l.code, &["add", "from the code checkout"]));
+    env.json(&l.code, &["commit"]);
+    let after: u32 = l
+        .git(&l.records, &["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(after, commits + 1);
+    assert!(
+        l.git(&l.records, &["show", "--name-only", "--format=", "HEAD"])
+            .contains(&format!("det/tasks/{id}.md"))
+    );
+    assert_eq!(l.porcelain(&l.code), before);
+}
+
+#[test]
+fn check_under_a_hook_index_matches_the_staged_deletion_window() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &["init", "--prefix", "det"]);
+    l.git(&l.code, &["add", "tasks"]);
+    l.git(&l.code, &["commit", "-qm", "in-tree records"]);
+    register_by_hand(&env, &l, "det");
+    // The hook's selectors (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE) point at the code
+    // repository: the records repository's queries must not be redirected, while the
+    // index read that guards the migration keeps the invoking hook's index.
+    let run = |expect_moved: bool, why: &str| {
+        let out = hook_cmd(&env, &l.code, &l.code)
+            .arg("check")
+            .output()
+            .unwrap();
+        if expect_moved {
+            assert_eq!(out.status.code(), Some(1), "{why}: {out:?}");
+            let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(error["error"]["kind"], "records_moved", "{why}: {error}");
+            assert!(
+                error["error"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("rebase or merge"),
+                "{why}: {error}"
+            );
+        } else {
+            assert!(out.status.success(), "{why}: {out:?}");
+            let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                check["errors"].as_array().map_or(0, Vec::len),
+                0,
+                "{why}: {check}"
+            );
+        }
+    };
+    // (a) gone from the working tree, still in the hook's (the real) index
+    std::fs::remove_file(l.code.join("tasks/.config.toml")).unwrap();
+    run(true, "working-tree deletion, index holds the config");
+    // (b) the index deletes it while HEAD still tracks it: the removal commit's window
+    l.git(&l.code, &["rm", "-r", "-q", "tasks"]);
+    run(false, "staged deletion with HEAD still tracking");
+    // (c) committed
+    l.git(&l.code, &["commit", "-qm", "detach"]);
+    run(false, "deletion committed");
+}
+
+#[test]
+fn a_paired_records_directory_without_a_config_names_the_re_pair_command() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    // The paired records directory is delivered without its config (an interrupted
+    // records move, or a partial sync): the advice names the pairing command, not a
+    // plain `init` in the records directory, which would create an in-tree project.
+    std::fs::remove_file(l.project.join("tasks/.config.toml")).unwrap();
+    let detail = fail_detail(&env, &l.code, &["list"], "config");
+    assert!(
+        detail.contains(&format!(
+            "re-pair it with `tasks init --prefix det --records {}` in the checkout",
+            l.records.display()
+        )),
+        "{detail}"
+    );
+    // The named remedy writes the missing config into the paired directory.
+    env.json(
+        &l.code,
+        &[
+            "init",
+            "--prefix",
+            "det",
+            "--records",
+            l.records.to_str().unwrap(),
+        ],
+    );
+    assert!(l.project.join("tasks/.config.toml").is_file());
+    assert_eq!(
+        env.json(&l.code, &["list"])["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn wide_reads_warn_with_the_records_directory_when_the_records_are_missing() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    std::fs::remove_dir_all(&l.project).unwrap();
+    let out = env.json(&l.base, &["list", "--all-projects"]);
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| {
+                w.contains("det at") && w.contains(&l.project.display().to_string())
+            })),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_records_pairing_spelled_through_a_symlink_compares_by_identity() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    // A registry value written through a symlinked records root resolves to the same
+    // directory: the registered-copy comparisons are by identity, so running in the
+    // records directory still sees the registered copy instead of another one.
+    let link = l.base.join("records-link");
+    std::os::unix::fs::symlink(&l.records, &link).unwrap();
+    write_registry(
+        &env,
+        &format!(
+            "[projects]\ndet = {:?}\n\n[records]\ndet = {:?}\n",
+            l.code.display().to_string(),
+            link.join("det").display().to_string()
+        ),
+    );
+    let out = env.json(&l.project, &["unretire"]);
+    assert_eq!(out["prefix"], "det", "{out}");
+    assert_eq!(out["retired"], serde_json::Value::Null, "{out}");
+    let out = env.json(&l.code, &["list"]);
+    assert_eq!(out["tasks"].as_array().unwrap().len(), 0, "{out}");
+}
+
+#[test]
+fn adopt_refuses_when_the_old_records_directory_still_holds_a_project() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let id = common::id_of(env.json(&l.project, &["add", "first"]));
+    let renamed = id.replacen("det-", "dtx-", 1);
+    // The sync delivers the renamed directory but the old one, with its config, is still
+    // in place: adopting would repoint the registry and orphan the old records copy.
+    let moved = l.records.join("dtx");
+    std::fs::create_dir_all(moved.join("tasks")).unwrap();
+    let old = l.project.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&old).unwrap();
+    std::fs::write(
+        moved.join(format!("tasks/{renamed}.md")),
+        text.replacen(&id, &renamed, 1),
+    )
+    .unwrap();
+    let config = moved.join("tasks/.config.toml");
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(l.project.join("tasks/.config.toml"))
+            .unwrap()
+            .replace("prefix = \"det\"", "prefix = \"dtx\""),
+    )
+    .unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "synced rename"]);
+    let detail = fail_detail(
+        &env,
+        &l.code,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains("still holds a tasks project"), "{detail}");
+    assert!(
+        detail.contains(&l.project.display().to_string()),
+        "{detail}"
+    );
+    // Removing the stale old copy lets the adoption through.
+    std::fs::remove_dir_all(&l.project).unwrap();
+    l.git(&l.records, &["add", "-A"]);
+    l.git(&l.records, &["commit", "-qm", "old copy removed"]);
+    let out = env.json(&l.code, &["rename", "det", "dtx", "--adopt"]);
+    assert_eq!(out["recovery"], "fresh", "{out}");
+    let registry: toml::Value = toml::from_str(&registry_text(&env)).unwrap();
+    assert_eq!(
+        registry["records"]["dtx"].as_str(),
+        moved.to_str(),
+        "{registry}"
+    );
+}
+
+#[test]
+fn init_records_refuses_a_records_root_inside_another_registered_project() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let outer = repo(&l.home, &l.base, "outer");
+    env.json(&outer, &["init", "--prefix", "out"]);
+    // A plain directory for records, nested in another project's working tree: the
+    // project's git queries would land in that project's repository.
+    let records_root = outer.join("records");
+    std::fs::create_dir_all(&records_root).unwrap();
+    let detail = fail_detail(&env, &l.code, &init_records("det", &records_root), "config");
+    assert!(
+        detail.contains("overlaps registered project out"),
+        "{detail}"
+    );
+    assert!(!records_root.join("det").exists());
+    // A records root that is its own repository inside that tree is caught by
+    // containment, the way a nested code repository is (validate_checkout's rule).
+    let nested_repo = repo(&l.home, &records_root, "root");
+    let detail = fail_detail(&env, &l.code, &init_records("det", &nested_repo), "config");
+    assert!(
+        detail.contains("overlaps registered project out"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn init_records_admits_a_fresh_sibling_under_a_shared_records_root() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    // A linked project keeps its records in the shared repository too, so its registered
+    // root, unlike its checkout, is in the repository that holds the new records.
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    let sibling = l.records.join("sib");
+    assert!(!sibling.exists());
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let out = env.json(&code, &init_records("sib", &l.records));
+    assert_eq!(out["records"], sibling.display().to_string());
+    // The same command again, now that the directory exists, is the idempotent path.
+    env.json(&code, &init_records("sib", &l.records));
+    // Nor is the linked project's root code when another directory of that repository is
+    // the records root.
+    let other_store = l.records.join("other-store");
+    std::fs::create_dir_all(&other_store).unwrap();
+    let code = repo(&l.home, &l.base, "other-code");
+    env.json(&code, &init_records("oth", &other_store));
+    // A records root outside any repository is shared the same way.
+    let plain = l.base.join("plain-records");
+    std::fs::create_dir_all(&plain).unwrap();
+    for (prefix, name) in [("pla", "plain-a"), ("plb", "plain-b")] {
+        let code = repo(&l.home, &l.base, name);
+        env.json(&code, &init_records(prefix, &plain));
+    }
+}
+
+#[test]
+fn init_records_admits_a_sibling_beside_an_in_tree_entry_of_the_store() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // An in-tree entry has no code checkout: its root is a records directory of the
+    // store, so sharing the store's repository with it is no conflict.
+    let entry = l.records.join("ent");
+    std::fs::create_dir_all(&entry).unwrap();
+    env.json(&entry, &["init", "--prefix", "ent"]);
+    let args = init_records("det", &l.records);
+    env.json(&l.code, &args);
+    env.json(&l.code, &args);
+    // Nor is an entry whose config is gone, which no longer declares its kind.
+    std::fs::remove_file(entry.join("tasks/.config.toml")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    env.json(&code, &init_records("sib", &l.records));
+}
+
+#[test]
+fn init_records_refuses_records_nested_in_a_siblings_records_directory() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let args = init_records("sib", &l.project);
+    let detail = fail_detail(&env, &code, &args, "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+    assert!(!l.project.join("sib").exists());
+    // The derived directory already existing changes nothing.
+    std::fs::create_dir_all(l.project.join("sib")).unwrap();
+    let detail = fail_detail(&env, &code, &args, "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn init_records_refuses_a_records_root_in_a_worktree_of_another_projects_code() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // An in-tree project, whose code repository is its registered root's.
+    let outer = repo(&l.home, &l.base, "outer");
+    env.json(&outer, &["init", "--prefix", "out"]);
+    // A linked project, whose code repository is only its checkout's.
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    for (code, prefix) in [(&outer, "out"), (&linked_code, "lnk")] {
+        // Stored outside the checkout, so containment alone misses it.
+        let worktree = l.base.join(format!("{prefix}-worktree"));
+        l.git(
+            code,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let args = init_records("det", &worktree);
+        let expected = format!("overlaps registered project {prefix}");
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&expected), "{detail}");
+        assert!(!worktree.join("det").exists());
+        std::fs::create_dir_all(worktree.join("det")).unwrap();
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&expected), "{detail}");
+    }
+}
+
+#[test]
+fn init_records_refuses_a_worktree_of_a_relocating_projects_registered_code() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    env.json(&l.code, &init_records("det", &l.records));
+    // The synced config names the checkout's next place; this host's registry still names
+    // the live one, whose repository is that project's code all the same.
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("../../code\""), "{text}");
+    std::fs::write(&config, text.replace("../../code\"", "../../moved\"")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    let detail = fail_detail(&env, &code, &init_records("sib", &l.wt), "config");
+    assert!(
+        detail.contains("overlaps registered project det"),
+        "{detail}"
+    );
+    assert!(!l.wt.join("sib").exists());
+}
+
+#[test]
+fn init_records_refuses_a_records_root_that_is_another_projects_checkout() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let linked = l.records.join("lnk");
+    std::fs::create_dir_all(&linked).unwrap();
+    let linked_code = repo(&l.home, &l.base, "linked-code");
+    env.json(
+        &linked,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            linked_code.to_str().unwrap(),
+        ],
+    );
+    // A detached project whose synced config declares a checkout this host has not
+    // adopted yet.
+    env.json(&l.code, &init_records("det", &l.records));
+    let next = repo(&l.home, &l.base, "next-code");
+    let config = l.project.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("../../code\""), "{text}");
+    std::fs::write(&config, text.replace("../../code\"", "../../next-code\"")).unwrap();
+    let code = repo(&l.home, &l.base, "sibling-code");
+    for (checkout, prefix) in [(&linked_code, "lnk"), (&next, "det")] {
+        let detail = fail_detail(&env, &code, &init_records("sib", checkout), "config");
+        assert!(
+            detail.contains(&format!("overlaps registered project {prefix}")),
+            "{detail}"
+        );
+        assert!(!checkout.join("sib").exists());
+    }
+}
+
+#[test]
+fn init_records_refuses_a_worktree_of_a_project_beside_it_under_the_records_root() {
+    for kind in ["in-tree", "linked", "detached"] {
+        let mut env = TestEnv::new();
+        let l = layout(&mut env, "det");
+        // A plain directory of checkouts named as the records root, holding a project's
+        // checkout and a worktree of it at the derived directory.
+        let source = l.base.join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        let other = repo(&l.home, &source, "other");
+        match kind {
+            "in-tree" => env.json(&other, &["init", "--prefix", "oth"]),
+            "detached" => env.json(&other, &init_records("oth", &l.records)),
+            _ => {
+                let records = l.records.join("oth");
+                std::fs::create_dir_all(&records).unwrap();
+                let checkout = other.to_str().unwrap();
+                env.json(
+                    &records,
+                    &["init", "--prefix", "oth", "--checkout", checkout],
+                )
+            }
+        };
+        let worktree = source.join("det");
+        let path = worktree.to_str().unwrap();
+        l.git(&other, &["worktree", "add", "-q", "-b", "side", path]);
+        let detail = fail_detail(&env, &l.code, &init_records("det", &source), "config");
+        assert!(
+            detail.contains("overlaps registered project oth"),
+            "{kind}: {detail}"
+        );
+        assert!(!worktree.join("tasks").exists(), "{kind}");
+    }
+}
+
+#[test]
+fn init_records_refuses_a_symlinked_records_entry_with_another_name() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    // Register an existing project so projects.toml is present and must stay byte-identical.
+    let existing = repo(&l.home, &l.base, "existing");
+    env.json(&existing, &["init", "--prefix", "ext"]);
+    let before = registry_text(&env);
+
+    // Symlinked <records-root>/<prefix> pointing to a directory with another name.
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let entry = l.records.join("det");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+    let args = init_records("det", &l.records);
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!target.join("tasks").exists());
+    assert_eq!(registry_text(&env), before);
+
+    // Adding --force still refuses and leaves the registry untouched.
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    let detail = fail_detail(&env, &l.code, &forced, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!target.join("tasks").exists());
+    assert_eq!(registry_text(&env), before);
+
+    // Even when the target already holds a matching prefix config, nothing is written.
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    let cfg = target.join("tasks/.config.toml");
+    let cfg_text = "prefix = \"det\"\n";
+    std::fs::write(&cfg, cfg_text).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), cfg_text);
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A relative symlink resolving to the records root itself (named "records", not "det").
+    std::os::unix::fs::symlink(".", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(
+        detail.contains(&format!("is a symlink to {},", l.records.display())),
+        "{detail}"
+    );
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A dangling symlink at <records-root>/<prefix> refuses cleanly before any write.
+    std::os::unix::fs::symlink("../nowhere", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("../nowhere"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A symlink loop (ELOOP) refuses as config naming the symlink and its target.
+    std::os::unix::fs::symlink("det", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("symlink loop to det"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+    std::fs::remove_file(&entry).unwrap();
+
+    // A dangling symlink traversing a regular file (ENOTDIR) refuses as config naming both.
+    let blocker = l.records.join("blocker");
+    std::fs::write(&blocker, "x\n").unwrap();
+    std::os::unix::fs::symlink("blocker/sub", &entry).unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains("blocker/sub"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    // Every later command still loads the untouched registry cleanly.
+    let projects = env.json(&existing, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn init_records_refuses_misnamed_symlink_before_opening_target() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let entry = l.records.join("det");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+    let args = init_records("det", &l.records);
+
+    // 1. Target holds a project on this host with a pending attach journal: init must refuse
+    // before Project::open can run attachment recovery and mutate the target.
+    #[cfg(debug_assertions)]
+    {
+        env.json(&target, &["init", "--prefix", "els"]);
+        let id = common::id_of(env.json(&target, &["add", "t"]));
+        let note_file = target.join("report.md");
+        std::fs::write(&note_file, b"payload").unwrap();
+        let stopped = env
+            .cmd(&target)
+            .env("TASKS_ATTACH_STOP_AFTER", "saved")
+            .args(["attach", &id, note_file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+        let published = target.join(format!("tasks/files/{id}/report.md"));
+        assert!(!published.exists());
+        let before_attach_refusal = registry_text(&env);
+        let detail = fail_detail(&env, &l.code, &args, "config");
+        assert!(detail.contains(&entry.display().to_string()), "{detail}");
+        assert!(detail.contains(&target.display().to_string()), "{detail}");
+        assert_eq!(registry_text(&env), before_attach_refusal);
+        assert!(
+            !published.exists(),
+            "refused init ran attachment recovery on symlink target"
+        );
+    }
+
+    // 2. Malformed TOML in the target config still refuses with the symlink error.
+    // Unregister `els` first so unrelated project scans in subtest 3 do not read the broken file.
+    #[cfg(debug_assertions)]
+    env.json(&target, &["unregister", "els"]);
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    std::fs::write(target.join("tasks/.config.toml"), "not valid = [\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+
+    // 3. Registered active prefix at another checkout + matching config in target:
+    // without --force, still refuses the symlink instead of suggesting --force;
+    // with --force and a retired target config, still refuses the symlink instead of retired_project.
+    let other_checkout = repo(&l.home, &l.base, "other-checkout");
+    env.json(&other_checkout, &["init", "--prefix", "det"]);
+    let before = registry_text(&env);
+    std::fs::write(target.join("tasks/.config.toml"), "prefix = \"det\"\n").unwrap();
+    let detail = fail_detail(&env, &l.code, &args, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert!(!detail.contains("--force"), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    std::fs::write(
+        target.join("tasks/.config.toml"),
+        "prefix = \"det\"\n\n[retired]\nreason = \"done\"\nat = \"2026-12-01T00:00:00Z\"\n",
+    )
+    .unwrap();
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    let detail = fail_detail(&env, &l.code, &forced, "config");
+    assert!(detail.contains(&entry.display().to_string()), "{detail}");
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(registry_text(&env), before);
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_records_entry_with_another_name() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    register(&env, &l, "det");
+    let id = common::id_of(env.json(&l.project, &["add", "first"]));
+    let renamed = id.replacen("det-", "dtx-", 1);
+
+    let target = l.base.join("elsewhere");
+    std::fs::create_dir_all(target.join("tasks")).unwrap();
+    let old_task = l.project.join(format!("tasks/{id}.md"));
+    let text = std::fs::read_to_string(&old_task).unwrap();
+    std::fs::write(
+        target.join(format!("tasks/{renamed}.md")),
+        text.replacen(&id, &renamed, 1),
+    )
+    .unwrap();
+    let cfg = std::fs::read_to_string(l.project.join("tasks/.config.toml"))
+        .unwrap()
+        .replace("prefix = \"det\"", "prefix = \"dtx\"")
+        .replace("../../code", "../code");
+    std::fs::write(target.join("tasks/.config.toml"), cfg).unwrap();
+    std::fs::remove_dir_all(&l.project).unwrap();
+    let entry = l.records.join("dtx");
+    std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+    let before = registry_text(&env);
+    for args in [
+        &["rename", "det", "dtx", "--adopt", "--explain"][..],
+        &["rename", "det", "dtx", "--adopt"][..],
+    ] {
+        let detail = fail_detail(&env, &l.code, args, "config");
+        assert!(detail.contains(&entry.display().to_string()), "{detail}");
+        assert!(detail.contains(&target.display().to_string()), "{detail}");
+        assert_eq!(registry_text(&env), before);
+    }
+
+    // Running --adopt directly from the misnamed target directory (even without the
+    // symlink at <records-root>/dtx) also refuses before writing claims or the registry.
+    std::fs::remove_file(&entry).unwrap();
+    let explained = env.json(&target, &["rename", "det", "dtx", "--adopt", "--explain"]);
+    assert_eq!(explained["recovery"], "refuse", "{explained}");
+    let detail = fail_detail(
+        &env,
+        &target,
+        &["rename", "det", "dtx", "--adopt"],
+        "validation",
+    );
+    assert!(detail.contains(&target.display().to_string()), "{detail}");
+    assert_eq!(registry_text(&env), before);
+
+    let projects = env.json(&l.base, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn init_records_accepts_a_symlinked_records_root_and_same_named_entry() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let root_link = l.base.join("records-link");
+    std::os::unix::fs::symlink(&l.records, &root_link).unwrap();
+
+    // Symlinked records root with fresh (absent) entry, then idempotent rerun when present.
+    let out = env.json(&l.code, &init_records("det", &root_link));
+    assert_eq!(out["records"], l.project.display().to_string());
+    let out = env.json(&l.code, &init_records("det", &root_link));
+    assert_eq!(out["records"], l.project.display().to_string());
+    assert_eq!(env.json(&l.code, &["where"])["project"]["prefix"], "det");
+
+    // A symlinked entry whose resolved target keeps the prefix name still loads cleanly.
+    let alt = l.base.join("alt/sib");
+    std::fs::create_dir_all(&alt).unwrap();
+    std::os::unix::fs::symlink(&alt, l.records.join("sib")).unwrap();
+    let sibling_code = repo(&l.home, &l.base, "sibling-code");
+    let out = env.json(&sibling_code, &init_records("sib", &l.records));
+    assert_eq!(out["records"], alt.display().to_string());
+    assert_eq!(
+        env.json(&sibling_code, &["where"])["project"]["prefix"],
+        "sib"
+    );
+    let projects = env.json(&l.code, &["projects"]);
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn init_records_reads_records_root_repository_lazily_for_bare_and_broken_stores() {
+    let mut env = TestEnv::new();
+    let l = layout(&mut env, "det");
+    let seed = repo(&l.home, &l.base, "seed");
+
+    // 1. Bare-container layout: store/.git points at store/.bare, with each project's
+    // records in a worktree of it.
+    let container = l.base.join("bare-container");
+    std::fs::create_dir_all(&container).unwrap();
+    let bare_inner = container.join(".bare");
+    l.git(
+        &l.base,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            bare_inner.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(container.join(".git"), "gitdir: ./.bare\n").unwrap();
+    for branch in ["pa", "pb", "lnk", "cit", "ccl", "cp"] {
+        let wt = container.join(branch);
+        l.git(
+            &bare_inner,
+            &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()],
+        );
+    }
+    let code_a = repo(&l.home, &l.base, "code-a");
+    let code_b = repo(&l.home, &l.base, "code-b");
+    let code_lnk = repo(&l.home, &l.base, "code-lnk");
+    let code_ccl = repo(&l.home, &l.base, "code-ccl");
+    let code_cp = repo(&l.home, &l.base, "code-cp");
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    // Idempotent rerun for an already paired project in the bare-container store.
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    // A linked sibling and a second detached project in the same bare-container store.
+    env.json(
+        &container.join("lnk"),
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            code_lnk.to_str().unwrap(),
+        ],
+    );
+    let out = env.json(&code_b, &init_records("pb", &container));
+    assert_eq!(out["records"], container.join("pb").display().to_string());
+    // An in-tree worktree sibling and a config-less linked worktree sibling in the same
+    // bare-container store are store entries too, not raw git errors.
+    env.json(&container.join("cit"), &["init", "--prefix", "cit"]);
+    env.json(
+        &container.join("ccl"),
+        &[
+            "init",
+            "--prefix",
+            "ccl",
+            "--checkout",
+            code_ccl.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(container.join("ccl/tasks/.config.toml")).unwrap();
+    let out = env.json(&code_a, &init_records("pa", &container));
+    assert_eq!(out["records"], container.join("pa").display().to_string());
+    let out = env.json(&code_cp, &init_records("cp", &container));
+    assert_eq!(out["records"], container.join("cp").display().to_string());
+
+    // 2. Plain bare repository as the records root, holding worktrees at <root>/<prefix>,
+    // including in-tree and config-less linked worktree siblings.
+    let plain_bare = l.base.join("plain-bare");
+    l.git(
+        &l.base,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            plain_bare.to_str().unwrap(),
+        ],
+    );
+    for branch in ["pc", "bit", "bcl", "bp"] {
+        let wt = plain_bare.join(branch);
+        l.git(
+            &plain_bare,
+            &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()],
+        );
+    }
+    let pc_wt = plain_bare.join("pc");
+    let code_c = repo(&l.home, &l.base, "code-c");
+    let out = env.json(&code_c, &init_records("pc", &plain_bare));
+    assert_eq!(out["records"], pc_wt.display().to_string());
+    env.json(&plain_bare.join("bit"), &["init", "--prefix", "bit"]);
+    let code_bcl = repo(&l.home, &l.base, "code-bcl");
+    env.json(
+        &plain_bare.join("bcl"),
+        &[
+            "init",
+            "--prefix",
+            "bcl",
+            "--checkout",
+            code_bcl.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(plain_bare.join("bcl/tasks/.config.toml")).unwrap();
+    let code_bp = repo(&l.home, &l.base, "code-bp");
+    let out = env.json(&code_bp, &init_records("bp", &plain_bare));
+    assert_eq!(out["records"], plain_bare.join("bp").display().to_string());
+
+    // 3. Records root with a broken .git gitfile while <root>/<prefix> is its own
+    // standalone repository (and beside an in-tree sibling in its own repository).
+    let broken = l.base.join("broken-store");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nonexistent/orphan\n").unwrap();
+    let it_dir = repo(&l.home, &broken, "it");
+    env.json(&it_dir, &["init", "--prefix", "it"]);
+    let pd_dir = repo(&l.home, &broken, "pd");
+    let code_d = repo(&l.home, &l.base, "code-d");
+    let out = env.json(&code_d, &init_records("pd", &broken));
+    assert_eq!(out["records"], pd_dir.display().to_string());
+
+    // 4. Negative guard: under a broken-.git records root, a worktree of a relocating
+    // detached project's registered code checkout inside that root still refuses with
+    // config overlap rather than querying the broken records root and failing with io.
+    let reloc_code = repo(&l.home, &broken, "reloc-code");
+    env.json(&reloc_code, &init_records("rel", &l.records));
+    let rel_cfg = l.records.join("rel/tasks/.config.toml");
+    let rel_text = std::fs::read_to_string(&rel_cfg).unwrap();
+    let next_code = repo(&l.home, &l.base, "reloc-next");
+    std::fs::write(
+        &rel_cfg,
+        rel_text.replace(
+            rel_text
+                .lines()
+                .find(|line| line.starts_with("path = "))
+                .unwrap(),
+            &format!("path = {:?}", next_code.display().to_string()),
+        ),
+    )
+    .unwrap();
+    let pe_wt = broken.join("pe");
+    l.git(
+        &reloc_code,
+        &["worktree", "add", "-q", "-b", "pe", pe_wt.to_str().unwrap()],
+    );
+    let code_e = repo(&l.home, &l.base, "code-e");
+    let detail = fail_detail(&env, &code_e, &init_records("pe", &broken), "config");
+    assert!(
+        detail.contains("overlaps registered project rel"),
+        "{detail}"
+    );
+    assert!(!pe_wt.join("tasks").exists());
+
+    // 5. Under a broken-.git records root (orphaned gitfile, empty .git dir, or corrupt
+    // gitfile), a worktree of a standalone in-tree sibling inside that root refuses with
+    // config overlap rather than worktree_orphaned or io.
+    let pf_wt = broken.join("pf");
+    l.git(
+        &it_dir,
+        &["worktree", "add", "-q", "-b", "pf", pf_wt.to_str().unwrap()],
+    );
+    let code_f = repo(&l.home, &l.base, "code-f");
+    let marker = broken.join(".git");
+    for kind in ["orphaned", "empty-dir", "corrupt"] {
+        if marker.is_dir() {
+            std::fs::remove_dir(&marker).unwrap();
+        } else if marker.exists() {
+            std::fs::remove_file(&marker).unwrap();
+        }
+        match kind {
+            "orphaned" => std::fs::write(&marker, "gitdir: /nonexistent/orphan\n").unwrap(),
+            "empty-dir" => std::fs::create_dir(&marker).unwrap(),
+            "corrupt" => std::fs::write(&marker, "not a valid gitfile\n").unwrap(),
+            _ => unreachable!(),
+        }
+        let detail = fail_detail(&env, &code_f, &init_records("pf", &broken), "config");
+        assert!(
+            detail.contains("overlaps registered project it"),
+            "{kind}: {detail}"
+        );
+        assert!(!pf_wt.join("tasks").exists(), "{kind}");
+    }
 }

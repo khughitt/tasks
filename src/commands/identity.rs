@@ -338,12 +338,14 @@ pub fn run(
             }
         }
         if !paths.is_empty() {
-            if let Some(lock) = &lock {
+            if let Some(lock) = lock {
                 let message = format!(
                     "chore(tasks): refresh identity snapshot for {}",
                     committed.join(", ")
                 );
-                let (refused, notices) = lock.commit_paths(&top, &paths, &message);
+                let prefixes = committed.join(",");
+                let (refused, notices) =
+                    lock.finish_paths(&top, &paths, &message, "identity refresh", &prefixes);
                 warnings.extend(notices);
                 warnings.extend(refused);
             } else {

@@ -5,11 +5,19 @@ refines wording, links and metadata in place, closes a stale or duplicate task i
 under the guards in
 [Closing stale and duplicate tasks](closure.md), and proposes
 new tasks, priority changes, open questions, missing children and guarded closures to
-the human at the end.
+the human at the end. A sampled pass also corrects errors it comes across on other
+tasks, as [Incidental fixes](#incidental-fixes) says.
 
 ## 1. Sample
 
-    tasks sample --limit <n> [--project <prefix> | --group <name> | --all-projects]
+Keep a fresh unsigned 64-bit seed with the run inputs. Split this single JSON draw by project before saving any rows.
+
+    tasks sample --json --seed <seed> --limit <n> [--project <prefix> | --group <name> | --all-projects]
+
+Read `.sample[prefix].eligible` and `.sample[prefix].drawn` as
+eligible and selected. Check drawn counts against the returned task IDs.
+Never infer counts from warnings or rerun selection to fill a gap. Report
+missing counts or inaccessible projects as unavailable.
 
 The pool contains `idea`, `todo`, and `blocked` tasks that have no active deferral,
 held claim, or pending decision or proposal. It excludes tasks updated in the last
@@ -119,6 +127,37 @@ Relay pending lines in the summary and leave those tasks alone.
    write failed, leave the tag and report why. Confirm the tag was removed in the
    resulting record before reporting it cleared.
 
+## Incidental fixes
+
+Evidence read for a drawn task often shows that another task is wrong: it still waits on
+work that has closed, cites a path that moved, or omits an overlap the drawn task names.
+In a sampled pass, fix that task along the way, without asking. Sweeps and organize
+passes keep the write scope their own files set.
+
+- **Fix only what the evidence shows.** Read the whole record, then correct that error
+  with the `--title`, `--tldr`, `--body`, link and dependency edits of §3 step 5. Keep
+  every other fact. Do not look for more to fix, give the task a verdict, or set its
+  size, complexity or process.
+- **Only tasks the pass may write.** The task is in a project the pass covers. Fix its
+  root first ([§2](SKILL.md#2-one-root-per-task)) and keep its `task.updated`.
+  Immediately before the write, `show` it again: apply the §3 step 4 recheck, and
+  require its `curate` action to be available or held only by `sample_recent`. Any other
+  reason (a claim, deferral, open decision or pending proposal) skips it, and so does a
+  park or a wait on the user (`awaiting_user`), which that action does not report. Name a
+  skipped task, or one in another project, in the summary with the error and the reason.
+- **Flag what needs its own review.** A probable closure, a rewrite, an open choice or
+  missing children take more evidence than a passing read. Under the same checks,
+  record the reason and flag the task, so the next sample draws it first:
+
+      tasks -C <root> note <id> "Check whether <what the evidence suggests>; found in a sampled pass on <drawn-id>."
+      tasks -C <root> edit <id> --tag needs-curation
+
+  Add the tag after the note succeeds. When the task already has the tag and a note
+  gives that reason, write nothing.
+
+An edit takes the task out of the ordinary draw for the age window. Flag it as well when
+it still needs a full review.
+
 ## Pending proposals
 
 `sample` never draws a task with an open named decision (format 2) or a format-1 task
@@ -141,24 +180,33 @@ scope pass.
 
 - Zero new tasks per pass. Curation improves what exists; adding is a proposal.
 - Prefer shorter. A rewrite that grows the body without adding a fact is wrong.
-- Touch only the sampled tasks, with one exception: closing a sampled duplicate writes
-  to the survivor and to open dependents, which may lie outside the sample, and only as
-  [Closing stale and duplicate tasks](closure.md) says. It never
-  closes an unsampled task: a duplicate found in passing, including one whose survivor
-  is the sampled task, is named in the summary, not edited.
+- Write outside the sample in two cases only: an [incidental fix](#incidental-fixes),
+  and closing a sampled duplicate, which writes to the survivor and to open dependents as
+  [Closing stale and duplicate tasks](closure.md) says. Never close an unsampled task: a
+  duplicate found in passing, including one whose survivor is the sampled task, is
+  flagged and named in the summary.
 
 Commit the touched records under [§4](SKILL.md#4-commit-per-touched-project).
+
+Finish with [Publication](SKILL.md#publication) for `sample`. Use `filters: []`.
+Keep the seed, limit and seven-day age rule with the flagged exception
+in `coverage.native`. They describe the draw. Obs treats a nonempty
+filter as a further restriction on activity. Count revalidation skips as skipped, excluded
+from judged. Preserve each reason. Report projects with no judgment only
+in the summary. Retain the local draw and actual outcomes, including flag
+removal and note-free keeps, in native coverage and verdicts.
 
 ## Summary to the human
 
 One line per sampled task: id, verdict (or `skipped: <reason>`), one phrase of what
-changed, including any flag cleared. It is the only trace of an unflagged `keep`
-and of a `refined` edit that wrote no note. Then
+changed, including any flag cleared. Then
 one `pending: <proposal>` line per pending warning `sample` printed; then each touched
 project's commit or why none was made (listing any uncommitted paths left by
-the project's profile or instructions). Then what the pass closed and the decisions that
-are the human's, grouped, omitting empty groups:
+the project's profile or instructions). Then what the pass changed on other tasks, what
+it closed and the decisions that are the human's, grouped, omitting empty groups:
 
+- **incidental fixes**: id, what changed or why it was flagged or skipped, and the drawn
+  task whose evidence showed it;
 - **closed**: id, stale or duplicate, the evidence, the survivor of a duplicate, and
   the undo lines (see [Closing stale and duplicate tasks](closure.md));
 - **proposed closures**: id, stale or duplicate, the evidence, and the guard that kept
@@ -167,7 +215,7 @@ are the human's, grouped, omitting empty groups:
 - **children to add**: the goal, then one line per child;
 - **questions**: id, then the open questions a `decision` verdict wrote into the record.
 
-Nothing else. A pass with nothing in those groups says so in one line.
+Include the run summary. A pass with nothing in those groups says so in one line.
 
 ## What a good task reads like
 

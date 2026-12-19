@@ -1,9 +1,18 @@
+mod activity;
+mod check;
 mod contract;
+mod frontier;
 mod goals;
 mod intent;
 mod links;
 mod meta;
+mod migrate;
+mod parked;
+mod pending;
+mod pretty;
+mod prime;
 mod project;
+mod projects;
 mod tables;
 
 pub use contract::*;
@@ -55,7 +64,7 @@ pub fn render(
     }
     match format {
         Format::Json => serde_json::to_string(out).expect("output serializes"),
-        Format::Pretty => tables::pretty(out, painter, layout),
+        Format::Pretty => pretty::pretty(out, painter, layout),
     }
 }
 

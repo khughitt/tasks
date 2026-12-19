@@ -6,8 +6,8 @@ so no external document provider runs), the swept project's open tasks and any c
 depended-on foreign tasks, and `git log` in its code checkout, plus directory listings of
 the checkout and the records directory. Never reads record files and writes nothing but
 the ledger rows on standard output: one header row, then one tab-separated row per pool
-task (idea, todo or blocked, no live claim), sorted by id. The last five columns are left
-empty for the sweep's controller.
+task (idea, todo or blocked, no live claim, excluding the curation log), sorted by id.
+The last five columns are left empty for the sweep's controller.
 
 The signals are hints: no task is closed or skipped on a signal alone, and their absence
 clears nothing. Any failed `tasks` or `git` call ends the run with exit 1, the command
@@ -281,7 +281,8 @@ def sweep(args):
                 raise TypeError("row long_title must be a string")
             by_id[rid] = r
         pool = sorted((r for r in rows
-                       if r["status"] in POOL and not (r.get("claim") or {}).get("live")),
+                       if r["status"] in POOL and r.get("source") != "curation:log"
+                       and not (r.get("claim") or {}).get("live")),
                       key=lambda r: r["id"])
 
     loaded_pool = []

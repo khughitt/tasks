@@ -360,6 +360,7 @@ pub fn open_and_run(
         .collect();
 
     if paths.is_empty() {
+        commit_lock.finish_empty(&commit_dir, "commit", &ctx.project.prefix);
         if receipt.is_some() {
             Inventory::remove_commit_receipt(&ctx.project.prefix)?;
         }
@@ -372,7 +373,8 @@ pub fn open_and_run(
         }));
     }
 
-    let (refused, commit_warnings) = commit_lock.commit_paths(&commit_dir, &paths, &subject);
+    let (refused, commit_warnings) =
+        commit_lock.finish_paths(&commit_dir, &paths, &subject, "commit", &ctx.project.prefix);
     ctx.warnings.extend(commit_warnings);
     ctx.warnings
         .extend(crate::record_commit::recovery_warning(&left_uncommitted));
