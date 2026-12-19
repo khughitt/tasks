@@ -1,6 +1,6 @@
 ---
 name: curate-tasks
-description: Use when asked to curate the task corpus, organize unparented tasks in one project, or run or resume a whole-project curation sweep.
+description: Use when asked to curate the task corpus, organize unparented tasks in one project or find the themes among them, or run or resume a whole-project curation sweep.
 ---
 
 # curate-tasks
