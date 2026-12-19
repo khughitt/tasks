@@ -952,7 +952,8 @@ OKLab by column depth (capped at depth 6) from a muted project shade (or muted
 `fg`/`bg` mix when unassigned) toward readable foreground with at least 3:1
 contrast against `bg` (dim chrome without a resolved palette; plain connectors when
 color is disabled).
-Activity affects presentation only; priorities and work selection keep their order.
+Activity does not change priorities or work selection. JSON rows carry the score
+behind the shade as [`activity`](task-model.md#json-and-errors).
 
 In `tree`, `prime`'s roadmap and lanes sections, and `lanes`, each lane and each
 top-level goal (a goal directly under a lane, or a root goal with no lane above it)

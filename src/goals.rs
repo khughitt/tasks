@@ -130,7 +130,7 @@ pub struct GoalRow {
     /// The truecolor shade for task IDs, present exactly when color is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_color: Option<Rgb>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::style::Activity>,
     pub last_activity: String,
     pub pieces: Pieces,

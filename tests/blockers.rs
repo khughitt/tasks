@@ -596,6 +596,7 @@ fn blockers_pretty_contract_and_existing_reads() {
     assert_eq!(
         row_keys,
         [
+            "activity",
             "attention",
             "awaiting_user",
             "committed_cleared_count",

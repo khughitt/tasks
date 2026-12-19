@@ -507,14 +507,17 @@ pub(crate) fn prime(
         halts,
         warnings: ctx.warnings,
     }));
+    out.paint_projects(&colors);
+    out.paint_activity(&crate::activity::ActivityIndex::of_scan(
+        &all,
+        &ctx.registry,
+        now,
+    ));
     if let Some(full) = full
         && let Output::Prime(prime) = &mut out
     {
         crate::prime_summary::bound(prime, full)?;
     }
-    let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
-    out.paint_projects(&colors);
-    out.paint_activity(&activity);
     if paint_tags {
         let overrides = doing
             .iter()

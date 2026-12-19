@@ -131,7 +131,7 @@ impl Output {
         }
     }
 
-    /// Fill `activity` on every task row a pretty view of this output shows.
+    /// Fill `activity` on every task row of this output: the pretty title shade and the JSON field.
     pub fn paint_activity(&mut self, activity: &crate::activity::ActivityIndex) {
         match self {
             Output::List(o) => o
