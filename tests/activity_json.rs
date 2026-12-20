@@ -141,6 +141,7 @@ fn bounded_single_task_and_log_views_leave_activity_out() {
         &["next"],
         &["recent"],
         &["graph"],
+        &["graph", "--activity"],
     ] {
         let out = env.json(&dir, args);
         assert!(!mentions_activity(&out), "{args:?}: {out}");

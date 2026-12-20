@@ -1,8 +1,13 @@
+mod graph_style;
+
+use crate::activity::ActivityParts;
 use crate::error::{Error, Result};
 use crate::model::{Size, Status, Task, TaskId};
 use crate::output::DateColumn;
+use crate::palette::Rgb;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 use time::OffsetDateTime;
 
 /// Depth-first search for a cycle reachable from `start`.
@@ -86,48 +91,112 @@ fn dot_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Activity inputs for styled graph exports: the project's base color (or `None`
+/// for the neutral `#808080` fallback) and a per-task lookup for split activity bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct GraphActivity<'a> {
+    pub(crate) base: Option<Rgb>,
+    pub(crate) parts: &'a dyn Fn(&TaskId) -> Option<ActivityParts>,
+}
+
 /// Renders dependencies in work-flow direction: dependency to dependent.
-pub fn render_graph(tasks: &[Task], format: GraphFormat) -> String {
+pub(crate) fn render_graph(
+    tasks: &[Task],
+    format: GraphFormat,
+    activity: Option<GraphActivity<'_>>,
+) -> Result<String> {
     let shown: HashSet<&TaskId> = tasks.iter().map(|task| &task.id).collect();
+    let table = activity.as_ref().map(|a| graph_style::styles(a.base));
     let mut rendered = String::new();
     match format {
         GraphFormat::Mermaid => {
             rendered.push_str("graph TD\n");
+            let mut used = [[false; 3]; 4];
             for task in tasks {
-                rendered.push_str(&format!(
-                    "  {}[\"{}\"]\n",
-                    task.id.to_string().replace('-', "_"),
-                    mermaid_escape(&node_label(task))
-                ));
+                let id = task.id.to_string().replace('-', "_");
+                let label = mermaid_escape(&node_label(task));
+                if let Some(act) = &activity {
+                    let parts = (act.parts)(&task.id).ok_or_else(|| {
+                        Error::Validation(format!(
+                            "missing activity score for visible task {}",
+                            task.id
+                        ))
+                    })?;
+                    let (i, j) = graph_style::levels(parts);
+                    used[i][j] = true;
+                    let _ = writeln!(rendered, "  {id}[\"{label}\"]:::a{i}{j}");
+                } else {
+                    let _ = writeln!(rendered, "  {id}[\"{label}\"]");
+                }
             }
             for task in tasks {
                 for dependency in task.depends.iter().filter(|id| shown.contains(id)) {
-                    rendered.push_str(&format!(
-                        "  {} --> {}\n",
+                    let _ = writeln!(
+                        rendered,
+                        "  {} --> {}",
                         dependency.to_string().replace('-', "_"),
                         task.id.to_string().replace('-', "_")
-                    ));
+                    );
+                }
+            }
+            if let Some(table) = table {
+                let stroke = graph_style::hex(graph_style::BORDER);
+                for (i, row) in table.iter().enumerate() {
+                    for (j, style) in row.iter().enumerate() {
+                        if used[i][j] {
+                            let weight = if style.bold { "bold" } else { "normal" };
+                            let _ = writeln!(
+                                rendered,
+                                "  classDef a{i}{j} fill:{},color:{},stroke:{stroke},stroke-width:{}px,font-weight:{weight}",
+                                graph_style::hex(style.fill),
+                                graph_style::hex(style.ink),
+                                style.width
+                            );
+                        }
+                    }
                 }
             }
         }
         GraphFormat::Dot => {
             rendered.push_str("digraph tasks {\n  rankdir=TB;\n");
+            let stroke = graph_style::hex(graph_style::BORDER);
             for task in tasks {
-                rendered.push_str(&format!(
-                    "  \"{}\" [label=\"{}\"];\n",
-                    task.id,
-                    dot_escape(&node_label(task))
-                ));
+                let label = dot_escape(&node_label(task));
+                if let (Some(act), Some(table)) = (&activity, &table) {
+                    let parts = (act.parts)(&task.id).ok_or_else(|| {
+                        Error::Validation(format!(
+                            "missing activity score for visible task {}",
+                            task.id
+                        ))
+                    })?;
+                    let (i, j) = graph_style::levels(parts);
+                    let style = table[i][j];
+                    let font = if style.bold {
+                        "Helvetica-Bold"
+                    } else {
+                        "Helvetica"
+                    };
+                    let _ = writeln!(
+                        rendered,
+                        "  \"{}\" [label=\"{label}\",style=filled,fillcolor=\"{}\",fontcolor=\"{}\",fontname=\"{font}\",color=\"{stroke}\",penwidth={}];",
+                        task.id,
+                        graph_style::hex(style.fill),
+                        graph_style::hex(style.ink),
+                        style.width
+                    );
+                } else {
+                    let _ = writeln!(rendered, "  \"{}\" [label=\"{label}\"];", task.id);
+                }
             }
             for task in tasks {
                 for dependency in task.depends.iter().filter(|id| shown.contains(id)) {
-                    rendered.push_str(&format!("  \"{}\" -> \"{}\";\n", dependency, task.id));
+                    let _ = writeln!(rendered, "  \"{}\" -> \"{}\";", dependency, task.id);
                 }
             }
             rendered.push_str("}\n");
         }
     }
-    rendered
+    Ok(rendered)
 }
 
 /// An open `todo` or a recurrence that has come back around: the pool `ready` draws from
@@ -473,11 +542,11 @@ mod tests {
     fn renders_mermaid_and_dot() {
         let a = t("xx-000001", Status::Todo, 1, Some(Size::S), &["xx-000002"]);
         let b = t("xx-000002", Status::Doing, 2, None, &[]);
-        let mermaid = render_graph(&[a.clone(), b.clone()], GraphFormat::Mermaid);
+        let mermaid = render_graph(&[a.clone(), b.clone()], GraphFormat::Mermaid, None).unwrap();
         assert!(mermaid.starts_with("graph TD\n"));
         assert!(mermaid.contains("xx_000001[\"xx-000001 P1 s todo: xx-000001\"]"));
         assert!(mermaid.contains("xx_000002 --> xx_000001\n"), "{mermaid}");
-        let dot = render_graph(&[a, b], GraphFormat::Dot);
+        let dot = render_graph(&[a, b], GraphFormat::Dot, None).unwrap();
         assert!(dot.starts_with("digraph tasks {\n"));
         assert!(dot.contains("\"xx-000002\" -> \"xx-000001\";"), "{dot}");
     }
@@ -486,16 +555,381 @@ mod tests {
     fn escapes_hostile_titles() {
         let mut a = t("xx-000001", Status::Todo, 2, None, &[]);
         a.title = "say \"hi\" #1 \\ ] done".into();
-        let mermaid = render_graph(std::slice::from_ref(&a), GraphFormat::Mermaid);
+        let mermaid = render_graph(std::slice::from_ref(&a), GraphFormat::Mermaid, None).unwrap();
         assert!(
             mermaid.contains("[\"xx-000001 P2 - todo: say #quot;hi#quot; #35;1 \\ ] done\"]"),
             "{mermaid}"
         );
-        let dot = render_graph(std::slice::from_ref(&a), GraphFormat::Dot);
+        let dot = render_graph(std::slice::from_ref(&a), GraphFormat::Dot, None).unwrap();
         assert!(
             dot.contains("[label=\"xx-000001 P2 - todo: say \\\"hi\\\" #1 \\\\ ] done\"]"),
             "{dot}"
         );
+    }
+
+    #[test]
+    fn graph_sources_preserve_nodes_and_edges() {
+        use crate::activity::ActivityParts;
+        use crate::palette::Rgb;
+        use crate::style::Activity;
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        let pair = |d: u8, n: u8| ActivityParts {
+            direct: Activity(d),
+            neighbor: Activity(n),
+        };
+        let base = Rgb::parse_hex("#aa8c0e");
+
+        // Empty graphs match prior exact strings in plain and styled modes.
+        let never = |_: &TaskId| -> Option<ActivityParts> {
+            panic!("callback must not run for an empty graph");
+        };
+        for act in [
+            None,
+            Some(GraphActivity {
+                base,
+                parts: &never,
+            }),
+        ] {
+            assert_eq!(
+                render_graph(&[], GraphFormat::Mermaid, act).unwrap(),
+                "graph TD\n"
+            );
+            assert_eq!(
+                render_graph(&[], GraphFormat::Dot, act).unwrap(),
+                "digraph tasks {\n  rankdir=TB;\n}\n"
+            );
+        }
+
+        // Spec literal three-node example.
+        let mut t1 = t("demo-000001", Status::Doing, 2, Some(Size::S), &[]);
+        t1.title = "Write guide".into();
+        let mut t2 = t(
+            "demo-000002",
+            Status::Todo,
+            2,
+            Some(Size::S),
+            &["demo-000001"],
+        );
+        t2.title = "Edit guide".into();
+        let mut t3 = t(
+            "demo-000003",
+            Status::Todo,
+            2,
+            Some(Size::S),
+            &["demo-000002"],
+        );
+        t3.title = "Publish guide".into();
+        let example = vec![t1.clone(), t2.clone(), t3.clone()];
+
+        let expected_plain_mmd = "\
+graph TD
+  demo_000001[\"demo-000001 P2 s doing: Write guide\"]
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]
+  demo_000001 --> demo_000002
+  demo_000002 --> demo_000003
+";
+        let expected_styled_mmd = "\
+graph TD
+  demo_000001[\"demo-000001 P2 s doing: Write guide\"]:::a30
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]:::a01
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]:::a00
+  demo_000001 --> demo_000002
+  demo_000002 --> demo_000003
+  classDef a00 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:1px,font-weight:normal
+  classDef a01 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:3px,font-weight:normal
+  classDef a30 fill:#dabb50,color:#000000,stroke:#626262,stroke-width:1px,font-weight:bold
+";
+        let expected_plain_dot = "\
+digraph tasks {
+  rankdir=TB;
+  \"demo-000001\" [label=\"demo-000001 P2 s doing: Write guide\"];
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\"];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\"];
+  \"demo-000001\" -> \"demo-000002\";
+  \"demo-000002\" -> \"demo-000003\";
+}
+";
+        let expected_styled_dot = "\
+digraph tasks {
+  rankdir=TB;
+  \"demo-000001\" [label=\"demo-000001 P2 s doing: Write guide\",style=filled,fillcolor=\"#dabb50\",fontcolor=\"#000000\",fontname=\"Helvetica-Bold\",color=\"#626262\",penwidth=1];
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=3];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=1];
+  \"demo-000001\" -> \"demo-000002\";
+  \"demo-000002\" -> \"demo-000003\";
+}
+";
+
+        assert_eq!(
+            render_graph(&example, GraphFormat::Mermaid, None).unwrap(),
+            expected_plain_mmd
+        );
+        assert_eq!(
+            render_graph(&example, GraphFormat::Dot, None).unwrap(),
+            expected_plain_dot
+        );
+
+        let map: HashMap<TaskId, ActivityParts> = [
+            (t1.id.clone(), pair(255, 0)),
+            (t2.id.clone(), pair(0, 140)),
+            (t3.id.clone(), pair(0, 0)),
+        ]
+        .into_iter()
+        .collect();
+
+        for (format, expected) in [
+            (GraphFormat::Mermaid, expected_styled_mmd),
+            (GraphFormat::Dot, expected_styled_dot),
+        ] {
+            let calls: RefCell<HashMap<TaskId, usize>> = RefCell::new(HashMap::new());
+            let lookup = |id: &TaskId| {
+                *calls.borrow_mut().entry(id.clone()).or_insert(0) += 1;
+                map.get(id).copied()
+            };
+            let got = render_graph(
+                &example,
+                format,
+                Some(GraphActivity {
+                    base,
+                    parts: &lookup,
+                }),
+            )
+            .unwrap();
+            assert_eq!(got, expected);
+            let counts = calls.borrow();
+            assert_eq!(counts.len(), example.len());
+            for task in &example {
+                assert_eq!(counts.get(&task.id), Some(&1), "{}", task.id);
+            }
+        }
+
+        // Escaping plus repeated and missing prerequisites are preserved identically.
+        let mut h1 = t("demo-000001", Status::Todo, 2, None, &[]);
+        h1.title = "say \"hi\" #1 \\ ] done".into();
+        let h2 = t(
+            "demo-000002",
+            Status::Todo,
+            2,
+            None,
+            &["demo-000001", "demo-000001", "demo-999999"],
+        );
+        let hostile = vec![h1, h2];
+        let cold = |_: &TaskId| Some(pair(0, 0));
+        let styled_mmd = render_graph(
+            &hostile,
+            GraphFormat::Mermaid,
+            Some(GraphActivity { base, parts: &cold }),
+        )
+        .unwrap();
+        assert!(
+            styled_mmd.contains(
+                "  demo_000001[\"demo-000001 P2 - todo: say #quot;hi#quot; #35;1 \\ ] done\"]:::a00\n"
+            ),
+            "{styled_mmd}"
+        );
+        assert_eq!(
+            styled_mmd
+                .matches("  demo_000001 --> demo_000002\n")
+                .count(),
+            2
+        );
+        assert!(!styled_mmd.contains("demo_999999"));
+        let styled_dot = render_graph(
+            &hostile,
+            GraphFormat::Dot,
+            Some(GraphActivity { base, parts: &cold }),
+        )
+        .unwrap();
+        assert!(
+            styled_dot.contains(
+                "\"demo-000001\" [label=\"demo-000001 P2 - todo: say \\\"hi\\\" #1 \\\\ ] done\",style=filled,"
+            ),
+            "{styled_dot}"
+        );
+        assert_eq!(
+            styled_dot
+                .matches("  \"demo-000001\" -> \"demo-000002\";\n")
+                .count(),
+            2
+        );
+        assert!(!styled_dot.contains("demo-999999"));
+
+        // Missing score for a visible node surfaces as Error::Validation naming its ID.
+        let missing_second = |id: &TaskId| (id == &t1.id).then_some(pair(0, 0));
+        for format in GraphFormat::ALL {
+            let err = render_graph(
+                &example,
+                format,
+                Some(GraphActivity {
+                    base,
+                    parts: &missing_second,
+                }),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&err, Error::Validation(msg) if msg.contains("demo-000002")),
+                "{format:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_realistic_export() {
+        use crate::activity::ActivityParts;
+        use crate::palette::Rgb;
+        use crate::style::Activity;
+        use std::collections::{BTreeSet, HashMap};
+
+        let mut tasks = Vec::with_capacity(419);
+        let mut scores = HashMap::with_capacity(419);
+        let direct_vals = [0u8, 18, 91, 255];
+        let neighbor_vals = [0u8, 140, 191];
+        for i in 1..=419usize {
+            let id = format!("demo-{i:06x}");
+            let dep_owned = (2..=104)
+                .contains(&i)
+                .then(|| format!("demo-{:06x}", i - 1));
+            let deps: Vec<&str> = dep_owned.as_deref().into_iter().collect();
+            let mut task = t(&id, Status::Todo, 2, Some(Size::S), &deps);
+            task.title = format!("task {i:031}");
+            let idx = (i - 1) % 12;
+            let parts = ActivityParts {
+                direct: Activity(direct_vals[idx / 3]),
+                neighbor: Activity(neighbor_vals[idx % 3]),
+            };
+            scores.insert(task.id.clone(), parts);
+            tasks.push(task);
+        }
+
+        let plain_mmd = render_graph(&tasks, GraphFormat::Mermaid, None).unwrap();
+        let plain_dot = render_graph(&tasks, GraphFormat::Dot, None).unwrap();
+        assert_eq!(plain_mmd.encode_utf16().count(), 35_362);
+
+        let expected_mmd_edges: Vec<String> = (2..=104)
+            .map(|i| format!("  demo_{:06x} --> demo_{:06x}", i - 1, i))
+            .collect();
+        let expected_dot_edges: Vec<String> = (2..=104)
+            .map(|i| format!("  \"demo-{:06x}\" -> \"demo-{:06x}\";", i - 1, i))
+            .collect();
+
+        for base_hex in ["#aa8c0e", "#808080", "#2f63e1", "#d72633", "#774ee0"] {
+            let base = Rgb::parse_hex(base_hex);
+            let table = graph_style::styles(base);
+            let lookup = |id: &TaskId| scores.get(id).copied();
+
+            let styled_mmd = render_graph(
+                &tasks,
+                GraphFormat::Mermaid,
+                Some(GraphActivity {
+                    base,
+                    parts: &lookup,
+                }),
+            )
+            .unwrap();
+            let styled_dot = render_graph(
+                &tasks,
+                GraphFormat::Dot,
+                Some(GraphActivity {
+                    base,
+                    parts: &lookup,
+                }),
+            )
+            .unwrap();
+
+            // Strip only class suffixes and classDef lines from Mermaid -> exact plain bytes.
+            let stripped: String = styled_mmd
+                .lines()
+                .filter(|line| !line.starts_with("  classDef "))
+                .map(|line| {
+                    if line.len() >= 6 && line.as_bytes()[line.len() - 6..].starts_with(b":::a") {
+                        &line[..line.len() - 6]
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            assert_eq!(stripped, plain_mmd, "{base_hex}");
+
+            let mmd_edges: Vec<&str> = styled_mmd
+                .lines()
+                .filter(|line| line.contains(" --> "))
+                .collect();
+            assert_eq!(mmd_edges, expected_mmd_edges, "{base_hex}");
+
+            let dot_edges: Vec<&str> = styled_dot
+                .lines()
+                .filter(|line| line.contains(" -> "))
+                .collect();
+            assert_eq!(dot_edges, expected_dot_edges, "{base_hex}");
+
+            let mut used = BTreeSet::new();
+            for task in &tasks {
+                let (di, nj) = graph_style::levels(scores[&task.id]);
+                used.insert((di, nj));
+                let class = format!(":::a{di}{nj}");
+                let mmd_id = task.id.to_string().replace('-', "_");
+                assert!(
+                    styled_mmd.contains(&format!(
+                        "  {mmd_id}[\"{} P2 s todo: {}\"]{class}\n",
+                        task.id, task.title
+                    )),
+                    "{base_hex} {}",
+                    task.id
+                );
+                let s = table[di][nj];
+                let font = if s.bold {
+                    "Helvetica-Bold"
+                } else {
+                    "Helvetica"
+                };
+                let dot_line = format!(
+                    "  \"{}\" [label=\"{} P2 s todo: {}\",style=filled,fillcolor=\"{}\",fontcolor=\"{}\",fontname=\"{font}\",color=\"#626262\",penwidth={}];\n",
+                    task.id,
+                    task.id,
+                    task.title,
+                    graph_style::hex(s.fill),
+                    graph_style::hex(s.ink),
+                    s.width
+                );
+                assert!(styled_dot.contains(&dot_line), "{base_hex} {}", task.id);
+            }
+            let defs: Vec<&str> = styled_mmd
+                .lines()
+                .filter(|line| line.starts_with("  classDef "))
+                .collect();
+            let expected_defs: Vec<String> = used
+                .iter()
+                .map(|&(di, nj)| {
+                    let s = table[di][nj];
+                    let weight = if s.bold { "bold" } else { "normal" };
+                    format!(
+                        "  classDef a{di}{nj} fill:{},color:{},stroke:#626262,stroke-width:{}px,font-weight:{weight}",
+                        graph_style::hex(s.fill),
+                        graph_style::hex(s.ink),
+                        s.width
+                    )
+                })
+                .collect();
+            assert_eq!(defs, expected_defs, "{base_hex}");
+
+            if base_hex == "#aa8c0e" {
+                assert_eq!(styled_mmd.encode_utf16().count(), 38_986);
+                assert_eq!(styled_mmd.matches(":::a").count(), 419);
+                assert_eq!(styled_mmd.matches(" --> ").count(), 103);
+                assert_eq!(styled_mmd.matches("  classDef ").count(), 12);
+                assert!(!styled_mmd.contains("\n  style "));
+            }
+            assert!(!plain_dot.is_empty());
+
+            // Captured for implementation review via `just test-one graph_realistic_export -- --nocapture`.
+            println!("===GRAPH_REVIEW:{base_hex}:mermaid===\n{styled_mmd}===END_GRAPH_REVIEW===");
+            println!("===GRAPH_REVIEW:{base_hex}:dot===\n{styled_dot}===END_GRAPH_REVIEW===");
+        }
     }
     #[test]
     fn a_due_recurrence_is_actionable_and_an_undue_one_is_not() {

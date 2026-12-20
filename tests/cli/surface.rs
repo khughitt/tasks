@@ -815,11 +815,15 @@ fn cli_vocabulary_completion() {
     for name in ["add", "list", "sample", "prime", "quiet", "help"] {
         assert!(root.contains(&name.to_string()), "{root:?}");
     }
+    let list_flags = complete(&["tasks", "list", "--"], 2);
+    assert!(list_flags.iter().any(|w| w == "--sort"));
+    assert!(!list_flags.iter().any(|w| w == "--activity"));
     assert!(
-        complete(&["tasks", "list", "--"], 2)
+        !complete(&["tasks", "--"], 1)
             .iter()
-            .any(|w| w == "--sort")
+            .any(|w| w == "--activity")
     );
+    assert!(complete(&["tasks", "graph", "--"], 2).contains(&"--activity".into()));
     let sorts = complete(&["tasks", "list", "--sort", ""], 3);
     for v in ["priority", "updated", "created"] {
         assert!(sorts.contains(&v.to_string()), "{sorts:?}");

@@ -1,6 +1,6 @@
 //! End-to-end CLI tests for `edit`, interactive editor saves, `note`, `dep`, `graph`, and status stamps.
 
-use crate::cli_env::{declare_needs, overview_value};
+use crate::cli_env::{declare_needs, overview_value, write_project_color};
 use crate::common;
 use crate::common::{
     TestEnv, alias_registry, as_agent, editor_script, err_detail, err_kind, error_of, git, id_of,
@@ -1499,6 +1499,454 @@ fn graph_renders_open_tasks() {
     assert!(value["text"].as_str().unwrap().contains(&a));
     let err = env.usage(&dir, &["graph", "--format", "png"]);
     assert!(err.contains("--format") && err.contains("png"), "{err}");
+}
+
+#[test]
+fn graph_activity_export_contract() {
+    let write_record = |dir: &std::path::Path,
+                        id: &str,
+                        title: &str,
+                        status: &str,
+                        depends: &[&str],
+                        created: &str,
+                        closed: Option<&str>| {
+        let mut front = format!(
+            "---\nid: {id}\ntitle: {}\nstatus: {status}\npriority: 2\nsize: s\ncreated: {created}\nupdated: {created}\ndepends: [{}]\nrelated: []\ntags: []\n",
+            serde_json::to_string(title).unwrap(),
+            depends.join(", ")
+        );
+        if let Some(stamp) = closed {
+            front.push_str(&format!("completed: {stamp}\nclosed: {stamp}\n"));
+        }
+        front.push_str("---\n");
+        std::fs::write(dir.join(format!("tasks/{id}.md")), front).unwrap();
+    };
+
+    let assert_modes = |env: &TestEnv,
+                        dir: &std::path::Path,
+                        args: &[&str],
+                        format: &str,
+                        expected: &str,
+                        extra_env: &[(&str, Option<&str>)]| {
+        let mut json_cmd = env.cmd(dir);
+        for (k, v) in extra_env {
+            match v {
+                Some(val) => {
+                    json_cmd.env(k, val);
+                }
+                None => {
+                    json_cmd.env_remove(k);
+                }
+            }
+        }
+        let json_out = json_cmd.args(args).output().unwrap();
+        assert!(
+            json_out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&json_out.stderr)
+        );
+        assert!(json_out.stderr.is_empty());
+        let json_line = String::from_utf8(json_out.stdout).unwrap();
+        assert_eq!(
+            json_line,
+            format!(
+                "{{\"format\":{},\"text\":{},\"warnings\":[]}}\n",
+                serde_json::to_string(format).unwrap(),
+                serde_json::to_string(expected).unwrap()
+            )
+        );
+
+        let mut pretty_cmd = env.cmd(dir);
+        for (k, v) in extra_env {
+            match v {
+                Some(val) => {
+                    pretty_cmd.env(k, val);
+                }
+                None => {
+                    pretty_cmd.env_remove(k);
+                }
+            }
+        }
+        let pretty_out = pretty_cmd.arg("--pretty").args(args).output().unwrap();
+        assert!(
+            pretty_out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&pretty_out.stderr)
+        );
+        let pretty_stdout = String::from_utf8(pretty_out.stdout).unwrap();
+        let pretty_stderr = String::from_utf8(pretty_out.stderr).unwrap();
+        assert_eq!(pretty_stdout, format!("{expected}\n"));
+        assert!(!pretty_stdout.contains('\x1b'));
+        assert!(pretty_stderr.is_empty(), "{pretty_stderr}");
+    };
+
+    for (colored, hot_fill) in [(true, "#dabb50"), (false, "#bebebe")] {
+        let mut env = TestEnv::new();
+        let dir = env.init("demo");
+        if colored {
+            write_project_color(&dir, "demo", "#aa8c0e");
+        }
+
+        // Empty project in both formats, visibility modes, and flag states.
+        let empty_mermaid = "graph TD\n";
+        let empty_dot = "digraph tasks {\n  rankdir=TB;\n}\n";
+        for args in [
+            &["graph"][..],
+            &["graph", "--all"],
+            &["graph", "--activity"],
+            &["graph", "--all", "--activity"],
+            &["graph", "--format", "mermaid", "--activity"],
+        ] {
+            assert_modes(&env, &dir, args, "mermaid", empty_mermaid, &[]);
+        }
+        for args in [
+            &["graph", "--format", "dot"][..],
+            &["graph", "--format", "dot", "--all"],
+            &["graph", "--format", "dot", "--activity"],
+            &["graph", "--format", "dot", "--all", "--activity"],
+        ] {
+            assert_modes(&env, &dir, args, "dot", empty_dot, &[]);
+        }
+
+        // Three-node open example from the spec.
+        write_record(
+            &dir,
+            "demo-000001",
+            "Write guide",
+            "doing",
+            &[],
+            "2099-01-01T00:00:00Z",
+            None,
+        );
+        write_record(
+            &dir,
+            "demo-000002",
+            "Edit guide",
+            "todo",
+            &["demo-000001"],
+            "2020-01-01T00:00:00Z",
+            None,
+        );
+        write_record(
+            &dir,
+            "demo-000003",
+            "Publish guide",
+            "todo",
+            &["demo-000002"],
+            "2020-01-01T00:00:00Z",
+            None,
+        );
+
+        let plain_mermaid = "\
+graph TD
+  demo_000001[\"demo-000001 P2 s doing: Write guide\"]
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]
+  demo_000001 --> demo_000002
+  demo_000002 --> demo_000003
+";
+        let styled_mermaid = format!(
+            "\
+graph TD
+  demo_000001[\"demo-000001 P2 s doing: Write guide\"]:::a30
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]:::a01
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]:::a00
+  demo_000001 --> demo_000002
+  demo_000002 --> demo_000003
+  classDef a00 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:1px,font-weight:normal
+  classDef a01 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:3px,font-weight:normal
+  classDef a30 fill:{hot_fill},color:#000000,stroke:#626262,stroke-width:1px,font-weight:bold
+"
+        );
+        let plain_dot = "\
+digraph tasks {
+  rankdir=TB;
+  \"demo-000001\" [label=\"demo-000001 P2 s doing: Write guide\"];
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\"];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\"];
+  \"demo-000001\" -> \"demo-000002\";
+  \"demo-000002\" -> \"demo-000003\";
+}
+";
+        let styled_dot = format!(
+            "\
+digraph tasks {{
+  rankdir=TB;
+  \"demo-000001\" [label=\"demo-000001 P2 s doing: Write guide\",style=filled,fillcolor=\"{hot_fill}\",fontcolor=\"#000000\",fontname=\"Helvetica-Bold\",color=\"#626262\",penwidth=1];
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=3];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=1];
+  \"demo-000001\" -> \"demo-000002\";
+  \"demo-000002\" -> \"demo-000003\";
+}}
+"
+        );
+
+        assert_modes(&env, &dir, &["graph"], "mermaid", plain_mermaid, &[]);
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "mermaid"],
+            "mermaid",
+            plain_mermaid,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--activity"],
+            "mermaid",
+            &styled_mermaid,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "mermaid", "--activity"],
+            "mermaid",
+            &styled_mermaid,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "dot"],
+            "dot",
+            plain_dot,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "dot", "--activity"],
+            "dot",
+            &styled_dot,
+            &[],
+        );
+
+        // Color, palette, and terminal-theme settings do not alter or switch off export styling.
+        for (args, extra_env) in [
+            (&["--color", "always", "graph", "--activity"][..], &[][..]),
+            (&["--color", "never", "graph", "--activity"], &[]),
+            (
+                &["graph", "--activity"],
+                &[(
+                    "TASKS_PALETTE",
+                    Some("fg=#ffffff bg=#000000 cyan=#00ffff magenta=#ff00ff"),
+                )],
+            ),
+            (
+                &["graph", "--activity"],
+                &[("TASKS_PALETTE", None), ("TASKS_THEME", Some("terminal"))],
+            ),
+        ] {
+            assert_modes(&env, &dir, args, "mermaid", &styled_mermaid, extra_env);
+        }
+
+        // Closed variant of demo-000001: hidden without --all, demo-000002 keeps its border.
+        write_record(
+            &dir,
+            "demo-000001",
+            "Write guide",
+            "done",
+            &[],
+            "2020-01-01T00:00:00Z",
+            Some("2099-01-01T00:00:00Z"),
+        );
+        let open_plain_mermaid = "\
+graph TD
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]
+  demo_000002 --> demo_000003
+";
+        let open_styled_mermaid = "\
+graph TD
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]:::a01
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]:::a00
+  demo_000002 --> demo_000003
+  classDef a00 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:1px,font-weight:normal
+  classDef a01 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:3px,font-weight:normal
+";
+        let all_styled_mermaid = format!(
+            "\
+graph TD
+  demo_000001[\"demo-000001 P2 s done: Write guide\"]:::a30
+  demo_000002[\"demo-000002 P2 s todo: Edit guide\"]:::a01
+  demo_000003[\"demo-000003 P2 s todo: Publish guide\"]:::a00
+  demo_000001 --> demo_000002
+  demo_000002 --> demo_000003
+  classDef a00 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:1px,font-weight:normal
+  classDef a01 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:3px,font-weight:normal
+  classDef a30 fill:{hot_fill},color:#000000,stroke:#626262,stroke-width:1px,font-weight:bold
+"
+        );
+        let open_styled_dot = "\
+digraph tasks {
+  rankdir=TB;
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=3];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=1];
+  \"demo-000002\" -> \"demo-000003\";
+}
+";
+        let all_styled_dot = format!(
+            "\
+digraph tasks {{
+  rankdir=TB;
+  \"demo-000001\" [label=\"demo-000001 P2 s done: Write guide\",style=filled,fillcolor=\"{hot_fill}\",fontcolor=\"#000000\",fontname=\"Helvetica-Bold\",color=\"#626262\",penwidth=1];
+  \"demo-000002\" [label=\"demo-000002 P2 s todo: Edit guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=3];
+  \"demo-000003\" [label=\"demo-000003 P2 s todo: Publish guide\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=1];
+  \"demo-000001\" -> \"demo-000002\";
+  \"demo-000002\" -> \"demo-000003\";
+}}
+"
+        );
+        assert_modes(&env, &dir, &["graph"], "mermaid", open_plain_mermaid, &[]);
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--activity"],
+            "mermaid",
+            open_styled_mermaid,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--all", "--activity"],
+            "mermaid",
+            &all_styled_mermaid,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "dot", "--activity"],
+            "dot",
+            open_styled_dot,
+            &[],
+        );
+        assert_modes(
+            &env,
+            &dir,
+            &["graph", "--format", "dot", "--all", "--activity"],
+            "dot",
+            &all_styled_dot,
+            &[],
+        );
+    }
+
+    // Escaped titles, help text, usage errors, global palette validation, and oversized advisory.
+    let mut env = TestEnv::new();
+    let dir = env.init("demo");
+    write_record(
+        &dir,
+        "demo-000001",
+        "say \"hi\" #1 \\ ] done",
+        "todo",
+        &[],
+        "2020-01-01T00:00:00Z",
+        None,
+    );
+    let escaped_plain_mmd =
+        "graph TD\n  demo_000001[\"demo-000001 P2 s todo: say #quot;hi#quot; #35;1 \\ ] done\"]\n";
+    let escaped_styled_mmd = "graph TD\n  demo_000001[\"demo-000001 P2 s todo: say #quot;hi#quot; #35;1 \\ ] done\"]:::a00\n  classDef a00 fill:#d2d2d2,color:#555555,stroke:#626262,stroke-width:1px,font-weight:normal\n";
+    let escaped_plain_dot = "digraph tasks {\n  rankdir=TB;\n  \"demo-000001\" [label=\"demo-000001 P2 s todo: say \\\"hi\\\" #1 \\\\ ] done\"];\n}\n";
+    let escaped_styled_dot = "digraph tasks {\n  rankdir=TB;\n  \"demo-000001\" [label=\"demo-000001 P2 s todo: say \\\"hi\\\" #1 \\\\ ] done\",style=filled,fillcolor=\"#d2d2d2\",fontcolor=\"#555555\",fontname=\"Helvetica\",color=\"#626262\",penwidth=1];\n}\n";
+    assert_modes(&env, &dir, &["graph"], "mermaid", escaped_plain_mmd, &[]);
+    assert_modes(
+        &env,
+        &dir,
+        &["graph", "--activity"],
+        "mermaid",
+        escaped_styled_mmd,
+        &[],
+    );
+    assert_modes(
+        &env,
+        &dir,
+        &["graph", "--format", "dot"],
+        "dot",
+        escaped_plain_dot,
+        &[],
+    );
+    assert_modes(
+        &env,
+        &dir,
+        &["graph", "--format", "dot", "--activity"],
+        "dot",
+        escaped_styled_dot,
+        &[],
+    );
+
+    let help = env.cmd(&dir).args(["graph", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help_text.contains("--activity")
+            && help_text.contains("--format dot")
+            && help_text.contains("Dependency graph as mermaid or dot"),
+        "{help_text}"
+    );
+
+    for bad in [
+        &["graph", "--activity=true"][..],
+        &["list", "--activity"],
+        &["graph", "--activity", "--format", "png"],
+    ] {
+        let err = env.usage(&dir, bad);
+        assert!(!err.is_empty(), "{bad:?}");
+    }
+    let bad_palette = env
+        .cmd(&dir)
+        .env("TASKS_PALETTE", "bogus")
+        .args(["graph", "--activity"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_palette.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad_palette.stderr).contains("TASKS_PALETTE"),
+        "{}",
+        String::from_utf8_lossy(&bad_palette.stderr)
+    );
+
+    // Oversized styled Mermaid advisory (> 50,000 UTF-16 units) with full source preserved.
+    let mut big_env = TestEnv::new();
+    let big_dir = big_env.init("big");
+    for i in 1..=650u32 {
+        let id = format!("big-{i:06x}");
+        let title = format!("Normal-length task title {i:04} for graph export");
+        write_record(
+            &big_dir,
+            &id,
+            &title,
+            "todo",
+            &[],
+            "2020-01-01T00:00:00Z",
+            None,
+        );
+    }
+    let warning = "Styled Mermaid source exceeds 50,000 UTF-16 units and may exceed the renderer limit. Use --format dot for large graphs.";
+    let json = big_env.json(&big_dir, &["graph", "--activity"]);
+    let text = json["text"].as_str().unwrap();
+    assert!(text.encode_utf16().count() > 50_000);
+    assert_eq!(warnings_of(&json), vec![warning]);
+    let pretty = big_env
+        .cmd(&big_dir)
+        .args(["--pretty", "graph", "--activity"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    assert_eq!(
+        String::from_utf8(pretty.stdout).unwrap(),
+        format!("{text}\n")
+    );
+    let stderr = String::from_utf8(pretty.stderr).unwrap();
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+    // Plain Mermaid and styled DOT carry no size warning.
+    assert!(warnings_of(&big_env.json(&big_dir, &["graph"])).is_empty());
+    assert!(
+        warnings_of(&big_env.json(&big_dir, &["graph", "--format", "dot", "--activity"]))
+            .is_empty()
+    );
 }
 
 #[test]

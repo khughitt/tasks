@@ -367,6 +367,19 @@ produce a warning and plain fallback; a palette without magenta disables only
 priority colors. These presentation choices do not alter task values; the
 [task colour recipes](#task-colour-recipes) define them exactly.
 
+`tasks graph` stays plain by default; `tasks graph --activity` embeds static
+canvas-neutral node styling in Mermaid (`classDef`, at most 12 used classes) and
+DOT exports (`tasks --pretty graph --activity > graph.mmd`) and keeps the same
+source in JSON `text` without terminal escapes or theme queries. Direct activity
+(bands 0–7, 8–63, 64–191, 192–255) mixes `#d2d2d2` in OKLab toward the project
+color fitted to lightness 0.80 (`#808080` when unset) with `#555555`/`#353535`/
+`#151515`/`#000000` ink (bold at the top band, 4.5:1 minimum contrast); one-hop
+neighborhood activity (0–95, 96–159, 160–191) sets the `#626262` outline width
+(1, 3, 5). Scoring runs once over the full local scan before open-task
+filtering, so closed prerequisites and non-dependency links can thicken a border;
+selection, ordering and scalar `activity` fields stay unchanged. Styled Mermaid
+over 50,000 UTF-16 units warns to use `--format dot` without truncating output.
+
 `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and related platform directories select
 host files/state; configure them consistently for an isolated automation run.
 Editor, clipboard and provider executables must be available on PATH when used.

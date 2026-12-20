@@ -1437,6 +1437,16 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
     )]
     Blockers(BlockersArgs),
     /// Dependency graph as mermaid or dot.
+    #[command(long_about = "Dependency graph as mermaid or dot.\n\n\
+Plain by default. With --activity, node fill and label ink (bold at the top band) show recent \
+direct work using the project color (falling back to neutral #808080 when unset), and solid \
+#626262 outline widths (1, 3, 5) show activity one hop away. Scores run once over the full local \
+scan before hiding closed tasks, so a heavy outline may reflect a hidden closed prerequisite or a \
+non-dependency neighbor (parent, children, siblings, related, wake_on). Selection, ordering and \
+scalar JSON views stay unchanged. JSON returns the styled source in `text`; pretty output prints \
+the same source without terminal escapes (e.g. `tasks --pretty graph --activity > graph.mmd`). \
+Styled Mermaid source above 50,000 UTF-16 units warns to use --format dot for large graphs while \
+returning the complete source.")]
     Graph {
         /// mermaid or dot.
         #[arg(
@@ -1449,6 +1459,9 @@ Pretty output always labels its columns, whatever --headers or --no-headers says
         format: String,
         #[arg(long)]
         all: bool,
+        /// Style nodes by recent direct activity (fill/text) and one-hop neighbor activity (border width).
+        #[arg(long)]
+        activity: bool,
     },
     /// Validate every task file. Prints nothing when there is nothing to report.
     Check {
