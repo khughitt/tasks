@@ -111,8 +111,23 @@ pub fn require_targets(
 ) -> Result<()> {
     refuse_members(project, task)?;
     for entry in &task.refs {
+        if matches!(location(&entry.reference)?, Location::External) {
+            if original.is_some_and(|old| old.refs.contains(entry)) {
+                continue;
+            }
+            let (scheme, _) = format::external_doc(&entry.reference)?
+                .expect("Location::External comes from format::external_doc");
+            if !resolver.host().docs_schemes.contains_key(scheme) {
+                resolver.note_missing_scheme_entry(
+                    &task.id,
+                    &entry.handle,
+                    &entry.reference,
+                    scheme,
+                )?;
+            }
+            continue;
+        }
         if entry.relation == Relation::Output
-            || matches!(location(&entry.reference)?, Location::External)
             || original.is_some_and(|old| {
                 old.refs.iter().any(|before| {
                     before.reference == entry.reference && before.relation == entry.relation
