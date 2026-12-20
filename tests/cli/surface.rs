@@ -279,6 +279,397 @@ fn version_names_the_build_commit() {
     );
 }
 
+struct BuildVersionFixture {
+    _scratch: tempfile::TempDir,
+    home: std::path::PathBuf,
+    cargo_home: std::path::PathBuf,
+    target_dir: std::path::PathBuf,
+}
+
+impl BuildVersionFixture {
+    fn new() -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let cargo_home = scratch.path().join("cargo-home");
+        let target_dir = scratch.path().join("target");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cargo_home).unwrap();
+        Self {
+            _scratch: scratch,
+            home,
+            cargo_home,
+            target_dir,
+        }
+    }
+
+    fn write_crate(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"tasks\"\nversion = \"0.4.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("build.rs"), include_str!("../../build.rs")).unwrap();
+        std::fs::write(
+            dir.join("src/main.rs"),
+            "fn main() { println!(\"{}\", env!(\"TASKS_VERSION\")); }\n",
+        )
+        .unwrap();
+    }
+
+    fn git(&self, dir: &std::path::Path, args: &[&str]) -> String {
+        let out = common::git_fixture::command(&self.home, dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} in {} failed: stdout={} stderr={}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    fn commit(&self, dir: &std::path::Path, content: &str, message: &str) -> String {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(dir.join("marker.txt"), content).unwrap();
+        self.git(dir, &["add", "marker.txt"]);
+        self.git(dir, &["commit", "-qm", message]);
+        self.git(dir, &["rev-parse", "--short", "HEAD"])
+    }
+
+    fn build(
+        &self,
+        crate_dir: &std::path::Path,
+        expect_fresh: bool,
+        extra_env: &[(&str, std::ffi::OsString)],
+    ) -> String {
+        let mut cmd = std::process::Command::new(env!("CARGO"));
+        cmd.env_clear()
+            .envs(common::isolated_env(&self.home))
+            .env("CARGO_HOME", &self.cargo_home)
+            .env("CARGO_TARGET_DIR", &self.target_dir)
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_BUILD_JOBS", "1")
+            .current_dir(crate_dir)
+            .args(["build", "--offline", "-v"]);
+        if let Some(rustup_home) = std::env::var_os("RUSTUP_HOME").or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".rustup"))
+                .filter(|p| p.is_dir())
+                .map(std::ffi::OsString::from)
+        }) {
+            cmd.env("RUSTUP_HOME", rustup_home);
+        }
+        if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+            cmd.env("RUSTUP_TOOLCHAIN", toolchain);
+        }
+        for (key, value) in extra_env {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "cargo build failed in {}:\nstdout={}\nstderr={stderr}",
+            crate_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+        );
+        if expect_fresh {
+            assert!(
+                stderr.contains("Fresh tasks v0.4.0")
+                    && !stderr.contains("Compiling tasks v0.4.0")
+                    && !stderr.contains("Dirty tasks v0.4.0"),
+                "expected no-edit build to stay Fresh, got:\n{stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("Compiling tasks v0.4.0"),
+                "expected build to recompile tasks, got:\n{stderr}"
+            );
+        }
+        let bin = self.target_dir.join("debug/tasks");
+        let run = std::process::Command::new(&bin)
+            .env_clear()
+            .envs(common::isolated_env(&self.home))
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "running {} failed: {run:?}",
+            bin.display()
+        );
+        String::from_utf8(run.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+}
+
+#[test]
+fn build_script_tracks_version_across_loose_packed_branch_and_detached_transitions() {
+    let fixture = BuildVersionFixture::new();
+    let repo = fixture._scratch.path().join("repo");
+    BuildVersionFixture::write_crate(&repo);
+
+    fixture.git(&repo, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(&fixture.home, &repo);
+    fixture.git(&repo, &["add", "Cargo.toml", "build.rs", "src/main.rs"]);
+    let c1 = fixture.commit(&repo, "c1\n", "c1");
+    assert!(repo.join(".git/refs/heads/main").is_file());
+    assert!(!repo.join(".git/packed-refs").exists());
+
+    // Loose ref: initial build records c1; immediate no-edit repeat stays Fresh.
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c1})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c1})"));
+
+    // Commit on loose branch updates version; repeat stays Fresh.
+    let c2 = fixture.commit(&repo, "c2\n", "c2");
+    assert_ne!(c1, c2);
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c2})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c2})"));
+
+    // Loose -> packed transition (`git pack-refs --all`): reruns once, then repeat stays Fresh.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/main").exists());
+    assert!(repo.join(".git/packed-refs").is_file());
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c2})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c2})"));
+
+    // Packed -> loose transition (commit creates loose ref without modifying packed-refs or HEAD).
+    let c3 = fixture.commit(&repo, "c3\n", "c3");
+    assert!(repo.join(".git/refs/heads/main").is_file());
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c3})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c3})"));
+
+    // Packed branch updated in packed-refs (branch stays packed, commit changes).
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["checkout", "-q", "-b", "topic", &c1]);
+    fixture.git(&repo, &["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/topic").exists());
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c1})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c1})"));
+
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["update-ref", "refs/heads/topic", &c3]);
+    fixture.git(&repo, &["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/topic").exists());
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c3})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c3})"));
+
+    // Nested branch name: loose -> packed (pruning nested dirs) -> commit creates nested loose ref.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(
+        &repo,
+        &["checkout", "-q", "-f", "-b", "feat/deep/topic", &c2],
+    );
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c2})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c2})"));
+
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/feat/deep/topic").exists());
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c2})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c2})"));
+
+    let c4 = fixture.commit(&repo, "c4\n", "c4");
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c4})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c4})"));
+
+    // Branch switch back to main.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["checkout", "-q", "main"]);
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c3})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c3})"));
+
+    // Detached HEAD and commit on detached HEAD.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["checkout", "-q", "--detach", &c1]);
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c1})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c1})"));
+
+    let c5 = fixture.commit(&repo, "c5\n", "c5");
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c5})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c5})"));
+
+    // Chained symbolic ref: HEAD -> refs/heads/alias -> refs/heads/main.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(
+        &repo,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/main"],
+    );
+    fixture.git(&repo, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".git/HEAD"))
+            .unwrap()
+            .trim(),
+        "ref: refs/heads/alias"
+    );
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c3})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c3})"));
+
+    // Updating the final target ref updates version.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&repo, &["update-ref", "refs/heads/main", &c2]);
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c2})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c2})"));
+
+    // Repointing the intermediate symbolic ref updates version without touching HEAD or main.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(
+        &repo,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/topic"],
+    );
+    assert_eq!(fixture.build(&repo, false, &[]), format!("0.4.0 ({c3})"));
+    assert_eq!(fixture.build(&repo, true, &[]), format!("0.4.0 ({c3})"));
+}
+
+#[test]
+fn build_script_tracks_version_in_linked_worktree_and_outside_git() {
+    let fixture = BuildVersionFixture::new();
+    let main_repo = fixture._scratch.path().join("main-repo");
+    let wt_dir = fixture._scratch.path().join("linked-wt");
+    let foreign = fixture._scratch.path().join("foreign");
+    BuildVersionFixture::write_crate(&main_repo);
+
+    fixture.git(&main_repo, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(&fixture.home, &main_repo);
+    fixture.git(
+        &main_repo,
+        &["add", "Cargo.toml", "build.rs", "src/main.rs"],
+    );
+    let c1 = fixture.commit(&main_repo, "c1\n", "c1");
+    fixture.git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-branch",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    common::git_fixture::assert_worktree(&fixture.home, &main_repo, &wt_dir);
+
+    // Prepare a foreign repository to ensure inherited GIT_* selectors cannot hijack build.rs.
+    std::fs::create_dir_all(&foreign).unwrap();
+    fixture.git(&foreign, &["init", "-q", "-b", "foreign-main"]);
+    common::git_fixture::assert_repo(&fixture.home, &foreign);
+    let foreign_sha = fixture.commit(&foreign, "foreign\n", "foreign");
+    let hostile_env = [
+        ("GIT_DIR", foreign.join(".git").into_os_string()),
+        ("GIT_COMMON_DIR", foreign.join(".git").into_os_string()),
+        ("GIT_WORK_TREE", foreign.clone().into_os_string()),
+        (
+            "GIT_INDEX_FILE",
+            foreign.join(".git/index").into_os_string(),
+        ),
+    ];
+
+    assert_eq!(
+        fixture.build(&wt_dir, false, &hostile_env),
+        format!("0.4.0 ({c1})")
+    );
+    assert_eq!(
+        fixture.build(&wt_dir, true, &hostile_env),
+        format!("0.4.0 ({c1})")
+    );
+
+    // Commit in the linked worktree updates version; repeat stays Fresh.
+    let c2 = fixture.commit(&wt_dir, "c2\n", "c2");
+    assert_eq!(
+        fixture.build(&wt_dir, false, &hostile_env),
+        format!("0.4.0 ({c2})")
+    );
+    assert_eq!(
+        fixture.build(&wt_dir, true, &hostile_env),
+        format!("0.4.0 ({c2})")
+    );
+
+    // Packing refs from main repo transitions the linked worktree to packed mode cleanly.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fixture.git(&main_repo, &["pack-refs", "--all"]);
+    assert_eq!(
+        fixture.build(&wt_dir, false, &hostile_env),
+        format!("0.4.0 ({c2})")
+    );
+    assert_eq!(
+        fixture.build(&wt_dir, true, &hostile_env),
+        format!("0.4.0 ({c2})")
+    );
+
+    // Committing in the packed linked worktree updates version cleanly.
+    let c3 = fixture.commit(&wt_dir, "c3\n", "c3");
+    assert_eq!(
+        fixture.build(&wt_dir, false, &hostile_env),
+        format!("0.4.0 ({c3})")
+    );
+    assert_eq!(
+        fixture.build(&wt_dir, true, &hostile_env),
+        format!("0.4.0 ({c3})")
+    );
+    assert_eq!(
+        fixture.git(&foreign, &["rev-parse", "--short", "HEAD"]),
+        foreign_sha
+    );
+
+    // Outside git (source archive) and nested inside a foreign git checkout emit bare version.
+    let archive_fixture = BuildVersionFixture::new();
+    let archive_dir = archive_fixture._scratch.path().join("archive");
+    BuildVersionFixture::write_crate(&archive_dir);
+    assert_eq!(archive_fixture.build(&archive_dir, false, &[]), "0.4.0");
+    assert_eq!(archive_fixture.build(&archive_dir, true, &[]), "0.4.0");
+
+    let nested_fixture = BuildVersionFixture::new();
+    let outer = nested_fixture._scratch.path().join("outer");
+    let nested = outer.join("nested-crate");
+    std::fs::create_dir_all(&outer).unwrap();
+    nested_fixture.git(&outer, &["init", "-q", "-b", "main"]);
+    common::git_fixture::assert_repo(&nested_fixture.home, &outer);
+    nested_fixture.commit(&outer, "outer\n", "outer");
+    BuildVersionFixture::write_crate(&nested);
+    assert_eq!(nested_fixture.build(&nested, false, &[]), "0.4.0");
+    assert_eq!(nested_fixture.build(&nested, true, &[]), "0.4.0");
+
+    // Reftable backend, when the host git supports it (Git 2.45+).
+    let reftable_fixture = BuildVersionFixture::new();
+    let rt_repo = reftable_fixture._scratch.path().join("reftable-repo");
+    BuildVersionFixture::write_crate(&rt_repo);
+    let init = common::git_fixture::command(&reftable_fixture.home, &rt_repo)
+        .args(["init", "-q", "--ref-format=reftable", "-b", "main"])
+        .output()
+        .unwrap();
+    if init.status.success() {
+        common::git_fixture::assert_repo(&reftable_fixture.home, &rt_repo);
+        reftable_fixture.git(&rt_repo, &["add", "Cargo.toml", "build.rs", "src/main.rs"]);
+        let rc1 = reftable_fixture.commit(&rt_repo, "r1\n", "r1");
+        assert_eq!(
+            reftable_fixture.build(&rt_repo, false, &[]),
+            format!("0.4.0 ({rc1})")
+        );
+        assert_eq!(
+            reftable_fixture.build(&rt_repo, true, &[]),
+            format!("0.4.0 ({rc1})")
+        );
+        let rc2 = reftable_fixture.commit(&rt_repo, "r2\n", "r2");
+        assert_eq!(
+            reftable_fixture.build(&rt_repo, false, &[]),
+            format!("0.4.0 ({rc2})")
+        );
+        assert_eq!(
+            reftable_fixture.build(&rt_repo, true, &[]),
+            format!("0.4.0 ({rc2})")
+        );
+    }
+}
+
 #[test]
 fn cli_vocabulary_help_version_usage() {
     let mut env = TestEnv::new();
