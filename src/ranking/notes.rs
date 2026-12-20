@@ -15,42 +15,15 @@ pub(super) fn prose(text: &str) -> Option<&str> {
         || text
             .strip_prefix("completed; next due ")
             .is_some_and(crate::repo::is_iso_date)
-        || ledger(text)
+        || crate::attachments::parse_ledger_note(text).is_some()
     {
         return None;
     }
     Some(park_step(text).unwrap_or(text))
 }
 
-fn filename(name: &str) -> bool {
-    (1..=128).contains(&name.len())
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-}
-
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn ledger(text: &str) -> bool {
-    if let Some((name, reason)) = text
-        .strip_prefix("detached: ")
-        .and_then(|s| s.split_once(": "))
-    {
-        return filename(name) && !reason.is_empty();
-    }
-    let Some((name, rest)) = text
-        .strip_prefix("attached: ")
-        .and_then(|s| s.split_once(" ("))
-    else {
-        return false;
-    };
-    let Some((size, suffix)) = rest.split_once(" bytes)") else {
-        return false;
-    };
-    filename(name) && digits(size) && (suffix.is_empty() || suffix.starts_with(": "))
 }
 
 fn park_step(text: &str) -> Option<&str> {
@@ -115,9 +88,6 @@ fn omit_only_whole_markers() {
         "archived-notes: x",
         "multipart: x",
         "blob: x",
-        "attached: a (0 bytes)",
-        "attached: _-a.b (123 bytes): caption",
-        "detached: x.txt: reason",
     ] {
         assert_eq!(prose(text), None, "{text}");
     }
@@ -126,12 +96,49 @@ fn omit_only_whole_markers() {
         "created branch",
         "completed; next due 2023-02-29",
         "completed; next due 0000-01-01",
-        "attached: .file (1 bytes)",
-        "attached: a (1 bytes) please",
-        "detached: x: ",
-        "attached: a/b (2 bytes)",
         "retained:idea",
     ] {
+        assert_eq!(prose(text), Some(text));
+    }
+}
+
+#[test]
+fn ledger_events_stay_out_of_search() {
+    let longest = "a".repeat(128);
+    let attach = "attached: _-a.b (123 bytes): caption: (3 bytes)\nsecond line";
+    for text in [
+        "attached: a (0 bytes)",
+        "attached: _-a.b (123 bytes): caption",
+        "detached: x.txt: reason",
+        attach,
+        "detached: _-a.b: replaced:\nwrong file",
+        attach,
+        &format!("attached: {longest} (1 bytes)"),
+    ] {
+        assert!(
+            crate::attachments::parse_ledger_note(text).is_some(),
+            "{text}"
+        );
+        assert_eq!(prose(text), None, "{text}");
+    }
+}
+
+#[test]
+fn ledger_lookalikes_stay_searchable() {
+    for text in [
+        "attached: .file (1 bytes)",
+        "attached: a/b (2 bytes)",
+        &format!("attached: {} (1 bytes)", "a".repeat(129)),
+        "attached: a ( bytes)",
+        "attached: a (２ bytes)",
+        "attached: a (1 bytes) please",
+        "detached: x: ",
+        "detached: x",
+    ] {
+        assert!(
+            crate::attachments::parse_ledger_note(text).is_none(),
+            "{text}"
+        );
         assert_eq!(prose(text), Some(text));
     }
 }
