@@ -2305,7 +2305,7 @@ mod tests {
             ("GIT_COMMITTER_NAME", "t".into()),
             ("GIT_COMMITTER_EMAIL", "t@t".into()),
         ];
-        for key in ["GIT_CEILING_DIRECTORIES", "TMPDIR"] {
+        for key in ["GIT_CEILING_DIRECTORIES", "TMPDIR", "RUST_MIN_STACK"] {
             if let Some(value) = std::env::var_os(key) {
                 vars.push((key, value));
             }

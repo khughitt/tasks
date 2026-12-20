@@ -19,7 +19,10 @@ tt := "python3 tools/tt"
 # Every test command first stops git discovery at the temp directory, so a stray `.git`
 # in $TMPDIR (some host process leaves an empty one) cannot fail the fixtures' temp
 # projects; tests that set their own ceiling still override it.
-test_env := "ceiling=$(realpath -e -- \"${TMPDIR:-/tmp}\") && GIT_CEILING_DIRECTORIES=$ceiling"
+# The unoptimized clap parser can exhaust a 2 MiB test thread. Give tests 8 MiB
+# by default, including in CI. Re-exec fixtures that parse the CLI must pass
+# RUST_MIN_STACK through their environment allowlists.
+test_env := "ceiling=$(realpath -e -- \"${TMPDIR:-/tmp}\") && GIT_CEILING_DIRECTORIES=$ceiling RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}"
 fast_cmd := test_env + " cargo test --no-fail-fast"
 test_cmd := test_env + " cargo test --no-fail-fast -- --include-ignored"
 check_hygiene_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check"

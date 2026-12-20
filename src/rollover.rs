@@ -132,7 +132,7 @@ fn run_child(case: &Calendar, home: &Path, project: &Path) -> String {
             CHILD,
             format!("{} {} {}", case.event, case.reference, case.defer()),
         );
-    for key in ["GIT_CEILING_DIRECTORIES", "TMPDIR"] {
+    for key in ["GIT_CEILING_DIRECTORIES", "TMPDIR", "RUST_MIN_STACK"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }

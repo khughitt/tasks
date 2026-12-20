@@ -25,9 +25,3 @@ pulldown-cmark = { version = "0.13", default-features = false }
 [dev-dependencies]
 assert_cmd = "2"
 tempfile = "3"
-
-# Unoptimized clap-derive `augment_subcommands` needs a ~1.4 MiB stack frame, which leaves
-# in-process tests on the 2 MiB test thread no headroom (tasks-ffc138). opt-level 1 shares
-# stack slots and cuts it to well under 0.5 MiB.
-[profile.dev.package.tasks]
-opt-level = 1

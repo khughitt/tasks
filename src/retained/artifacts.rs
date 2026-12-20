@@ -825,6 +825,9 @@ mod tests {
                 "TASKS_ARTIFACTS_CHILD_ARGS",
                 serde_json::to_string(argv).unwrap(),
             );
+        if let Some(stack) = std::env::var_os("RUST_MIN_STACK") {
+            cmd.env("RUST_MIN_STACK", stack);
+        }
         if inject_cleanup_error {
             cmd.env("TASKS_ARTIFACTS_CHILD_INJECT_CLEANUP_ERR", "1");
         }

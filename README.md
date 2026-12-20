@@ -166,8 +166,9 @@ This repository's local `tasks check` hygiene requires those private records.
 For development run `just setup`, then focused checks through
 `just test-one <name>` or `just test-one --test cli <name>`, and
 `just check-hygiene` before committing. `just ci-check-hygiene` is the portable
-subset for a public clone. Never invoke cargo test directly: recipes isolate
-Git fixtures and record timing. A registered pre-release checkout skips routine
+subset for a public clone. Always use the test recipes. They isolate Git
+fixtures, record timing and default `RUST_MIN_STACK` to 8 MiB for the
+unoptimized CLI parser. A registered pre-release checkout skips routine
 broad test runs by default; `check-code` runs at every stage. A valid `.tt.toml`
 at the checkout's Git top level overrides stage policy. Unregistered clones run
 broad checks by default. Use
