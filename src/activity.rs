@@ -20,11 +20,33 @@ use crate::style::Activity;
 const HALF_LIFE_DAYS: f64 = 5.0;
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
-/// Combined direct and 1-hop neighborhood activity for every task in a captured scan,
+/// A task's own activity and the activity one hop away, each rounded separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ActivityParts {
+    pub(crate) direct: Activity,
+    pub(crate) neighbor: Activity,
+}
+
+impl ActivityParts {
+    fn from_units(direct: f64, neighbor: f64) -> Self {
+        Self {
+            direct: Activity::from_unit(direct),
+            neighbor: Activity::from_unit(neighbor),
+        }
+    }
+
+    /// The larger byte. `Activity::from_unit` is monotone, so this equals rounding the
+    /// larger unit value.
+    fn combined(self) -> Activity {
+        Activity(self.direct.0.max(self.neighbor.0))
+    }
+}
+
+/// Direct and 1-hop neighborhood activity for every task in a captured scan,
 /// keyed by canonical `TaskId`.
 #[derive(Debug, Clone, Default)]
 pub struct ActivityIndex {
-    scores: HashMap<TaskId, Activity>,
+    scores: HashMap<TaskId, ActivityParts>,
 }
 
 impl ActivityIndex {
@@ -100,7 +122,7 @@ impl ActivityIndex {
         for (u, task) in all.iter().enumerate() {
             let canonical = registry.canonical_id(&task.id);
             if task.status == Status::Moved {
-                scores.insert(canonical, Activity::COLD);
+                scores.insert(canonical, ActivityParts::from_units(0.0, 0.0));
                 continue;
             }
             let mut top3 = Top3::default();
@@ -159,8 +181,7 @@ impl ActivityIndex {
 
             let [y1, y2, y3] = top3.0;
             let a_neighbor = (y1 + 0.25 * (y2 + y3)).min(0.75);
-            let a = direct[u].max(a_neighbor);
-            scores.insert(canonical, Activity::from_unit(a));
+            scores.insert(canonical, ActivityParts::from_units(direct[u], a_neighbor));
         }
 
         Self { scores }
@@ -170,13 +191,19 @@ impl ActivityIndex {
     /// and inserts any canonical task IDs not already present in `self`.
     pub fn extend_scan(&mut self, all: &[Task], registry: &Registry, now: OffsetDateTime) {
         let other = Self::of_scan(all, registry, now);
-        for (id, activity) in other.scores {
-            self.scores.entry(id).or_insert(activity);
+        for (id, parts) in other.scores {
+            self.scores.entry(id).or_insert(parts);
         }
     }
 
-    pub fn get(&self, id: &TaskId) -> Option<Activity> {
+    /// Both components for a canonical `id`; `None` when the scan did not hold it.
+    pub(crate) fn parts(&self, id: &TaskId) -> Option<ActivityParts> {
         self.scores.get(id).copied()
+    }
+
+    /// The stronger of the two components for a canonical `id`.
+    pub fn get(&self, id: &TaskId) -> Option<Activity> {
+        self.parts(id).map(ActivityParts::combined)
     }
 
     pub fn get_id(&self, id: &str) -> Option<Activity> {
@@ -449,6 +476,129 @@ mod tests {
         .unwrap()
     }
 
+    /// The stored direct and neighbor bytes of a scanned task.
+    fn pair(index: &ActivityIndex, id: &TaskId) -> (u8, u8) {
+        let parts = index.parts(id).expect("scanned task has parts");
+        (parts.direct.0, parts.neighbor.0)
+    }
+
+    const HOT_AT: &str = "2026-12-19T12:00:00Z";
+    const COLD_AT: &str = "2026-06-01T00:00:00Z";
+
+    #[test]
+    fn activity_parts_keep_one_hop_and_scalar() {
+        let now = parse_time(HOT_AT);
+        let mut a = make_task("sci-000001", COLD_AT, HOT_AT);
+        a.status = Status::Done;
+        a.closed = Some(HOT_AT.into());
+        let mut b = make_task("sci-000002", COLD_AT, COLD_AT);
+        b.depends = vec![a.id.clone()];
+        let mut c = make_task("sci-000003", COLD_AT, COLD_AT);
+        c.depends = vec![b.id.clone()];
+        let scan = [a.clone(), b.clone(), c.clone()];
+        let index = ActivityIndex::of_scan(&scan, &Registry::default(), now);
+
+        // C is two hops from A: B's neighborhood heat never travels on.
+        assert_eq!(
+            [&a, &b, &c].map(|task| pair(&index, &task.id)),
+            [(255, 0), (0, 140), (0, 0)]
+        );
+        assert_eq!(index.get(&b.id), Some(Activity(140)));
+        assert_eq!(index.get_id(&b.id.to_string()), index.get(&b.id));
+        // A cold task is present, a task outside the scan is absent.
+        assert_eq!(index.get(&c.id), Some(Activity::COLD));
+        let absent = TaskId::parse("sci-999999").unwrap();
+        assert_eq!(index.parts(&absent), None);
+        assert_eq!(index.get(&absent), None);
+        assert_eq!(index.get_id("bad"), None);
+    }
+
+    #[test]
+    fn activity_parts_round_after_reduction() {
+        let check = |d: f64, n: f64| {
+            let p = ActivityParts::from_units(d, n);
+            assert_eq!(
+                (p.direct, p.neighbor),
+                (Activity::from_unit(d), Activity::from_unit(n)),
+                "parts of ({d}, {n})"
+            );
+            assert_eq!(
+                p.combined(),
+                Activity::from_unit(d.max(n)),
+                "combined ({d}, {n})"
+            );
+        };
+        check(0.0, 0.0);
+        for k in 0..=254u8 {
+            let edge = (f64::from(k) + 0.5) / 255.0;
+            let (below, above) = (edge - 1e-9, edge + 1e-9);
+            assert_eq!(ActivityParts::from_units(below, 0.0).direct, Activity(k));
+            assert_eq!(
+                ActivityParts::from_units(above, 0.0).direct,
+                Activity(k + 1)
+            );
+            for x in [below, edge, above] {
+                let n = x.min(0.75);
+                check(x, 0.0);
+                check(0.0, n);
+                check(n, n);
+                // Mixed strengths, with each channel the stronger one in turn.
+                check(x, n / 2.0);
+                check(x / 2.0, n);
+                // The two channels straddling the same boundary.
+                check(below, above.min(0.75));
+                check(above, below.min(0.75));
+            }
+        }
+    }
+
+    #[test]
+    fn activity_parts_count_each_link_once_and_cap_the_neighborhood() {
+        let now = parse_time(HOT_AT);
+        let registry = Registry::default();
+        let id = |n: u32| TaskId::parse(&format!("sci-{n:06}")).unwrap();
+        let hot = |n: u32| make_task(&id(n).to_string(), HOT_AT, HOT_AT);
+        let cold = |n: u32| make_task(&id(n).to_string(), COLD_AT, COLD_AT);
+
+        // A repeated prerequisite and a self-link add nothing to 0.55 -> 140.
+        let mut repeated = cold(2);
+        repeated.depends = vec![id(1), id(1), id(2)];
+        let index = ActivityIndex::of_scan(&[hot(1), repeated], &registry, now);
+        assert_eq!(pair(&index, &id(2)), (0, 140));
+
+        // A hot task naming itself in every link is not its own neighbor.
+        let mut own = hot(1);
+        own.parent = Some(id(1));
+        own.depends = vec![id(1)];
+        own.related = vec![id(1)];
+        own.wake_on = vec![id(1)];
+        let index = ActivityIndex::of_scan(&[own], &registry, now);
+        assert_eq!(pair(&index, &id(1)), (255, 0));
+
+        // Three hot prerequisites: 0.55 * 1.5 = 0.825, capped at 0.75 -> 191.
+        let mut capped = cold(4);
+        capped.depends = vec![id(1), id(2), id(3)];
+        let index = ActivityIndex::of_scan(&[hot(1), hot(2), hot(3), capped], &registry, now);
+        assert_eq!(pair(&index, &id(4)), (0, 191));
+
+        // One endpoint named by both `related` and `wake_on` counts once: 0.35 -> 89.
+        let mut linked = cold(2);
+        linked.related = vec![id(1)];
+        linked.wake_on = vec![id(1)];
+        let index = ActivityIndex::of_scan(&[hot(1), linked], &registry, now);
+        assert_eq!(pair(&index, &id(2)), (0, 89));
+
+        // A hot goal warms its sole cold child by 0.45 -> 115. A hot lane does not.
+        for (lane, expected) in [(false, (0, 115)), (true, (0, 0))] {
+            let mut parent = hot(1);
+            parent.lane = lane;
+            let mut child = cold(2);
+            child.parent = Some(id(1));
+            let index = ActivityIndex::of_scan(&[parent, child], &registry, now);
+            assert_eq!(pair(&index, &id(2)), expected, "lane: {lane}");
+        }
+    }
+
     #[test]
     fn direct_score_is_monotonically_non_increasing_across_day_and_midnight_boundaries() {
         // Case 1: two authored work notes 12h apart on the same UTC date (02:00Z and 14:00Z).
@@ -696,6 +846,24 @@ mod tests {
         // Links to out-of-scan tombstone and cycle receive 0 neighborhood heat.
         assert_eq!(index.get_id("sci-000006"), Some(Activity::COLD));
         assert_eq!(index.get_id("sci-000009"), Some(Activity::COLD));
+
+        // Moved records keep a cold pair despite fresh stamps. The alias passes its heat on as
+        // neighborhood activity only, and missing or cyclic targets pass on none.
+        let parts = |id: &str| pair(&index, &TaskId::parse(id).unwrap());
+        for moved in [
+            "sci-000001",
+            "sci-000002",
+            "sci-000005",
+            "sci-000007",
+            "sci-000008",
+        ] {
+            assert_eq!(parts(moved), (0, 0), "{moved}");
+        }
+        assert_eq!(parts("sci-000004"), (0, 140));
+        assert_eq!(parts("sci-000006"), (0, 0));
+        assert_eq!(parts("sci-000009"), (0, 0));
+        // Entries are keyed by canonical ID, so the retired spelling has none.
+        assert_eq!(index.parts(&TaskId::parse("old-000001").unwrap()), None);
     }
 
     #[test]
@@ -754,6 +922,19 @@ mod tests {
             index.get_id("sci-000200"),
             Some(Activity::from_unit(expected_lane))
         );
+
+        // All of that heat is neighborhood activity. A hot child keeps its own direct byte
+        // beside what its three hot siblings add.
+        let parts = |id: &str| pair(&index, &TaskId::parse(id).unwrap());
+        let sibling_byte = Activity::from_unit(expected_sib).0;
+        assert_eq!(parts("sci-000100"), (0, 191));
+        assert_eq!(parts("sci-000020"), (0, sibling_byte));
+        assert_eq!(parts("sci-000001"), (255, sibling_byte));
+        assert_eq!(parts("sci-000040"), (0, 0));
+        assert_eq!(
+            parts("sci-000200"),
+            (0, Activity::from_unit(expected_lane).0)
+        );
     }
 
     #[test]
@@ -769,6 +950,16 @@ mod tests {
         index.extend_scan(&[future, extra], &registry, now);
         assert_eq!(index.get_id("sci-000001"), Some(Activity::COLD));
         assert_eq!(index.get_id("sci-000002"), Some(Activity::HOT));
+
+        // A conflicting extension replaces neither byte of the first pair.
+        let hot = make_task("sci-000003", "2026-11-08T12:00:00Z", "2026-11-08T12:00:00Z");
+        let mut warmed = make_task("sci-000004", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+        warmed.depends = vec![hot.id.clone()];
+        let conflicting = make_task("sci-000004", "2026-11-08T12:00:00Z", "2026-11-08T12:00:00Z");
+        let mut index = ActivityIndex::of_scan(&[hot, warmed.clone()], &registry, now);
+        index.extend_scan(&[conflicting], &registry, now);
+        assert_eq!(pair(&index, &warmed.id), (0, 140));
+        assert_eq!(index.get(&warmed.id), Some(Activity(140)));
     }
 
     #[test]
