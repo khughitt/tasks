@@ -1023,6 +1023,7 @@ summary = "Dependency graph as mermaid or dot"
 options = [
   { names = ["--format"], value = "enum", values = ["mermaid", "dot"], default = "mermaid" },
   { shared = "all", value = "none" },
+  { names = ["--activity"], value = "none" },
 ]
 
 [[cli.tasks.commands]]
@@ -1243,6 +1244,15 @@ path = ["hidden"]
 summary = "list hidden photos"
 verb = "list"
 exception = "noun command on a wallpaper remote whose verbs are the navigation; see the design"
+
+[[cli.walictl.commands]]
+path = ["private"]
+summary = "toggle (or --add/--remove) a photo's private mark"
+args = [{ name = "photo-id", value = "string", required = false }]
+options = [
+  { names = ["--add"], value = "none" },
+  { names = ["--remove"], value = "none" },
+]
 
 [[cli.walictl.commands]]
 path = ["neighbors"]

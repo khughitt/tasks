@@ -252,7 +252,19 @@ These are selection constraints, not permission to perform a host operation.
 
 Use `list`, `search`, `show`, `tree`, `dep`, `tags` and `sample` to inspect and
 organize records. `graph --format mermaid` or `dot` renders dependency edges in
-work order. Read commands do not acquire claims or perform lifecycle transitions.
+work order, plain by default. Passing `--activity` adds static activity styling
+to both Mermaid and DOT exports without changing task selection, ordering or
+scalar JSON views: stronger fill and label text (bold at the top band) show
+recent direct work on the task, while a heavier outline (`#626262` at width 1, 3
+or 5) shows activity one hop away. Scores run once over the full local scan
+before hiding closed tasks, so a heavy outline can come from a hidden closed
+prerequisite or a non-dependency neighbor (`parent`, children, siblings,
+`related`, `wake_on`). Uncolored projects fall back to neutral `#808080`. JSON
+keeps the `GraphOut` envelope with styled source in `text`; pretty output prints
+the same source without terminal control codes (`tasks --pretty graph --activity
+> graph.mmd`). Styled Mermaid source over 50,000 UTF-16 units appends a warning
+advising `--format dot` for large graphs while keeping the full source. Read
+commands do not acquire claims or perform lifecycle transitions.
 
 Use `tasks tags` to see how many selected tasks carry each tag. It counts open
 tasks by default.

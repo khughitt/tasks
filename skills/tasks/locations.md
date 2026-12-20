@@ -51,6 +51,17 @@ controls apply; stored IDs are unchanged. JSON carries the color as lowercase
 `goals` rows (omitted when unset or unreachable, and by `resolve` with a warning when a config cannot
 be read): read it there, never from config files.
 
+`tasks graph` is plain by default. `tasks graph --activity` exports static
+Mermaid or DOT styling in both JSON `text` and `--pretty` output (for example
+`tasks --pretty graph --activity > graph.mmd`) without terminal escapes, theme
+queries or selection changes: fill and label ink (bold at the top band) reflect
+direct activity using the project color (falling back to `#808080` when unset),
+and `#626262` border width (1, 3 or 5) reflects one-hop neighborhood activity
+scored across the full local scan before filtering, so hidden closed
+prerequisites and non-dependency links (`parent`, children, siblings, `related`,
+`wake_on`) can still thicken a border. Styled Mermaid above 50,000 UTF-16 units
+warns to use `--format dot` for large graphs while returning the complete source.
+
 ## Project locations
 
 `tasks identity refresh [<prefix>...]` writes each entry's snapshot from its
