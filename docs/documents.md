@@ -90,7 +90,9 @@ Targets are normalized repo-relative files/directories (no trailing slash),
 references are unsupported. Whitespace, quote or backslash requires double
 quoting with only `\"` and `\\` escapes. Changed inputs/context must exist locally
 or be attached; outputs may be pending. External shape is validated without
-fetching for ordinary ref-entry validation.
+fetching for ordinary ref-entry validation. Saving a new or changed external
+reference (any relation) whose scheme has no `[docs.schemes]` entry on this host
+still succeeds and warns in `warnings` without running a provider.
 
 For a document the task reads and revises in place, use one required output:
 

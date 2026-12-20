@@ -2126,3 +2126,249 @@ fn an_undeclared_multipart_attachment_is_listed_once_by_its_logical_name() {
         .collect();
     assert_eq!(references, ["files:big.md"], "{v}");
 }
+
+#[test]
+fn add_and_edit_warn_on_unconfigured_external_ref_schemes_only_when_new_or_changed() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    write_doc(&dir, "docs/plans/x:y.md", "local colon path\n");
+    let config = env.home.path().join(".config/tasks/config.toml");
+
+    // `add` with all three relations (including two entries sharing one unconfigured scheme
+    // and a quoted target containing whitespace) plus a local later-colon path and a files: output.
+    let added = env.json(
+        &dir,
+        &[
+            "add",
+            "External refs",
+            "--tldr",
+            "test external ref warnings",
+            "--ref",
+            "ctx (context): git:records/abc/a.md",
+            "--ref",
+            r#"quoted (context): "git:records/abc/with space.md""#,
+            "--ref",
+            "inp (input, required): file:/tmp/cap.toml",
+            "--ref",
+            "out (output): records:ops/b.md",
+            "--ref",
+            "local (input): docs/plans/x:y.md",
+            "--ref",
+            "att (output): files:report.md",
+        ],
+    );
+    let id = id_of(added.clone());
+    assert_eq!(added["action"], "created", "{added}");
+    assert!(added["at"].is_string(), "{added}");
+    assert_eq!(added.as_object().unwrap().len(), 4, "{added}");
+    let expected_add = vec![
+        format!(
+            "{id}: reference ctx git:records/abc/a.md: {}: [docs.schemes] has no git; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+        format!(
+            "{id}: reference quoted git:records/abc/with space.md: {}: [docs.schemes] has no git; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+        format!(
+            "{id}: reference inp file:/tmp/cap.toml: {}: [docs.schemes] has no file; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+        format!(
+            "{id}: reference out records:ops/b.md: {}: [docs.schemes] has no records; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+    ];
+    let add_warnings: Vec<&str> = added["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    assert_eq!(add_warnings, expected_add, "{added}");
+
+    // Unrelated edit on a task holding unconfigured external references emits no warnings.
+    let unrelated = env.json(&dir, &["edit", &id, "-p", "1"]);
+    assert_eq!(unrelated["id"], id);
+    assert_eq!(unrelated.as_object().unwrap().len(), 2, "{unrelated}");
+    assert_eq!(unrelated["warnings"], serde_json::json!([]), "{unrelated}");
+
+    // Editing one reference (changing relation/target), renaming a handle, and adding
+    // another warns only for the new or changed entries, not for unchanged existing ones
+    // or a files: attachment.
+    write_doc(&dir, "shot.png", "png");
+    env.json(&dir, &["attach", &id, "shot.png"]);
+    let edited = env.json(
+        &dir,
+        &[
+            "edit",
+            &id,
+            "--rm-ref",
+            "quoted",
+            "--ref",
+            r#"renamed (context): "git:records/abc/with space.md""#,
+            "--ref",
+            "out (input, required): records:ops/b.md",
+            "--ref",
+            "added (output): custom:item-1",
+            "--ref",
+            "shot (input): files:shot.png",
+        ],
+    );
+    let expected_edit = vec![
+        format!(
+            "{id}: reference out records:ops/b.md: {}: [docs.schemes] has no records; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+        format!(
+            "{id}: reference renamed git:records/abc/with space.md: {}: [docs.schemes] has no git; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+        format!(
+            "{id}: reference added custom:item-1: {}: [docs.schemes] has no custom; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        ),
+    ];
+    let edit_warnings: Vec<&str> = edited["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    assert_eq!(edit_warnings, expected_edit, "{edited}");
+
+    // Editor saves warn when adding an unconfigured reference and stay silent on unrelated edits.
+    let editor_add = common::editor_script(
+        env.home.path(),
+        "sed -i '/^- added /a - ed (context): ext:from-editor' \"$1\"",
+    );
+    let out = env
+        .cmd(&dir)
+        .env("EDITOR", editor_add)
+        .args(["edit", &id, "--editor"])
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let editor_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        editor_json["warnings"],
+        serde_json::json!([format!(
+            "{id}: reference ed ext:from-editor: {}: [docs.schemes] has no ext; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        )]),
+        "{editor_json}"
+    );
+
+    let editor_unrelated = common::editor_script(
+        env.home.path(),
+        "sed -i 's/^priority: 1$/priority: 2/' \"$1\"",
+    );
+    let out = env
+        .cmd(&dir)
+        .env("EDITOR", editor_unrelated)
+        .args(["edit", &id, "--editor"])
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let editor_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        editor_json["warnings"],
+        serde_json::json!([]),
+        "{editor_json}"
+    );
+
+    // XDG_CONFIG_HOME overrides the reported host config path.
+    let custom_xdg = env.home.path().join("custom-xdg");
+    let out = env
+        .cmd(&dir)
+        .env("XDG_CONFIG_HOME", &custom_xdg)
+        .args(["edit", &id, "--ref", "xdg (output): bare:one"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let xdg_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        xdg_json["warnings"],
+        serde_json::json!([format!(
+            "{id}: reference xdg bare:one: {}: [docs.schemes] has no bare; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            custom_xdg.join("tasks/config.toml").display()
+        )]),
+        "{xdg_json}"
+    );
+
+    // Validation failure with an unconfigured external reference fails cleanly and writes nothing.
+    let before = env.read(&dir, &format!("tasks/{id}.md"));
+    let out = env
+        .cmd(&dir)
+        .args([
+            "edit",
+            &id,
+            "--ref",
+            "dup (input): bare:one",
+            "--body",
+            "See [ref:missing].",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "ref_duplicate", "{error}");
+    assert_eq!(env.read(&dir, &format!("tasks/{id}.md")), before);
+}
+
+#[test]
+fn configured_external_ref_scheme_emits_no_warning_and_runs_no_provider() {
+    let mut env = TestEnv::new();
+    let dir = env.init("rf");
+    let docs = common::docs::DocFixture::new(&env, "stub body\n");
+    let config = env.home.path().join(".config/tasks/config.toml");
+
+    let added = env.json(
+        &dir,
+        &[
+            "add",
+            "Configured refs",
+            "--tldr",
+            "test configured scheme",
+            "--ref",
+            "inp (input, required): stub:doc-1",
+            "--ref",
+            "out (output): stub:doc-2",
+        ],
+    );
+    let id = id_of(added.clone());
+    assert_eq!(added["warnings"], serde_json::json!([]), "{added}");
+    assert!(
+        docs.calls().is_empty(),
+        "provider ran on add: {:?}",
+        docs.calls()
+    );
+
+    let edited = env.json(
+        &dir,
+        &[
+            "edit",
+            &id,
+            "--ref",
+            "ctx (context): stub:doc-3",
+            "--ref",
+            "missing (input): git:records/sha/file.md",
+        ],
+    );
+    assert_eq!(
+        edited["warnings"],
+        serde_json::json!([format!(
+            "{id}: reference missing git:records/sha/file.md: {}: [docs.schemes] has no git; a record may reference it, but this host cannot resolve it; `tasks doc` and `tasks check` cannot read it on this host",
+            config.display()
+        )]),
+        "{edited}"
+    );
+    assert!(
+        docs.calls().is_empty(),
+        "provider ran on edit: {:?}",
+        docs.calls()
+    );
+}

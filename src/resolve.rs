@@ -142,8 +142,9 @@ pub struct Resolver<'a> {
     pub registry: &'a Registry,
     /// Asked of git once, and only when a document is absent from the records directory.
     main: OnceCell<Option<PathBuf>>,
-    /// One line per document read from the main checkout, for the caller's warnings.
-    from_main: RefCell<Vec<String>>,
+    /// One line per resolver warning (main-checkout reads, unconfigured external reference
+    /// schemes), for the caller's warnings.
+    warnings: RefCell<Vec<String>>,
     host: &'a crate::config::HostConfig,
     docs: RefCell<HashMap<String, DocRead>>,
     fetch_budget: Option<Duration>,
@@ -161,7 +162,7 @@ impl<'a> Resolver<'a> {
             project,
             registry,
             main: OnceCell::new(),
-            from_main: RefCell::new(Vec::new()),
+            warnings: RefCell::new(Vec::new()),
             host,
             docs: RefCell::new(HashMap::new()),
             fetch_budget: None,
@@ -285,32 +286,49 @@ impl<'a> Resolver<'a> {
         })
     }
 
+    fn push_warning(&self, line: String) {
+        let mut warnings = self.warnings.borrow_mut();
+        if !warnings.contains(&line) {
+            warnings.push(line);
+        }
+    }
+
     fn note_main(&self, kind: DocKind, rel: &str, root: &Path) {
-        let line = format!(
+        self.push_warning(format!(
             "{} {rel} is not in this checkout; read from the main checkout at {}",
             kind.name(),
             root.display()
-        );
-        let mut from_main = self.from_main.borrow_mut();
-        if !from_main.contains(&line) {
-            from_main.push(line);
-        }
+        ));
     }
 
     pub fn note_main_entry(&self, handle: &str, rel: &str, root: &Path) {
-        let line = format!(
+        self.push_warning(format!(
             "reference {handle} {rel} is not in this checkout; read from the main checkout at {}",
             root.display()
-        );
-        let mut from_main = self.from_main.borrow_mut();
-        if !from_main.contains(&line) {
-            from_main.push(line);
-        }
+        ));
     }
 
-    /// The warnings for documents read from the main checkout so far, once each.
+    pub(crate) fn note_missing_scheme_entry(
+        &self,
+        task_id: &TaskId,
+        handle: &str,
+        reference: &str,
+        scheme: &str,
+    ) -> Result<()> {
+        let detail = UnavailableCause::MissingScheme {
+            scheme: scheme.into(),
+            config: crate::config::HostConfig::path()?,
+        }
+        .detail();
+        self.push_warning(format!(
+            "{task_id}: reference {handle} {reference}: {detail}; `tasks doc` and `tasks check` cannot read it on this host"
+        ));
+        Ok(())
+    }
+
+    /// The warnings recorded by this resolver so far, once each.
     pub fn take_warnings(&self) -> Vec<String> {
-        self.from_main.take()
+        self.warnings.take()
     }
 
     /// A bare name is searched for in this checkout's roots and, only when none matches
