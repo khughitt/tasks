@@ -397,6 +397,126 @@ ready-basis history; actions preserve blocked scopes. Terminal replay checks
 immutable directives/publications without rehashing current payloads; a new
 observation needs fresh bases.
 
+### Recovering a changed-payload transfer refusal
+
+`TransferRequest` has no `preserved_previous` field: transfers preserve the
+sender's verified byte version and refuse after intent when a selected item's
+current bytes differ from its pinned prior version.
+
+When the refusal happens **before `sender_released` commits** and the original
+bytes are not restored in place, recover in this order:
+
+1. **Reconcile the pending transfer** (`tasks retained reconcile <sender>
+   --request <reconcile.json>`). Pass a structured `operation` object with the
+   pending transfer's `coordinator` and `operation_id` (not the printed
+   `<coordinator>/<operation_id>` shorthand), a fresh 32-hex
+   `reconciliation_id`, and fresh participant `inputs` copied from
+   `tasks retained state` (coordinator first):
+
+```json
+{
+  "version": 1,
+  "operation": {
+    "coordinator": "sci-000001",
+    "operation_id": "00000000000000000000000000000001"
+  },
+  "reconciliation_id": "00000000000000000000000000000002",
+  "inputs": [
+    {
+      "task": "sci-000001",
+      "basis": {
+        "project": "sci",
+        "layout": "detached",
+        "records_subdir": "sci",
+        "commit": "1111111111111111111111111111111111111111",
+        "task_path": "sci/tasks/sci-000001.md",
+        "retained_ref": "refs/heads/main"
+      }
+    },
+    {
+      "task": "sci-000002",
+      "basis": {
+        "project": "sci",
+        "layout": "detached",
+        "records_subdir": "sci",
+        "commit": "1111111111111111111111111111111111111111",
+        "task_path": "sci/tasks/sci-000002.md",
+        "retained_ref": "refs/heads/main"
+      }
+    }
+  ],
+  "reason": "Abandon pre-release transfer after local scratch edits"
+}
+```
+
+2. **Checkpoint the sender with `preserved_previous`** (`tasks retained
+   checkpoint <sender> --request <checkpoint.json>`). Copy the sender's fresh
+   `basis` from `tasks retained state <sender>`, and supply `preserved_previous`
+   naming the item `identity`, a `directory` locator for the prior member tree,
+   and the pinned prior `attachment` (or `git`) manifest locator with its
+   explicit `basis` and `sha256`. When a directory update is purely additive
+   (every member in the pinned prior manifest still matches in place and only
+   new members were added), the `directory` locator's `path` may name the same
+   member root instead of a separate copy:
+
+```json
+{
+  "version": 1,
+  "operation_id": "00000000000000000000000000000003",
+  "host": "workstation",
+  "inputs": [
+    {
+      "task": "sci-000001",
+      "basis": {
+        "project": "sci",
+        "layout": "detached",
+        "records_subdir": "sci",
+        "commit": "2222222222222222222222222222222222222222",
+        "task_path": "sci/tasks/sci-000001.md",
+        "retained_ref": "refs/heads/main"
+      }
+    }
+  ],
+  "preserved_previous": [
+    {
+      "identity": {
+        "host": "workstation",
+        "kind": "scratch",
+        "path": "$WORK_ROOT/sci/sci-000001/workspace"
+      },
+      "artifact": {
+        "type": "directory",
+        "host": "workstation",
+        "path": "$WORK_ROOT/sci/sci-000001/workspace-prior",
+        "manifest": {
+          "type": "attachment",
+          "task": "sci-000001",
+          "name": "retained-manifest-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "basis": {
+            "project": "sci",
+            "layout": "detached",
+            "records_subdir": "sci",
+            "commit": "0000000000000000000000000000000000000000",
+            "task_path": "sci/tasks/sci-000001.md",
+            "retained_ref": "refs/heads/main"
+          },
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  ]
+}
+```
+
+3. **Start a fresh transfer** (`tasks retained transfer <from> <to> --request
+   <transfer.json>`) using a new 32-hex `operation_id` and fresh participant
+   bases from `tasks retained state`.
+
+This route applies only **before** `sender_released` commits. Once
+`sender_released` has committed, reconciliation is refused: do not reconcile;
+retry the original immutable transfer request unchanged to publish only the
+missing final receipts.
+
 ## Source-bound history repair and historical manifest adoption
 
 Historical malformed `retained:` item notes can be repaired without rewriting

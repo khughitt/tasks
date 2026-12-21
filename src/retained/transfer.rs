@@ -199,19 +199,66 @@ fn preflight(
     }
     Ok(())
 }
+fn describe_item(record: &RetentionRecord) -> String {
+    format!(
+        "(host {:?}, kind {:?}, path {:?})",
+        record.host, record.kind, record.path
+    )
+}
+fn pending_transfer_suffix(key: &OperationKey, released: bool, incomplete_suffix: &str) -> String {
+    if released {
+        format!(
+            "; transfer {}/{} remains pending after committed sender release (reconciliation is forbidden; retry the original request to publish missing receipts; see docs/retention.md){incomplete_suffix}",
+            key.coordinator, key.operation_id
+        )
+    } else {
+        format!(
+            "; transfer {}/{} remains pending before release (retry the original request after restoring exact evidence, or run tasks retained reconcile with operation {{\"coordinator\":\"{}\",\"operation_id\":\"{}\"}} and fresh participant bases; see docs/retention.md){incomplete_suffix}",
+            key.coordinator, key.operation_id, key.coordinator, key.operation_id
+        )
+    }
+}
 fn observations(
     ctx: &mut OperationCtx,
     id: &TaskId,
     records: &[RetentionRecord],
 ) -> Result<Vec<verify::Observation>> {
     let project = ctx.project(id).clone();
-    records.iter().map(|record| {
-        let observation=verify::inspect_history(&project,&ctx.tasks[id],record,None,&mut ctx.metrics)?;
-        if observation.record.verification!="verified" {return Err(Error::RetainedHistoryBlocked(format!("Transfer evidence remains unknown: {}",observation.record.verification_action.as_deref().unwrap_or("inspect exact bytes"))));}
-        // Transfers preserve the verified version and cannot authorize an unexplained replacement.
-        if record.verification=="verified" && record.kind!="worktree" && record.sha256!=observation.record.sha256 {return Err(invalid("transfer source changed from its verified byte version; repair it by checkpoint first"));}
-        Ok(observation)
-    }).collect()
+    records
+        .iter()
+        .map(|record| {
+            let observation =
+                verify::inspect_history(&project, &ctx.tasks[id], record, None, &mut ctx.metrics)?;
+            if observation.record.verification != "verified" {
+                let item = describe_item(record);
+                let action = observation
+                    .record
+                    .verification_action
+                    .as_deref()
+                    .unwrap_or("inspect exact bytes");
+                let recovery = if action.contains("changed payload requires preserved prior bytes")
+                {
+                    "; TransferRequest has no preserved_previous field — follow docs/retention.md: reconcile this pending transfer before release, checkpoint the sender with preserved_previous, then start a fresh transfer"
+                } else {
+                    ""
+                };
+                return Err(Error::RetainedHistoryBlocked(format!(
+                    "Transfer evidence remains unknown: {item} on {id}: {action}{recovery}"
+                )));
+            }
+            // Transfers preserve the verified version and cannot authorize an unexplained replacement.
+            if record.verification == "verified"
+                && record.kind != "worktree"
+                && record.sha256 != observation.record.sha256
+            {
+                let item = describe_item(record);
+                return Err(invalid(format!(
+                    "transfer source {item} on {id} changed from its verified byte version; TransferRequest has no preserved_previous field — follow docs/retention.md: reconcile before release, checkpoint the sender with preserved_previous, then start a fresh transfer"
+                )));
+            }
+            Ok(observation)
+        })
+        .collect()
 }
 fn receiver(
     ctx: &mut OperationCtx,
@@ -461,6 +508,15 @@ fn incomplete(
         .count() as u64
         + 1;
     let at = crate::time::after(&ctx.tasks[from].task.updated)?;
+    let action = if prior.phase == "sender_released" {
+        format!(
+            "{error}; sender release already committed — reconciliation is forbidden; retry the original request to publish missing receipts (see docs/retention.md)"
+        )
+    } else {
+        format!(
+            "{error}; restore exact evidence and retry the original request, or reconcile custody without release before sender release (see docs/retention.md)"
+        )
+    };
     let note = publish::receipt(
         ctx,
         binding,
@@ -469,9 +525,7 @@ fn incomplete(
             attempt,
             previous_phase: prior.phase,
             checkpoint: None,
-            action: format!(
-                "{error}; restore exact evidence and retry the original request, or reconcile custody without release"
-            ),
+            action,
         }),
         &at,
     )?;
@@ -558,10 +612,11 @@ pub fn run(
                 .err()
                 .map(|e| format!("; incomplete receipt failed: {e}"))
                 .unwrap_or_default();
-            Err(error.with_suffix(&format!(
-                "; transfer {}/{} remains pending{suffix}",
-                ctx.key.coordinator, ctx.key.operation_id
-            )))
+            let released = phase(&ctx, &from, "sender_released")
+                .ok()
+                .flatten()
+                .is_some_and(|(index, _)| committed(&mut ctx, &from, index).unwrap_or(false));
+            Err(error.with_suffix(&pending_transfer_suffix(&ctx.key, released, &suffix)))
         }
     }
 }
@@ -582,6 +637,34 @@ mod tests {
         assert_eq!(
             release_at("2026-11-03T00:00:00Z", &["2100-01-01T00:00:02Z".into()]).unwrap(),
             "2100-01-01T00:00:03Z"
+        );
+    }
+    #[test]
+    fn retained_transfer_pending_suffix_distinguishes_release_state() {
+        let key = OperationKey {
+            coordinator: "sci-000001".into(),
+            operation_id: "00000000000000000000000000000001".into(),
+        };
+        let pre = pending_transfer_suffix(&key, false, "");
+        assert!(
+            pre.contains("remains pending before release")
+                && pre.contains(
+                    "{\"coordinator\":\"sci-000001\",\"operation_id\":\"00000000000000000000000000000001\"}"
+                )
+                && pre.contains("tasks retained reconcile")
+                && pre.contains("docs/retention.md")
+                && !pre.contains('\n'),
+            "unexpected pre-release suffix: {pre}"
+        );
+        let post = pending_transfer_suffix(&key, true, "");
+        assert!(
+            post.contains("remains pending after committed sender release")
+                && post.contains("reconciliation is forbidden")
+                && post.contains("retry the original request")
+                && post.contains("docs/retention.md")
+                && !post.contains("tasks retained reconcile")
+                && !post.contains('\n'),
+            "unexpected post-release suffix: {post}"
         );
     }
 }

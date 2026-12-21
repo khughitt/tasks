@@ -2059,3 +2059,182 @@ fn inspect_reports_digest_mismatch_for_corrupted_non_json_manifest() {
         );
     }
 }
+
+fn json_blocks_in_section(doc: &str, heading: &str) -> Vec<String> {
+    let start = doc
+        .find(heading)
+        .unwrap_or_else(|| panic!("missing heading {heading:?} in docs/retention.md"));
+    let rest = &doc[start + heading.len()..];
+    let end = rest.find("\n## ").unwrap_or(rest.len());
+    let section = &rest[..end];
+    let mut blocks = Vec::new();
+    let mut cursor = section;
+    while let Some(open) = cursor.find("```json\n") {
+        let after = &cursor[open + "```json\n".len()..];
+        let close = after
+            .find("\n```")
+            .expect("unclosed ```json block in docs/retention.md");
+        blocks.push(after[..close].to_string());
+        cursor = &after[close + "\n```".len()..];
+    }
+    blocks
+}
+
+#[test]
+fn retained_docs_recovery_examples_decode() {
+    let doc = include_str!("../../docs/retention.md");
+    let blocks = json_blocks_in_section(doc, "## Transfers and reconciliation");
+    assert!(
+        blocks.len() >= 2,
+        "expected ReconcileRequest and CheckpointRequest JSON examples under ## Transfers and reconciliation, found {}",
+        blocks.len()
+    );
+
+    let mut saw_reconcile = false;
+    let mut saw_checkpoint = false;
+    for block in &blocks {
+        let value = strict(block.as_bytes()).unwrap_or_else(|e| {
+            panic!("documented JSON example failed strict decode: {e}\n{block}")
+        });
+        if value.get("reconciliation_id").is_some() {
+            let req: ReconcileRequest = decode_request(block.as_bytes())
+                .unwrap_or_else(|e| panic!("ReconcileRequest decode failed: {e}\n{block}"));
+            req.validate()
+                .unwrap_or_else(|e| panic!("ReconcileRequest validate failed: {e}\n{block}"));
+            assert_eq!(
+                req.inputs.len(),
+                2,
+                "transfer reconcile example needs both participants"
+            );
+            assert_eq!(req.inputs[0].task, req.operation.coordinator);
+            saw_reconcile = true;
+        } else if value.get("preserved_previous").is_some() {
+            let req: CheckpointRequest = decode_request(block.as_bytes())
+                .unwrap_or_else(|e| panic!("CheckpointRequest decode failed: {e}\n{block}"));
+            req.validate()
+                .unwrap_or_else(|e| panic!("CheckpointRequest validate failed: {e}\n{block}"));
+            assert!(
+                !req.preserved_previous.is_empty(),
+                "checkpoint example must include preserved_previous"
+            );
+            let preservation = &req.preserved_previous[0];
+            assert_eq!(preservation.identity.kind, "scratch");
+            match &preservation.artifact {
+                ArtifactLocator::Directory { manifest, .. } => match manifest.as_ref() {
+                    ArtifactLocator::Attachment { basis, .. } => {
+                        assert!(
+                            basis.is_some(),
+                            "checkpoint preserved_previous manifest locator must pin an explicit basis"
+                        );
+                    }
+                    other => panic!("expected attachment manifest locator, got {other:?}"),
+                },
+                other => panic!("expected directory locator in preserved_previous, got {other:?}"),
+            }
+            saw_checkpoint = true;
+        }
+    }
+    assert!(saw_reconcile, "missing documented ReconcileRequest example");
+    assert!(
+        saw_checkpoint,
+        "missing documented CheckpointRequest preserved_previous example"
+    );
+}
+
+#[test]
+fn retained_changed_payload_missing_preservation_names_route() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+    std::fs::write(dir.path().join("tasks/.config.toml"), "prefix = \"sci\"\n").unwrap();
+    let project = crate::repo::Project::open(dir.path()).unwrap();
+    let scratch = dir.path().join("workspace");
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::write(scratch.join("ledger.md"), "v1").unwrap();
+    let initial =
+        super::verify::manifest(&scratch, &mut super::verify::Metrics::default()).unwrap();
+    let mpath = dir.path().join("manifest.json");
+    std::fs::write(&mpath, &initial.bytes).unwrap();
+    let scratch_rec = decode_record(
+        &json!({
+            "version": 1,
+            "host": crate::claims::hostname(),
+            "kind": "scratch",
+            "path": scratch.to_str().unwrap(),
+            "state": "kept",
+            "verification": "verified",
+            "purpose": "Plan workspace",
+            "next_owner": "task:sci-000001",
+            "cleanup_trigger": "Closeout",
+            "sha256": initial.sha256,
+            "manifest": mpath.to_str().unwrap(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(scratch.join("ledger.md"), "v2").unwrap();
+    let dir_obs = super::verify::inspect_with_task(
+        &project,
+        None,
+        &scratch_rec,
+        None,
+        Some(&mpath),
+        &mut super::verify::Metrics::default(),
+    )
+    .unwrap();
+    assert_eq!(dir_obs.record.verification, "unknown");
+    let dir_action = dir_obs.record.verification_action.as_deref().unwrap();
+    assert!(
+        !dir_action.contains('\n'),
+        "action must be single-line: {dir_action}"
+    );
+    assert!(
+        dir_action.contains("changed payload requires preserved prior bytes")
+            && dir_action.contains("preserved_previous")
+            && dir_action.contains("same root")
+            && dir_action.contains("docs/retention.md"),
+        "unexpected directory action: {dir_action}"
+    );
+
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, "v1").unwrap();
+    let file_sha = super::verify::sha(b"v1");
+    let file_rec = decode_record(
+        &json!({
+            "version": 1,
+            "host": crate::claims::hostname(),
+            "kind": "evidence",
+            "path": file.to_str().unwrap(),
+            "state": "kept",
+            "verification": "verified",
+            "purpose": "Report",
+            "next_owner": "task:sci-000001",
+            "cleanup_trigger": "Closeout",
+            "sha256": file_sha,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&file, "v2").unwrap();
+    let file_obs = super::verify::inspect_with_task(
+        &project,
+        None,
+        &file_rec,
+        None,
+        None,
+        &mut super::verify::Metrics::default(),
+    )
+    .unwrap();
+    assert_eq!(file_obs.record.verification, "unknown");
+    let file_action = file_obs.record.verification_action.as_deref().unwrap();
+    assert!(
+        !file_action.contains('\n'),
+        "action must be single-line: {file_action}"
+    );
+    assert!(
+        file_action.contains("changed payload requires preserved prior bytes")
+            && file_action.contains("preserved_previous")
+            && file_action.contains("git or attachment locator")
+            && file_action.contains("docs/retention.md"),
+        "unexpected file action: {file_action}"
+    );
+}

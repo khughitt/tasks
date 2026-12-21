@@ -167,8 +167,18 @@ both owned starts and participant-fresh input bases. Its strict request lists th
 sender identities and common receiving purpose/trigger. It leaves physical bytes
 and unselected independent identities in place. Receiver kept records commit
 before sender release, with full verification again at the release boundary.
-Receiver collisions refuse even with equal hashes. Retry the original immutable
-request after interruption; committed release needs only missing final receipts.
+Receiver collisions refuse even with equal hashes. `TransferRequest` has no
+`preserved_previous` field: if a selected item changed and the transfer refuses
+before `sender_released` commits, reconcile the pending transfer using the
+structured `operation` object (`{"coordinator": "...", "operation_id": "..."}`)
+and fresh participant bases, checkpoint the sender with `preserved_previous`
+(pointing a `directory` locator at a preserved prior tree — or the same root for
+an additive update whose prior manifest members still match in place — plus the
+pinned prior manifest), then start a fresh transfer (see
+[retained lifecycle](../../docs/retention.md#recovering-a-changed-payload-transfer-refusal)
+for validated request examples). Retry the original immutable request after
+interruption; once `sender_released` has committed, reconciliation is forbidden
+and retrying the original request publishes only the missing final receipts.
 A completed retry returns dated historical results, not current verification.
 `tasks retained reconcile <coordinator> --request <path>` explicitly ends an
 irrecoverable pending operation using a stable directive and fresh participant

@@ -4970,3 +4970,219 @@ fn corrupted_manifest_reports_digest_mismatch_and_pending_unsupported_manifest_r
         "expected clear diagnostic on reconcile, got: {rec_action}"
     );
 }
+
+#[test]
+fn retained_transfer_changed_directory_refusal_and_recovery() {
+    let f = checkpoint_fixture();
+    let to = f.json(&["add", "Receiver"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.json(&["start", &to]);
+
+    let tree = f.dir.join("plan-workspace");
+    let prior = f.dir.join("plan-workspace-prior");
+    for dir in [&tree, &prior] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("ledger.md"), "step 1\n").unwrap();
+    }
+    let cp1 = checkpoint(
+        &f,
+        &checkpoint_request(&f, 920, json!([declaration(&tree, "scratch")])),
+    );
+    assert_eq!(cp1["outcome"], "verified", "{cp1}");
+
+    let before = f.state();
+    let item = &before["items"][0];
+    let identity = item["identity"].clone();
+    let prior_manifest_name = std::path::Path::new(item["record"]["manifest"].as_str().unwrap())
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let prior_manifest_sha = item["record"]["sha256"].as_str().unwrap().to_string();
+    let prior_basis = before["basis"].clone();
+
+    // Edit the checkpointed scratch workspace in place before attempting transfer.
+    std::fs::write(tree.join("ledger.md"), "step 1\nstep 2\n").unwrap();
+
+    let op_id = format!("{:032x}", 921u64);
+    let tx_req = json!({
+        "version": 1,
+        "operation_id": op_id,
+        "host": host(),
+        "inputs": [
+            {"task": f.id, "basis": prior_basis},
+            {"task": to, "basis": f.json(&["retained", "state", &to])["basis"]}
+        ],
+        "items": [identity],
+        "purpose": "Transfer updated workspace",
+        "cleanup_trigger": "Closeout"
+    });
+    let tx_path = f.request("transfer-changed.json", &tx_req);
+    let out = f
+        .cmd()
+        .args([
+            "retained",
+            "transfer",
+            &f.id,
+            &to,
+            "--request",
+            tx_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "retained_history_blocked", "{err}");
+    let detail = err["error"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Transfer evidence remains unknown:")
+            && detail.contains(&host())
+            && detail.contains("scratch")
+            && detail.contains(tree.to_str().unwrap())
+            && detail.contains(&f.id)
+            && detail.contains("changed payload requires preserved prior bytes")
+            && detail.contains("preserved_previous")
+            && detail.contains("docs/retention.md")
+            && detail.contains("reconcile")
+            && detail.contains("checkpoint")
+            && detail.contains("fresh transfer")
+            && detail.contains(&format!(
+                "{{\"coordinator\":\"{}\",\"operation_id\":\"{}\"}}",
+                f.id, op_id
+            ))
+            && detail.contains("remains pending before release"),
+        "expected item identity, recovery steps, and structured operation key in detail, got: {detail}"
+    );
+    assert!(
+        !detail.contains('\n'),
+        "detail must stay single-line: {detail}"
+    );
+
+    // Incomplete receipt recorded cleanly on sender without corrupting state.
+    let pending_sender = f.state();
+    assert_eq!(pending_sender["complete"], true, "{pending_sender}");
+    let pending_receiver = f.json(&["retained", "state", &to]);
+    assert_eq!(pending_receiver["complete"], true, "{pending_receiver}");
+
+    // Step 1: Reconcile the irrecoverable pending transfer before release using structured operation key.
+    let rec_req = json!({
+        "version": 1,
+        "operation": {"coordinator": f.id, "operation_id": op_id},
+        "reconciliation_id": format!("{:032x}", 922u64),
+        "inputs": [
+            {"task": f.id, "basis": pending_sender["basis"]},
+            {"task": to, "basis": pending_receiver["basis"]}
+        ],
+        "reason": "Abandon pre-release transfer after local scratch edits"
+    });
+    let rec_path = f.request("reconcile-changed.json", &rec_req);
+    let rec_res = f.json(&[
+        "retained",
+        "reconcile",
+        &f.id,
+        "--request",
+        rec_path.to_str().unwrap(),
+    ]);
+    assert_eq!(rec_res["outcome"], "reconciled", "{rec_res}");
+
+    // Step 2: Checkpoint sender with preserved_previous pointing to prior directory and pinned prior manifest.
+    let mut cp2_req = checkpoint_request(&f, 923, json!([]));
+    cp2_req["preserved_previous"] = json!([{
+        "identity": identity,
+        "artifact": {
+            "type": "directory",
+            "host": host(),
+            "path": prior.to_str().unwrap(),
+            "manifest": {
+                "type": "attachment",
+                "task": f.id,
+                "name": prior_manifest_name,
+                "basis": prior_basis,
+                "sha256": prior_manifest_sha
+            }
+        }
+    }]);
+    let cp2 = checkpoint(&f, &cp2_req);
+    assert_eq!(cp2["outcome"], "verified", "{cp2}");
+    let updated_sha = f.state()["items"][0]["record"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(updated_sha, prior_manifest_sha);
+
+    // Step 3: Fresh transfer with a new operation_id and fresh participant bases.
+    let mut tx2_req = transfer_request(&f, &to);
+    tx2_req["operation_id"] = json!(format!("{:032x}", 924u64));
+    let tx2 = transfer(&f, &to, &tx2_req);
+    assert_eq!(tx2["outcome"], "transferred", "{tx2}");
+    assert_eq!(f.state()["items"][0]["record"]["state"], "released");
+    let recv_state = f.json(&["retained", "state", &to]);
+    assert_eq!(recv_state["items"][0]["record"]["verification"], "verified");
+    assert_eq!(recv_state["items"][0]["record"]["sha256"], updated_sha);
+}
+
+#[test]
+fn retained_checkpoint_additive_scratch_recovery_same_root() {
+    let f = checkpoint_fixture();
+    let tree = f.dir.join("additive-scratch");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join("initial.txt"), "unchanged").unwrap();
+
+    let cp1 = checkpoint(
+        &f,
+        &checkpoint_request(&f, 930, json!([declaration(&tree, "scratch")])),
+    );
+    assert_eq!(cp1["outcome"], "verified", "{cp1}");
+    let before = f.state();
+    let item = &before["items"][0];
+    let identity = item["identity"].clone();
+    let prior_manifest_name = std::path::Path::new(item["record"]["manifest"].as_str().unwrap())
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let prior_manifest_sha = item["record"]["sha256"].as_str().unwrap().to_string();
+    let prior_basis = before["basis"].clone();
+
+    // Add a new file while every earlier manifest member remains intact in place.
+    std::fs::write(tree.join("draft.txt"), "added later").unwrap();
+
+    let cp2 = checkpoint(&f, &checkpoint_request(&f, 931, json!([])));
+    assert_eq!(cp2["outcome"], "accounted_unknown", "{cp2}");
+    let action = cp2["actions"][0].as_str().unwrap();
+    assert!(
+        action.contains("changed payload requires preserved prior bytes")
+            && action.contains("preserved_previous")
+            && action.contains("same root")
+            && action.contains("docs/retention.md"),
+        "expected additive recovery hint in checkpoint action, got: {action}"
+    );
+
+    // Recovery checkpoint points preserved_previous at the same member root with the pinned prior manifest.
+    let mut cp3_req = checkpoint_request(&f, 932, json!([]));
+    cp3_req["preserved_previous"] = json!([{
+        "identity": identity,
+        "artifact": {
+            "type": "directory",
+            "host": host(),
+            "path": tree.to_str().unwrap(),
+            "manifest": {
+                "type": "attachment",
+                "task": f.id,
+                "name": prior_manifest_name,
+                "basis": prior_basis,
+                "sha256": prior_manifest_sha
+            }
+        }
+    }]);
+    let cp3 = checkpoint(&f, &cp3_req);
+    assert_eq!(cp3["outcome"], "verified", "{cp3}");
+    assert_ne!(
+        f.state()["items"][0]["record"]["sha256"],
+        prior_manifest_sha
+    );
+}

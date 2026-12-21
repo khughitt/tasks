@@ -786,6 +786,19 @@ fn previous(
         }
     }
 }
+fn missing_preservation_detail(previous_directory: bool) -> &'static str {
+    if previous_directory {
+        "changed payload requires preserved prior bytes; supply preserved_previous in a \
+         tasks retained checkpoint request with a directory locator for a preserved prior \
+         tree (or the same root when all prior manifest members still match in place) and \
+         the pinned prior manifest (see docs/retention.md)"
+    } else {
+        "changed payload requires preserved prior bytes; supply preserved_previous in a \
+         tasks retained checkpoint request with a pinned git or attachment locator for the \
+         prior bytes (see docs/retention.md)"
+    }
+}
+
 pub fn unknown(mut r: RetentionRecord, detail: impl std::fmt::Display) -> Observation {
     r.version = Some(1);
     r.state = "kept".into();
@@ -1043,7 +1056,7 @@ pub fn inspect_with_task(
                 project,
                 record,
                 preserved
-                    .ok_or_else(|| invalid("changed payload requires preserved prior bytes"))?,
+                    .ok_or_else(|| invalid(missing_preservation_detail(previous_directory)))?,
                 metrics,
             )?;
         }
