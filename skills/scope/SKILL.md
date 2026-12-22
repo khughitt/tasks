@@ -374,17 +374,18 @@ the handoff and audit note. Preserve every existing source; do not rewrite share
 incidentally. Research and design follow-ups are children of the cluster goal.
 
 Decide lanes yourself; the user overrides from the summary. A lane makes its subtree one
-stream: a live claim anywhere in it makes the rest of that subtree busy. Before creating
-a cluster goal, and for each existing goal the pass touches (reused, or the parent of a
-re-scoped member; no scan of the rest of the backlog), read `tasks -C <root> lanes` and
-apply these in order:
+stream: `tasks lanes` offers one pick from it at a time. It is not a lock: a live claim
+holds back only the claimed task and any step needing an exclusive resource it holds, and
+other steps stay eligible in `ready` and `next`. Before creating a cluster goal, and for
+each existing goal the pass touches (reused, or the parent of a re-scoped member; no scan
+of the rest of the backlog), read `tasks -C <root> lanes` and apply these in order:
 
 1. **An existing lane owns the work.** When a lane already covers the same subsystem,
    files or state, parent the new cluster goal, or a touched top-level goal, under that
    lane with `--parent <lane-id>`. It stays an ordinary goal: lanes cannot nest.
 2. **The lane test.** A top-level goal (`lane: false`, outside every lane) is a lane only
    when it has at least two open or blocked steps that share code or state closely
-   enough that one live claim should hold the rest. It is not a lane when it has at most
+   enough that they should be worked one at a time. It is not a lane when it has at most
    one open or blocked step left, is a finite closeout or audit batch, or is an umbrella
    whose children can run concurrently. A single-item cluster never gets `--lane`.
 3. **Act when the test clearly holds.** Create a new cluster goal with `--lane` and lead
