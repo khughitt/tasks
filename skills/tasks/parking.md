@@ -13,38 +13,46 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    the items, the frozen revision, the worktree and what you do when the answers are
    in. A `review` or `decision` park links one named decision for the phase. Reuse an
    existing park only if its artifact, phase, worktree and next step still match.
-   Then read `tasks claims --all-projects` and confirm that no `live: true` row has
-   your `session`, the value `tasks show <id>` gave under `claim` while you held it.
+   Then read `tasks claims --all-projects` and confirm that no `live: true` row is
+   yours. With `TASKS_SESSION` set, your rows have exactly that `session`. Otherwise
+   they have your harness's own session id (`CLAUDE_CODE_SESSION_ID`, or
+   `CODEX_THREAD_ID` for a Codex thread), bare or after a `<harness>:` prefix. Do not
+   compare with the session a park or note shows, which can be spelled differently.
    Park or finish any other claim of your own, parent and step tasks included, and
-   leave other sessions' claims alone. A failed read does not confirm the release.
-   Do all this before a native question tool too: it waits inside the turn, where no
-   stop hook can remind you.
+   leave other sessions' claims alone. A failed read, or not knowing your session id,
+   does not confirm the release. Do all this before a native question tool too: it
+   waits inside the turn, where no stop hook can remind you.
 2. **Save each answer before the next question**, in one call from the recorded worktree:
    `tasks note <id> "<evidence>" && tasks show <id>`. The note names the revision, the
    items answered, each verdict, anything the answer authorizes and the items left.
-   Answers given together share a note. In the result, check that the task is open,
-   the park is still this phase, no other session holds the claim and the revision
-   still applies. If the note failed, read the record before retrying so that you do
-   not duplicate it, and ask nothing further until the answer is saved. If another
-   session has started the task, stop and leave the claim with it; your note stands
-   as evidence only. For a reply that only asks a question, run `tasks show` and
-   answer without a note.
+   Answers given together share a note. When the reply completes a review round, add
+   its `review:` note in the same call, before `show`. In the result, check that the
+   task is open, the park is still this phase, no other session holds the claim and the
+   revision still applies. If any of these fails, ask no more items, leave the claim
+   and status as they are, and tell the user what changed; your note stands as evidence
+   about the revision it names. If the note failed, read the record before retrying so
+   that you do not duplicate it, and ask nothing further until the answer is saved. For
+   a reply that only asks a question, run `tasks show` and answer without a note.
 3. **Append evidence only.** Without a claim you may add notes that record answers,
-   decisions, observations and hand-written `review:` rounds. Everything else waits
-   for `tasks start`: editing files or task fields, flags that change review status,
+   decisions, observations and hand-written `review:` rounds. Apart from the re-park in
+   step 4, everything else waits for `tasks start`: editing files or task fields, flags that change review status,
    `gate:` notes, `tasks decision answer`, launching work, and anything that needs an
-   exclusive resource. A park releases exclusive holds, so a procedure that must keep
-   one between answers cannot run this way.
+   exclusive resource. On a flow task the gate commands write the human review rounds
+   after `start`, so save the verdicts as plain notes and write no `review:` note by
+   hand. A park releases exclusive holds, so a procedure that must keep one between
+   answers cannot run this way.
 4. **Take work back in the same turn.** When an answer makes the next action yours (it
    authorizes a fix, or it is the last one), save it, run `tasks start <id>` in the
    recorded worktree with the usual pickup checks, confirm the answer still applies,
    settle the phase's linked decision with `tasks decision answer`, and do the work.
    Do not end the turn by promising to continue or leave the task parked on the user.
-   If `start` refuses or the work is blocked, record the real blocker and who acts
-   next. Never use `--force` to keep the conversation going. A user who says stop,
-   wait or only answer is obeyed first.
+   If `start` refuses because another session holds the task, stop as in step 2. If it
+   refuses for another reason, or the work is blocked, run `tasks park` again with the
+   real blocker and who acts next, so the task leaves the user's queue unless the user
+   must clear the blocker. This re-park needs no claim. Never use `--force` to keep the
+   conversation going. A user who says stop, wait or only answer is obeyed first.
 5. **A fix ends the review round.** Before the fix, record the findings so far as round
-   n with verdict `revise`. Then start, fix, freeze the new revision and park for round
+   n with verdict `revise`. Start, fix, freeze the new revision and park for round
    n+1 with a new decision. The items left are reviewed against the new revision.
    Separate items of one unfinished review are not separate rounds.
 
