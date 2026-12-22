@@ -28,15 +28,17 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    items left. Answers given together share a note. When the reply completes a review
    round, add its `review:` note in the same call, before `show`. In the result, check
    that the task is open, the park is still this phase, no other session holds the claim
-   and the revision still applies. If one of the first three fails, ask no more items,
-   leave the claim and status as they are, and tell the user what changed; your note
-   stands as evidence about the revision it names. If only the revision changed, the
-   next action is yours: close the round as in step 5, take the work back as in step 4,
-   withdraw the phase's linked decision, freeze the new revision and park for the next
-   round. Tell the user what changed and ask only for the items it affects; other
-   answers still stand. If the note failed, read the record before retrying so that you
-   do not duplicate it, and ask nothing further until the answer is saved. For a reply
-   that only asks a question, run `tasks show` and answer without a note.
+   and the revision still applies. If the task is closed, parked for another phase or
+   claimed by another session, ask no more items, leave the claim and status as they
+   are, and tell the user what changed; your note stands as evidence about the revision
+   it names. If only the revision changed, the next action is yours: record the round as
+   `revise`, with or without findings, and run `tasks start <id>`. Withdraw the phase's
+   linked decision (`tasks decision withdraw`), freeze the new revision and park for the
+   next round with a new decision. Tell the user what changed. Ask for the items it
+   affects and those not yet answered; other answers still stand. If the note failed,
+   read the record before retrying so that you do not duplicate it, and ask nothing
+   further until the answer is saved. For a reply that only asks a question, run `tasks
+   show` and answer without a note.
 3. **Append evidence only.** Without a claim you may add notes that record answers,
    decisions, observations and hand-written `review:` rounds. Apart from the re-park in
    step 4, everything else waits for `tasks start`: editing files or task fields, flags
