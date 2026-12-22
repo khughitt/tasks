@@ -24,10 +24,10 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    can remind you.
 2. **Save each answer before the next question**, in one call from the recorded
    worktree: `tasks note <id> "<evidence>" && tasks show <id>`. The note names the
-   revision, the items answered, each verdict, anything the answer authorizes and the
-   items left. Answers given together share a note. When the reply completes a review
-   round, add its `review:` note in the same call, before `show`. In the result, check
-   that the task is open, the park is still this phase, no other session holds the claim
+   revision, the items answered, each verdict, anything the answer authorizes or puts on
+   hold and the items left. Answers given together share a note. When the reply completes
+   a review round, add its `review:` note in the same call, before `show`. In the result,
+   check that the task is open, the park is still this phase, no other session holds the claim
    and the revision still applies. If the task is closed, parked for another phase or
    claimed by another session, ask no more items, leave the claim and status as they
    are, and tell the user what changed; your note stands as evidence about the revision
@@ -70,9 +70,9 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    separate rounds.
 
 After an interruption or in a new session, rebuild the phase from the park and the
-notes and check the revision. If a saved answer already makes the next action yours, take
-the work back as in step 4. Otherwise ask only for what the record lacks. Silence, a
-timeout or a cancelled question is neither an answer nor an approval. The park holds no
+notes and check the revision. If a saved answer already makes the next action yours, and
+the user has not asked to wait, take the work back as in step 4. Otherwise ask only for
+what the record lacks. Silence, a timeout or a cancelled question is neither an answer nor an approval. The park holds no
 claim, so it never expires into one. Workers still follow
 [Worker handoff](claims.md#worker-handoff).
 
