@@ -57,7 +57,7 @@ tasks edit demo-abcdef --no-tldr
 Sourced `add` reuses a task whose title or long title equals either supplied
 title. Feedback recurrence compares both title fields and keeps the existing
 record's titles and tldr when it matches. `search` also matches long titles and tldrs.
-Pretty views never print it; `show` prints the tldr under the title in the
+Pretty views never print long titles; `show` prints the tldr under the title in the
 project's ID shade (dim without a project colour), and `goals` leaves it out (JSON
 keeps it). Writing either key moves the record to format 3
 ([task model](task-model.md#identity-and-physical-format)).
