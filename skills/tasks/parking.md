@@ -31,14 +31,16 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    and the revision still applies. If the task is closed, parked for another phase or
    claimed by another session, ask no more items, leave the claim and status as they
    are, and tell the user what changed; your note stands as evidence about the revision
-   it names. If only the revision changed, the next action is yours: record the round as
-   `revise`, with or without findings, and run `tasks start <id>`. Withdraw the phase's
-   linked decision (`tasks decision withdraw`), freeze the new revision and park for the
-   next round with a new decision. Tell the user what changed. Ask for the items it
-   affects and those not yet answered; other answers still stand. If the note failed,
-   read the record before retrying so that you do not duplicate it, and ask nothing
-   further until the answer is saved. For a reply that only asks a question, run `tasks
-   show` and answer without a note.
+   it names. If only the revision changed, the next action is yours. Record the round as
+   `revise`, with or without findings, unless this reply already completed it: a round
+   gets one note. Run `tasks start <id>`, withdraw the phase's linked decision (`tasks
+   decision withdraw`) and do any work the reply authorized that still applies. Then
+   freeze the new revision and park for the next round with a new decision. Tell the
+   user what changed. Ask for the items it affects and those not yet answered; other
+   answers still stand. If that leaves nothing to ask, do the remaining work instead of
+   parking. If the note failed, read the record before retrying so that you do not
+   duplicate it, and ask nothing further until the answer is saved. For a reply that
+   only asks a question, run `tasks show` and answer without a note.
 3. **Append evidence only.** Without a claim you may add notes that record answers,
    decisions, observations and hand-written `review:` rounds. Apart from the re-park in
    step 4, everything else waits for `tasks start`: editing files or task fields, flags
@@ -56,20 +58,22 @@ for the whole phase, not a `start` and `park` per item. Only execution needs a c
    refuses with `stale_copy`, follow that error's remedy first: `park` refuses in the
    same checkout too. If it refuses for another reason, or the work is blocked, run
    `tasks park` again with the real blocker and who acts next, so the task leaves the
-   user's queue unless the user must clear the blocker. This re-park needs no claim. The
-   linked decision stays in `tasks list --pending`, though the user has answered it, so
-   say in the next step that the next `start` settles it from the saved note. Never use
-   `--force` to keep the conversation going. A user who says stop, wait or only answer
-   is obeyed first.
+   user's queue unless the user must clear the blocker. This re-park needs no claim.
+   When `start` refused, the linked decision stays in `tasks list --pending`, though the
+   user has answered it, so say in the next step that the next `start` settles it from
+   the saved note. Never use `--force` to keep the conversation going. A user who says
+   stop, wait or only answer is obeyed first.
 5. **A fix ends the review round.** Before the fix, record the findings so far as round
    n with verdict `revise`. Start, fix, freeze the new revision and park for round n+1
-   with a new decision. The items left are reviewed against the new revision. Separate
-   items of one unfinished review are not separate rounds.
+   with a new decision. The items left, and any accepted item the fix affects, are
+   reviewed against the new revision. Separate items of one unfinished review are not
+   separate rounds.
 
 After an interruption or in a new session, rebuild the phase from the park and the
-notes, check the revision, and ask only for what the record lacks. Silence, a timeout
-or a cancelled question is neither an answer nor an approval. The park holds no claim,
-so it never expires into one. Workers still follow
+notes and check the revision. If a saved answer already makes the next action yours, take
+the work back as in step 4. Otherwise ask only for what the record lacks. Silence, a
+timeout or a cancelled question is neither an answer nor an approval. The park holds no
+claim, so it never expires into one. Workers still follow
 [Worker handoff](claims.md#worker-handoff).
 
 ## Dependency parks
