@@ -1,6 +1,58 @@
 # tasks: dependency, capability and quiet parks
 
-Part of the [tasks skill](SKILL.md). Read this file when `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note.
+Part of the [tasks skill](SKILL.md). Read this file when `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, write a quiet-run `run:` note, or take a user through several items or questions.
+
+## Parked discussion
+
+A parked task can still be discussed. When a user answers a bounded set of items
+(a review list, or a runbook they carry out) over one or more turns, use one park
+for the whole phase, not a `start` and `park` per item. Only execution needs a claim.
+
+1. **Release before the first question.** While claimed, save the artifact under
+   review and settle this session's other active work. Park once. The next step names
+   the items, the frozen revision, the worktree and what you do when the answers are
+   in. A `review` or `decision` park links one named decision for the phase. Reuse an
+   existing park only if its artifact, phase, worktree and next step still match.
+   Then read `tasks claims --all-projects` and confirm that no `live: true` row has
+   your `session`, the value `tasks show <id>` gave under `claim` while you held it.
+   Park or finish any other claim of your own, parent and step tasks included, and
+   leave other sessions' claims alone. A failed read does not confirm the release.
+   Do all this before a native question tool too: it waits inside the turn, where no
+   stop hook can remind you.
+2. **Save each answer before the next question**, in one call from the recorded worktree:
+   `tasks note <id> "<evidence>" && tasks show <id>`. The note names the revision, the
+   items answered, each verdict, anything the answer authorizes and the items left.
+   Answers given together share a note. In the result, check that the task is open,
+   the park is still this phase, no other session holds the claim and the revision
+   still applies. If the note failed, read the record before retrying so that you do
+   not duplicate it, and ask nothing further until the answer is saved. If another
+   session has started the task, stop and leave the claim with it; your note stands
+   as evidence only. For a reply that only asks a question, run `tasks show` and
+   answer without a note.
+3. **Append evidence only.** Without a claim you may add notes that record answers,
+   decisions, observations and hand-written `review:` rounds. Everything else waits
+   for `tasks start`: editing files or task fields, flags that change review status,
+   `gate:` notes, `tasks decision answer`, launching work, and anything that needs an
+   exclusive resource. A park releases exclusive holds, so a procedure that must keep
+   one between answers cannot run this way.
+4. **Take work back in the same turn.** When an answer makes the next action yours (it
+   authorizes a fix, or it is the last one), save it, run `tasks start <id>` in the
+   recorded worktree with the usual pickup checks, confirm the answer still applies,
+   settle the phase's linked decision with `tasks decision answer`, and do the work.
+   Do not end the turn by promising to continue or leave the task parked on the user.
+   If `start` refuses or the work is blocked, record the real blocker and who acts
+   next. Never use `--force` to keep the conversation going. A user who says stop,
+   wait or only answer is obeyed first.
+5. **A fix ends the review round.** Before the fix, record the findings so far as round
+   n with verdict `revise`. Then start, fix, freeze the new revision and park for round
+   n+1 with a new decision. The items left are reviewed against the new revision.
+   Separate items of one unfinished review are not separate rounds.
+
+After an interruption or in a new session, rebuild the phase from the park and the
+notes, check the revision, and ask only for what the record lacks. Silence, a timeout
+or a cancelled question is neither an answer nor an approval. The park holds no claim,
+so it never expires into one. Workers still follow
+[Worker handoff](claims.md#worker-handoff).
 
 ## Dependency parks
 
