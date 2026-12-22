@@ -1,5 +1,5 @@
 //! One selection over record fields for the read commands that filter
-//! (docs/user-guide.md). Repeats of one field widen (any of
+//! (docs/queries.md). Repeats of one field widen (any of
 //! them), except `--tag` and `--need` require every value and `--exclude-tag`
 //! rejects any match. Different fields narrow; each command keeps its own
 //! default status pool unless an explicit `--status` replaces it here.

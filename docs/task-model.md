@@ -3,7 +3,8 @@
 Type: data model; document types 1.
 The persisted task format and collection query model are currently unversioned;
 note-archive descriptors accept version 1. Related contracts are the
-[user guide](user-guide.md), [configuration](configuration.md),
+[user guide](user-guide.md), [queries](queries.md),
+[pretty output](pretty-output.md), [task lifetimes](decay.md), [configuration](configuration.md),
 [ownership](ownership.md), [project operations](project-operations.md),
 [documents](documents.md), [artifact integrity](attachments.md) and
 [retained custody](retention.md).
@@ -286,7 +287,7 @@ or equate task age with blocking duration.
 A decayed record has `status: dropped` and the tag `decayed`; every rule below
 reads that one predicate. On any other status the tag has no effect, and
 `edit --rm-tag decayed` removes it as an ordinary tag. `tasks decay --apply`
-([user guide](user-guide.md#task-lifetimes-and-decay)) is the only writer that adds
+([task lifetimes](decay.md)) is the only writer that adds
 the tag: `add --tag decayed`, `edit --tag decayed` and an editor save that adds it
 refuse with `reserved_tag`. A decay applies the drop's status effects (`closed` set;
 `defer`, `reviewed` and `reviewed_at` cleared), adds the tag and, in place of the
@@ -479,6 +480,26 @@ Arbitrary claim identities do not create native provenance. Occurrence
 `agy:`). Optional `root_session` is a codex key only with a CODEX_THREAD_ID
 harness pair; a differing CODEX_SESSION_ID supplies it. Relay claim support does
 not add other provenance source strings to this format.
+
+### Agent and model stamps
+
+Creation can stamp `--agent`/`TASKS_AGENT`; completion can stamp `TASKS_MODEL`.
+Inside a Codex tool call (`CODEX_THREAD_ID` set and nonempty, with no explicit
+`--agent`), `tasks` asks `relay model --harness codex --json` once per process
+(2 s deadline, 64 KiB stdout cap, stderr discarded) instead of trusting
+inherited `TASKS_AGENT`/`TASKS_MODEL`: a verified answer records
+`codex/<model>[@<effort>]` on creation and `<model>` on completion;
+`not-under-codex` naming another harness `H` reads `TASKS_AGENT`/`TASKS_MODEL`
+when `TASKS_AGENT`'s harness prefix matches `H`, and otherwise records bare `H`
+with warning `model unverified: other-harness`; any other outcome records bare
+`codex` and no completion `model`, warning `model unverified: no-harness`,
+`model unverified: <reason>` (including `unbound-call` and `earlier-turn`),
+`model resolver timeout`, `model resolver missing`, or `model resolver failed`
+without failing the write. Known limits of the resolver route: user TUI shell
+escapes take the latest turn's model; a shell kept from an earlier turn stamps
+bare `codex` (`earlier-turn`); other harnesses launched under Codex require a
+matching `TASKS_AGENT`; and sandbox reparenting resolves through call binding
+(`unbound-call`/`earlier-turn` when unbound).
 
 ## Follows links
 

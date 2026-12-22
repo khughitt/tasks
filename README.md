@@ -144,6 +144,9 @@ Color is opt-in for pretty output (prefixes, `show`/`next`, and multi-task views
 | --- | --- |
 | How do I choose and record work? | [User guide](docs/user-guide.md) |
 | How do session hooks report claims and halts? | [Hook protocol](docs/hooks.md) |
+| How do filters, time windows and search select tasks? | [Queries](docs/queries.md) |
+| What do pretty columns, symbols and colours mean? | [Pretty output](docs/pretty-output.md) |
+| When does an unattended task decay, and how is it revived? | [Task lifetimes](docs/decay.md) |
 | What is stored and returned? | [Task model](docs/task-model.md) |
 | Which words shaped this work? | [Intent citations](docs/intent.md) |
 | Which settings apply? | [Configuration](docs/configuration.md) |

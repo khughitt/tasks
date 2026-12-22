@@ -1,6 +1,6 @@
 //! Pretty `tasks blockers`: the root blockers as one table with labelled columns, then a
 //! footer that counts, explains the columns and states the scope, then the diagnostics.
-//! Folded rows, park steps and claims stay in JSON and `show` (docs/user-guide.md).
+//! Folded rows, park steps and claims stay in JSON and `show` (docs/pretty-output.md).
 
 use crate::blockers::CoverageMode;
 use crate::ellipsis::{Measure, clip};

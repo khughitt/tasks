@@ -53,12 +53,13 @@ A warning-free, verified commit of this record yields `committed` and its full
 a rejected handoff before claim mutation. Manual starts retain their usual JSON.
 
 Live or unverifiable foreign claims block work. `ready`, `next` and `prime` omit
-held choices and explain why. Exclusive needs and lanes also block other
-sessions' picks. A claim reserves the exclusive needs declared by that task's
-project; names share one namespace across registered projects on the host.
-An open halt in the registered checkout blocks lower-priority starts across
-worktrees. An explicit `start --force --reason "<why>"` records an override;
-it does not prove the displaced process stopped or make an unsafe action safe.
+held choices and explain why. Exclusive needs held by a claim also block other
+sessions' picks, and a lane whose own record is blocked pauses its subtree. A claim
+reserves the exclusive needs declared by that task's project; names share one
+namespace across registered projects on the host. An open halt in the registered
+checkout blocks lower-priority starts across worktrees. An explicit
+`start --force --reason "<why>"` records an override; it does not prove the
+displaced process stopped or make an unsafe action safe.
 
 The [session hook subscribers](hooks.md) report held claims at Stop and registered
 halts at SessionStart without changing claims or task records. Their replies carry

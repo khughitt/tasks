@@ -1,4 +1,4 @@
-//! The pretty `show` layout (docs/user-guide.md, "Goals, lanes and dependencies"): ruled
+//! The pretty `show` layout (docs/pretty-output.md, "Show sections"): ruled
 //! sections, aligned overview rows, and prose wrapped at a capped measure. `next`
 //! prints its task through the same renderer.
 
@@ -115,7 +115,7 @@ fn fill_hard_split(
     line.extend_from_slice(word);
 }
 
-/// Prose never runs wider than this, however wide the terminal (docs/user-guide.md).
+/// Prose never runs wider than this, however wide the terminal (docs/pretty-output.md).
 pub const MEASURE: usize = 100;
 
 pub fn render(o: &ShowFields, painter: &Painter, width: Option<usize>) -> String {
@@ -265,7 +265,7 @@ fn color(o: &ShowFields, id: &str) -> Option<Rgb> {
     crate::output::color_of(&o.project_colors, id)
 }
 
-/// Current contract (docs/user-guide.md, "Goals, lanes and dependencies"): one row per field with a value, in this
+/// Current contract (docs/pretty-output.md, "Show sections"): one row per field with a value, in this
 /// order, starting with the task id. Links (`parent`, `depends on`, `follows`, `wake on`, `related`, and a task `source`) are listed under `── links ──`
 /// instead.
 fn overview_rows(o: &ShowFields) -> Vec<(&'static str, Vec<Span>)> {
@@ -578,7 +578,7 @@ fn decisions(
     rendered
 }
 
-/// Current contract (docs/user-guide.md): each body line wraps on its own; list items hang; fenced and indented
+/// Current contract (docs/pretty-output.md): each body line wraps on its own; list items hang; fenced and indented
 /// lines, and blank ones, print verbatim; `#` lines are headings.
 fn description(body: &str, painter: &Painter, width: Option<usize>) -> String {
     let mut rendered = present::rule("description", painter, width.unwrap_or(MEASURE));

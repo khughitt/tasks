@@ -1,4 +1,4 @@
-//! The look of each task field, decided once (docs/user-guide.md). Views ask this module
+//! The look of each task field, decided once (docs/pretty-output.md). Views ask this module
 //! for a field's text and role, then pad and paint the result; none of them names a
 //! field's role itself, so a field reads the same in every view.
 

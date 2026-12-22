@@ -1,5 +1,5 @@
 //! Pretty tables: columns and rows of painted cells, laid out by comfy-table
-//! (docs/user-guide.md). Views paint; this module places.
+//! (docs/pretty-output.md). Views paint; this module places.
 
 use std::io::IsTerminal;
 
@@ -91,7 +91,7 @@ impl Row {
 }
 
 /// A lane or top-level goal title printed on its own line above its row
-/// (docs/user-guide.md). It sits outside comfy-table, which cannot measure scaled text;
+/// (docs/pretty-output.md). It sits outside comfy-table, which cannot measure scaled text;
 /// `render` indents it to the key column, clips it to the width, paints it bold in
 /// `color` and scales it for `role` when the painter has text sizing on. A scaled
 /// heading takes two rows: the second carries `rail`.

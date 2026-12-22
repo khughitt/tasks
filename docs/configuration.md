@@ -237,7 +237,7 @@ means no external providers. A configured command is executable host policy,
 not a command copied automatically from a task record.
 
 `[decay]` sets this host's lifetime for each task class used by `tasks decay`
-([task lifetimes](user-guide.md#task-lifetimes-and-decay)). Each key is optional and
+([task lifetimes](decay.md#lifetimes-and-attention)). Each key is optional and
 takes a positive `Nd` or `Nw` string, the grammar `every` uses (at most 36,500 days);
 an unset class keeps its built-in lifetime, shown above. `--lifetime
 <class>=<interval>` overrides a class for one run. Lifetimes are host-wide; a

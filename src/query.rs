@@ -345,7 +345,7 @@ pub fn sort_ready(tasks: &mut [Task]) {
     tasks.sort_by(ready_order);
 }
 
-/// The order `list --periodic` prints in (docs/user-guide.md): unanchored due-now first,
+/// The order `list --periodic` prints in (docs/queries.md): unanchored due-now first,
 /// then anchored records by due date ascending, then everything with no pending
 /// recurrence. Id breaks ties inside each group.
 pub(crate) fn periodic_order(a: &Task, b: &Task, now: OffsetDateTime) -> Ordering {
