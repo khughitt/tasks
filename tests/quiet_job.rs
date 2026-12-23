@@ -966,7 +966,10 @@ fn park_refuses_a_declaration_it_cannot_bind() {
     let fx = Fixture::new();
     let file = fx.file(&fx.shareable());
     let without = fx.refused(&["park", &fx.id, "run it", "--declaration", &file]);
-    assert!(without.contains("needs --reason quiet"), "{without}");
+    assert!(
+        without.contains("--declaration on park needs --reason quiet"),
+        "{without}"
+    );
     let neither = fx.refused(&["park", &fx.id, "run it", "--reason", "quiet"]);
     assert!(neither.contains("--declaration <file>"), "{neither}");
     let other = fx.refused_file(&fx.shareable().replace(&fx.id, "qj-ffffff"));
