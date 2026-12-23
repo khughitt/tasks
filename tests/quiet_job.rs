@@ -633,12 +633,23 @@ fn approval_row_in_each_state() {
         with(&|fx| {
             fx.park(&citing(fx, OTHER_DECISION, "plan.md", &plan));
         }),
+        with(&|fx| {
+            for (decision, text) in [
+                (DECISION, "an earlier job"),
+                (OTHER_DECISION, &fx.shareable()),
+            ] {
+                fx.approve(decision, "job.toml", &sha256(text));
+                fx.answer(decision, "--accept");
+            }
+            fx.park(&fx.shareable());
+        }),
     ];
     for fx in &fixtures {
         examples.both(fx);
     }
     let all = [
         "none",
+        "superseded",
         "unanswered",
         "direct",
         "uncited",
@@ -1077,6 +1088,93 @@ fn a_digest_approval_can_name_its_path_from_the_repository_top() {
     assert_eq!(states(&fx.check(), "approval"), ["pass/carried"]);
     fx.write("plan.md", "a revised plan");
     assert_eq!(states(&fx.check(), "approval"), ["fail/subject_changed"]);
+}
+
+#[test]
+fn a_later_valid_approval_of_the_same_document_supersedes_an_earlier_one() {
+    // The declaration approved, revised in place and approved again.
+    let fx = Fixture::new();
+    let first = fx.shareable();
+    let second = first.replace("want = 8", "want = 10");
+    fx.approve(DECISION, "job.toml", &sha256(&first));
+    fx.answer(DECISION, "--accept");
+    fx.park(&second);
+    assert_eq!(states(&fx.check(), "approval"), ["fail/uncited"]);
+    fx.approve(OTHER_DECISION, "job.toml", &sha256(&second));
+    let waiting = ["fail/uncited", "unknown/unanswered"];
+    assert_eq!(states(&fx.check(), "approval"), waiting);
+    fx.answer(OTHER_DECISION, "--accept");
+    let answer = fx.check();
+    let settled = ["not_applicable/superseded", "pass/direct"];
+    assert_eq!(states(&answer, "approval"), settled);
+    let row = rows(&answer, "approval")[0];
+    assert_eq!(row["superseded_by"], OTHER_DECISION);
+    assert_eq!(row["state"], "accepted");
+    // Only a later approval does it: going back to the first file brings neither back.
+    fx.park(&first);
+    let returned = ["pass/direct", "fail/uncited"];
+    assert_eq!(states(&fx.check(), "approval"), returned);
+
+    // A bound declaration is one document, though each revision's attachment is named by
+    // its digest.
+    let fx = Fixture::new();
+    for (decision, text) in [
+        (DECISION, &fx.shareable()),
+        (OTHER_DECISION, &{
+            fx.shareable().replace("want = 8", "want = 10")
+        }),
+    ] {
+        fx.park(text);
+        let bound = fx.bound();
+        let path = bound.strip_prefix(&fx.dir).unwrap().to_str().unwrap();
+        fx.approve(decision, path, &sha256(text));
+        fx.answer(decision, "--accept");
+    }
+    assert_eq!(states(&fx.check(), "approval"), settled);
+
+    // Another document's approval, or one that is not valid itself, supersedes nothing.
+    let fx = Fixture::new();
+    fx.approve(DECISION, "plan.md", &sha256("an earlier plan"));
+    fx.answer(DECISION, "--accept");
+    fx.approve(OTHER_DECISION, "job.toml", &sha256(fx.shareable()));
+    fx.answer(OTHER_DECISION, "--accept");
+    fx.park(&fx.shareable());
+    assert_eq!(
+        states(&fx.check(), "approval"),
+        ["fail/uncited", "pass/direct"]
+    );
+    let fx = Fixture::new();
+    for (decision, text) in [
+        (DECISION, "an earlier plan"),
+        (OTHER_DECISION, "a later plan"),
+    ] {
+        fx.approve(decision, "plan.md", &sha256(text));
+        fx.answer(decision, "--accept");
+    }
+    fx.park(&fx.shareable());
+    assert_eq!(
+        states(&fx.check(), "approval"),
+        ["fail/uncited", "fail/uncited"]
+    );
+}
+
+#[test]
+fn a_cited_approval_supersedes_by_when_it_was_accepted() {
+    // The approval opened first is accepted last, so it is the newer word.
+    let fx = Fixture::new();
+    fx.approve_commit(DECISION, "code", "plan.md", &fx.commit);
+    fx.write("plan.md", "a passing revision");
+    fx.git(&["commit", "-qam", "revise"]);
+    let revised = fx.git(&["rev-parse", "HEAD"]);
+    fx.approve_commit(OTHER_DECISION, "code", "plan.md", &revised);
+    fx.answer(OTHER_DECISION, "--accept");
+    fx.write("plan.md", PLAN);
+    fx.park(&citing_commit(&fx, "code", "plan.md", &fx.commit));
+    let waiting = ["unknown/unanswered", "fail/uncited"];
+    assert_eq!(states(&fx.check(), "approval"), waiting);
+    fx.answer(DECISION, "--accept");
+    let settled = ["pass/carried", "not_applicable/superseded"];
+    assert_eq!(states(&fx.check(), "approval"), settled);
 }
 
 #[test]

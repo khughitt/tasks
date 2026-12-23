@@ -6,8 +6,9 @@ use super::checks::{CheckKind, CheckRow, CheckStatus, Observed, Subject};
 use super::declaration::{Approval, Declaration, PinSubject};
 use crate::decisions::find_resolution;
 use crate::entries::{
-    CommitPinSubject, DecisionKind, DigestPinSubject, ResolutionOutcome, Subject as Pinned,
+    CommitPinSubject, DecisionKind, DigestPinSubject, Entry, ResolutionOutcome, Subject as Pinned,
 };
+use crate::model::Task;
 use crate::pin::file_sha256;
 use crate::repo::Project;
 use serde::Serialize;
@@ -41,6 +42,9 @@ pub struct ApprovalFacts {
     pub direct: bool,
     /// The declaration names it in `approval[]`.
     pub cited: bool,
+    /// The later approval of the same document that counts instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 type Verdict = (CheckStatus, &'static str, String);
@@ -63,7 +67,7 @@ pub(super) fn rows(
                 .map(|data| (entry, data))
         })
         .collect();
-    let mut rows = Vec::new();
+    let mut judged = Vec::new();
     for (entry, data) in &approvals {
         let resolution = find_resolution(subject.task, &entry.id);
         let state = match resolution.map(|(_, resolution)| resolution.outcome) {
@@ -87,12 +91,12 @@ pub(super) fn rows(
                 refused(state, &entry.subject, direct, citation, cited)
             }
         };
-        rows.push(CheckRow::new(
-            CheckKind::Approval,
-            status,
-            reason,
-            format!("{}: {detail}", entry.id),
-            Observed::Approval(ApprovalFacts {
+        judged.push(Judged {
+            verdict: (status, reason, detail),
+            accepted_at: (state == ApprovalState::Accepted)
+                .then(|| resolution.and_then(|(entry, _)| ledger_order(subject.task, entry)))
+                .flatten(),
+            facts: ApprovalFacts {
                 decision: entry.id.clone(),
                 state: Some(state),
                 subject: Some(entry.subject.clone()),
@@ -101,9 +105,24 @@ pub(super) fn rows(
                 answered_at: resolution.map(|(entry, _)| entry.at.clone()),
                 direct,
                 cited: citation.is_some(),
-            }),
-        ));
+                superseded_by: None,
+            },
+        });
     }
+    supersede(&mut judged);
+    let mut rows: Vec<CheckRow> = judged
+        .into_iter()
+        .map(|judged| {
+            let (status, reason, detail) = judged.verdict;
+            CheckRow::new(
+                CheckKind::Approval,
+                status,
+                reason,
+                format!("{}: {detail}", judged.facts.decision),
+                Observed::Approval(judged.facts),
+            )
+        })
+        .collect();
     for citation in cited {
         if !approvals
             .iter()
@@ -126,6 +145,7 @@ pub(super) fn rows(
                     answered_at: None,
                     direct: false,
                     cited: true,
+                    superseded_by: None,
                 }),
             ));
         }
@@ -140,6 +160,66 @@ pub(super) fn rows(
         ));
     }
     rows
+}
+
+struct Judged<'a> {
+    verdict: Verdict,
+    /// When it was accepted, in ledger order; `None` unless it was.
+    accepted_at: Option<(&'a str, usize)>,
+    facts: ApprovalFacts,
+}
+
+/// Timestamps have whole seconds, so the entry's place breaks a tie.
+fn ledger_order<'a>(task: &Task, entry: &'a Entry) -> Option<(&'a str, usize)> {
+    let index = task.entries.iter().position(|other| other.id == entry.id)?;
+    Some((entry.at.as_str(), index))
+}
+
+/// An accepted approval that no longer holds stops counting once a later accepted approval
+/// of the same document does hold: the newer acceptance is the user's newer word.
+fn supersede(judged: &mut [Judged<'_>]) {
+    let valid: Vec<_> = judged
+        .iter()
+        .filter(|judged| judged.verdict.0 == CheckStatus::Pass)
+        .filter_map(|judged| {
+            let document = document(judged.facts.subject.as_ref()?)?;
+            Some((judged.accepted_at?, document, judged.facts.decision.clone()))
+        })
+        .collect();
+    for earlier in judged.iter_mut().filter(|judged| judged.verdict.0.blocks()) {
+        let Some(accepted_at) = earlier.accepted_at else {
+            continue;
+        };
+        let own = earlier.facts.subject.as_ref().and_then(document);
+        let later = valid
+            .iter()
+            .find(|(at, document, _)| *at > accepted_at && Some(document) == own.as_ref());
+        if let Some((_, _, decision)) = later {
+            earlier.verdict = (
+                CheckStatus::NotApplicable,
+                "superseded",
+                format!("{decision} approved this document later"),
+            );
+            earlier.facts.superseded_by = Some(decision.clone());
+        }
+    }
+}
+
+/// What a pin is a revision of: its repository label, if it has one, and its path. Every
+/// revision of a bound declaration is one document, though its name carries its digest.
+fn document(pinned: &Pinned) -> Option<(Option<String>, String)> {
+    let (repo, path) = match pinned {
+        Pinned::CommitPin(pin) => (Some(pin.repo.clone()), &pin.path),
+        Pinned::DigestPin(pin) => (None, &pin.path),
+        _ => return None,
+    };
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let name = if super::binding::is_declaration_name(name) {
+        "quiet-job"
+    } else {
+        name
+    };
+    Some((repo, format!("{dir}/{name}")))
 }
 
 fn accepted(

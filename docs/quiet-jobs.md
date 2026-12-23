@@ -105,7 +105,7 @@ let a job through. Anything tasks could not read is `unknown`.
 | `check` | `pass` or `not_applicable` | `fail` | `unknown` |
 | --- | --- | --- | --- |
 | `declaration` | `bound` | `undeclared`, `attachment_missing`, `hash_changed`, `invalid`, `other_task` | `attachment_unreadable` |
-| `approval` | `direct`, `carried`, `declined_other`, `withdrawn`, `none` | `uncited`, `subject_mismatch`, `subject_changed`, `cited_not_accepted`, `declined`, `not_found` | `unanswered`, `no_declaration`, `subject_unreadable` |
+| `approval` | `direct`, `carried`, `superseded`, `declined_other`, `withdrawn`, `none` | `uncited`, `subject_mismatch`, `subject_changed`, `cited_not_accepted`, `declined`, `not_found` | `unanswered`, `no_declaration`, `subject_unreadable` |
 | `input` | `valid`, `none_declared` | `digest_changed`, `missing`, `not_a_file`, or a pin's reason | `unreadable`, `cwd_unreachable`, `no_declaration`, or a pin's reason |
 | `park_pin` | `valid`, `none_declared`, `not_parked` | a pin's reason | a pin's reason |
 | `claim` | `free`, `stale` | `held` | `unverifiable` |
@@ -118,7 +118,10 @@ and `worktree_changed` (`fail`) on a declared `HEAD` pin.
   `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
   it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
-  blocks however its path or label is spelled. tasks cannot tell whether
+  blocks however its path or label is spelled. `superseded` means a later accepted approval
+  of the same document, named in `superseded_by`, is `direct` or `carried`; the same document
+  is the same path and repository label, and all revisions of a bound declaration are one.
+  Later is by acceptance, not by when it was asked. tasks cannot tell whether
   the limits carried from that document are complete, nor read a condition in the answer.
 - `input`: an input of an `alternative` carries its name in `alternative` and counts only once
   that alternative is chosen. Pretty `quiet` leaves it out of the lines that say what blocks.

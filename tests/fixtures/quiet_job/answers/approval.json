@@ -168,6 +168,24 @@
       },
       "text": "Approve this?"
     },
+    "superseded": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: 00000000-0000-4000-8000-000000000002 approved this document later",
+      "direct": false,
+      "reason": "superseded",
+      "state": "accepted",
+      "status": "not_applicable",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "80aea5cf7fd8a90a7bcb68243d8b5544dfbb5d29adf7185eadf3b59f0dbd78ff"
+      },
+      "superseded_by": "00000000-0000-4000-8000-000000000002",
+      "text": "Approve this?"
+    },
     "unanswered": {
       "check": "approval",
       "cited": false,
@@ -385,6 +403,24 @@
         "path": "elsewhere.md",
         "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
       },
+      "text": "Approve this?"
+    },
+    "superseded": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: 00000000-0000-4000-8000-000000000002 approved this document later",
+      "direct": false,
+      "reason": "superseded",
+      "state": "accepted",
+      "status": "not_applicable",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "80aea5cf7fd8a90a7bcb68243d8b5544dfbb5d29adf7185eadf3b59f0dbd78ff"
+      },
+      "superseded_by": "00000000-0000-4000-8000-000000000002",
       "text": "Approve this?"
     },
     "unanswered": {

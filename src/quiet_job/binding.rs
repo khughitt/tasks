@@ -26,6 +26,15 @@ fn name_for(sha256: &str) -> String {
     format!("quiet-job-{}.toml", &sha256[..12])
 }
 
+/// Whether `name` is one `name_for` gives.
+pub(super) fn is_declaration_name(name: &str) -> bool {
+    name.strip_prefix("quiet-job-")
+        .and_then(|rest| rest.strip_suffix(".toml"))
+        .is_some_and(|hex| {
+            hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 fn note(name: &str, sha256: &str) -> String {
     format!("{NOTE_PREFIX} {name} sha256:{sha256}")
 }
@@ -172,6 +181,9 @@ mod tests {
         let sha256 = "ab".repeat(32);
         let name = name_for(&sha256);
         assert_eq!(name, "quiet-job-abababababab.toml");
+        assert!(is_declaration_name(&name));
+        assert!(!is_declaration_name("quiet-job-abababababab.toml.bak"));
+        assert!(!is_declaration_name("quiet-job-plan.toml"));
         assert_eq!(
             parse_note(&note(&name, &sha256)),
             Some((name.as_str(), sha256.as_str()))
