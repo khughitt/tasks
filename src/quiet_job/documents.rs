@@ -126,7 +126,7 @@ impl Documents<'_> {
             }
             let sha256 = copy?.ok_or("no place has it")?;
             let unchanged =
-                sha256 == approved.sha256 || stored_as(top, &pin.path, &approved.object);
+                sha256 == approved.sha256 || stored_as(top, &pin.path, &approved.object)?;
             return Ok(Copy {
                 base: top.clone(),
                 sha256,
@@ -254,21 +254,26 @@ fn committed_in(top: &Path, pin: &CommitPinSubject) -> Option<Stored> {
 
 /// Whether Git would store the file at `path` under `top` as `object`: line endings and
 /// filters can make the bytes it checked out differ from those it holds.
-fn stored_as(top: &Path, path: &str, object: &str) -> bool {
-    let Ok(copy) = top.join(path).canonicalize() else {
-        return false;
-    };
+fn stored_as(top: &Path, path: &str, object: &str) -> Result<bool, Unread> {
+    let copy = top.join(path);
+    let unread = |why: String| format!("Git could not compare {}: {why}", copy.display());
+    let copy = copy
+        .canonicalize()
+        .map_err(|error| unread(error.to_string()))?;
     // Attributes go by the file's own path, not by that of a link to it.
     let Some(own) = below(&copy, top) else {
-        return false;
+        return Ok(false);
     };
     let mut command = git(top, &["hash-object"]);
     let mut attributes = std::ffi::OsString::from("--path=");
     attributes.push(own);
-    let output = command.arg(attributes).arg("--").arg(copy).output();
-    output.is_ok_and(|output| {
-        output.status.success() && output.stdout.trim_ascii_end() == object.as_bytes()
-    })
+    let output = command.arg(attributes).arg("--").arg(&copy).output();
+    let output = output.map_err(|error| unread(error.to_string()))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(unread(said.trim_end().to_string()));
+    }
+    Ok(output.stdout.trim_ascii_end() == object.as_bytes())
 }
 
 /// Whether `top` is known to be another repository than the one at `holder`, whose

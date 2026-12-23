@@ -137,7 +137,8 @@ copy alone decides:
 
 1. the checkout that holds `cwd`, then one around it, such as the worktree a submodule is in;
    outside Git, `cwd` and then each directory above it, up to the project's own if it is in
-   one, so a stray file of that name above a scratch directory is compared too;
+   one, so a stray file of that name above a scratch directory is compared too. In a project
+   outside Git a digest is looked for in the project's own directory before these;
 2. the project's own checkout;
 3. the project's records;
 4. for a commit, the repository its `repo` label names: an absolute path, or a registered
@@ -157,7 +158,7 @@ and a later approval by commit does not supersede it.
 
 For a commit, a copy also counts as unchanged when Git would store it as the approved file, so
 line endings and filters that a checkout applies do not matter; asking runs a `clean` filter
-the checkout configures. A stored symbolic link is followed inside its repository, and one that
+the checkout configures, and one that cannot run makes the answer `subject_unreadable`. A stored symbolic link is followed inside its repository, and one that
 leads out of it is `subject_unreadable`. A digest is always of the bytes on disk.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
@@ -176,13 +177,16 @@ every check.
 
 Known gaps: no row judges whether carried limits are complete, a new untracked file does not
 change a `HEAD` pin, a document missing from the job's checkout is judged by the project's own
-copy, and an attachment moved to a blob store reads as `attachment_missing`. Two more concern
+copy, and an attachment moved to a blob store reads as `attachment_missing`. Three more concern
 cited documents:
 
 - A tree whose history was started again (an export given its own `git init`, an orphan branch)
   shares no commit with the project, so for an approval by commit its own differing copy is
   passed over as another project's. Nothing in Git tells the two apart. The row's `detail` then
   names the other place.
+- An export without Git unpacked inside a checkout, such as an ignored `build/` of the project,
+  is judged by that checkout: its own differing copy can be passed over, and the `detail` names
+  the place read. Unpack it outside any checkout to have its copy compared.
 - An approval by digest that a namesake in code blocks stays blocked: an accepted approval
   cannot be withdrawn, and only one of the same path and label supersedes it. Renaming the
   file in code frees the job.

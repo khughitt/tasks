@@ -1282,7 +1282,9 @@ fn a_row_names_where_it_read_a_copy_outside_the_jobs_directory() {
     for form in FORMS {
         let fx = Fixture::new();
         let scratch = fx.env.home.path().canonicalize().unwrap().join("scratch");
-        std::fs::create_dir(&scratch).unwrap();
+        // A repository of its own, so that the search ends inside the fixture.
+        fx.git(&["init", "-q", scratch.to_str().unwrap()]);
+        git_fixture::assert_repo(fx.env.home.path(), &scratch);
         let text = form(&fx);
         let read = detail(&fx, &fx.in_directory(&text, &scratch));
         assert!(read.contains(&named(&fx)), "{read}");
@@ -1331,6 +1333,21 @@ fn a_file_git_stores_with_other_bytes_is_unchanged_until_edited() {
         [kept, states(&fx.check(), "approval")]
     });
     assert_eq!(judged, [[CARRIED, CHANGED]; 2]);
+}
+
+#[test]
+fn a_filter_git_cannot_run_leaves_the_answer_unknown() {
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "plan.md filter=upper\n");
+    fx.git(&["config", "filter.upper.required", "true"]);
+    fx.git(&["config", "filter.upper.clean", "tr a-z A-Z"]);
+    fx.write("plan.md", "the filtered plan");
+    fx.git(&["add", ".gitattributes", "plan.md"]);
+    fx.git(&["commit", "-qm", "filtered"]);
+    fx.commit = fx.git(&["rev-parse", "HEAD"]);
+    assert_eq!(fx.approvals_of(&FORMS[1](&fx)), CARRIED);
+    fx.git(&["config", "filter.upper.clean", "no-such-program"]);
+    assert_eq!(states(&fx.check(), "approval"), UNREADABLE);
 }
 
 #[test]
