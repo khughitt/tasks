@@ -67,6 +67,17 @@ impl PinSubject {
             _ => false,
         }
     }
+
+    /// Whether both name the same bytes, however the repository or path is spelled.
+    pub fn same_content(&self, subject: &Subject) -> bool {
+        match (self, subject) {
+            (PinSubject::Commit(mine), Subject::CommitPin(pinned)) => {
+                mine.commit == pinned.commit && mine.path == pinned.path
+            }
+            (PinSubject::Digest(mine), Subject::DigestPin(pinned)) => mine.sha256 == pinned.sha256,
+            _ => false,
+        }
+    }
 }
 
 /// A count an approval allows across windows, and what was used before the first one.

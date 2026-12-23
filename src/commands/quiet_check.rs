@@ -12,7 +12,7 @@ pub fn run(mut ctx: Ctx, id: &str) -> Result<Output> {
     let id = super::parse_id(&ctx.registry, &ctx.shorthand, id)?;
     let mut claims = ClaimSnapshot::load(std::iter::once(ctx.project.prefix.as_str()))?;
     let (recorded, task, all) = super::show::read_record(&mut ctx, &id, &claims)?;
-    claims.repair_resolved_parks(&all, &mut ctx.warnings);
+    claims.observe_resolved_parks(&all);
     let host = crate::claims::hostname();
     claims.evaluate_park_validities(&ctx.registry, &host);
     let project = recorded.as_ref().unwrap_or(&ctx.project);

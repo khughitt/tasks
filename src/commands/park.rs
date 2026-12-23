@@ -467,10 +467,16 @@ fn bind_quiet_job(
         &job.sha256,
         &mut crate::pin::PinCache::new(),
     );
-    ctx.warnings.extend(
-        rows.iter()
-            .filter(|row| row.status.blocks())
-            .map(|row| format!("no window admits this yet: {}", row.describe())),
-    );
+    ctx.warnings
+        .extend(
+            rows.iter()
+                .filter(|row| row.status.blocks())
+                .map(|row| match row.alternative() {
+                    Some(name) => {
+                        format!("alternative {name:?} cannot run yet: {}", row.describe())
+                    }
+                    None => format!("no window admits this yet: {}", row.describe()),
+                }),
+        );
     Ok(files)
 }

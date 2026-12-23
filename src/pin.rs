@@ -107,6 +107,8 @@ pub enum PinInvalidReason {
     CommitMissing,
     HistoryDiverged,
     PathsChanged,
+    /// A declared `HEAD` pin whose checkout holds uncommitted edits.
+    WorktreeChanged,
 }
 
 impl PinInvalidReason {
@@ -120,6 +122,7 @@ impl PinInvalidReason {
             PinInvalidReason::CommitMissing => "commit_missing",
             PinInvalidReason::HistoryDiverged => "history_diverged",
             PinInvalidReason::PathsChanged => "paths_changed",
+            PinInvalidReason::WorktreeChanged => "worktree_changed",
         }
     }
 }
@@ -424,6 +427,38 @@ impl Verdict {
             ..Verdict::invalidated(reason, observed)
         }
     }
+
+    /// Valid when the NUL-separated `listed` names no path, else invalidated for `reason`.
+    fn of_changes(listed: &[u8], reason: PinInvalidReason, observed: Option<String>) -> Verdict {
+        let changed: BTreeSet<String> = listed
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        if changed.is_empty() {
+            return Verdict::valid(observed);
+        }
+        let truncated = changed.len() > CHANGED_PATHS_CAP;
+        Verdict {
+            changed_paths: changed.into_iter().take(CHANGED_PATHS_CAP).collect(),
+            truncated,
+            ..Verdict::invalidated(reason, observed)
+        }
+    }
+
+    fn on(self, pin: &RefPin) -> ValidityCheck {
+        ValidityCheck::Pin {
+            status: self.status,
+            project: pin.project.clone(),
+            ref_name: pin.ref_name.clone(),
+            commit: pin.commit.clone(),
+            paths: pin.paths.clone(),
+            observed_commit: self.observed,
+            reason: self.reason,
+            changed_paths: self.changed_paths,
+            changed_paths_truncated: self.truncated,
+        }
+    }
 }
 
 /// What one read invocation has already asked Git, so a hundred pins on one checkout and
@@ -472,7 +507,8 @@ impl PinCache {
     }
 
     /// A pin written in a quiet job's declaration, read on this host in the checkout that
-    /// holds `cwd`. A directory outside any checkout, or absent here, is unknown.
+    /// holds `cwd`. A directory outside any checkout, or absent here, is unknown. `HEAD`
+    /// names what the job runs from, so there uncommitted edits count too.
     pub fn check_declared_pin(
         &mut self,
         task_id: &TaskId,
@@ -487,14 +523,42 @@ impl PinCache {
             .map(|prefix| registry.canonical_prefix(&prefix).to_string());
         let checkout = self.enclosing_checkout(cwd);
         let dir = checkout.as_deref().unwrap_or(cwd);
-        self.check_pin(
+        let mut verdict = self.evaluate_pin(
             Some(task_id),
             &pin,
             current_host,
             dir,
             registry,
             current_host,
-        )
+        );
+        if verdict.status == ValidityStatus::Valid && pin.ref_name == "HEAD" {
+            verdict = match self.repo_dir(task_id, &pin, dir, registry) {
+                Ok(dir) => self.worktree_changed(&dir, &pin, verdict.observed),
+                Err(reason) => Verdict::unknown(reason, verdict.observed),
+            };
+        }
+        verdict.on(&pin)
+    }
+
+    /// The watched tracked paths, or all of them, that differ from `HEAD`, staged or not.
+    fn worktree_changed(&mut self, dir: &Path, pin: &RefPin, observed: Option<String>) -> Verdict {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "HEAD",
+            "--",
+        ];
+        args.extend(pin.paths.iter().map(String::as_str));
+        match self.git(dir, &args) {
+            Some(run) if run.succeeded() => {
+                Verdict::of_changes(&run.stdout, PinInvalidReason::WorktreeChanged, observed)
+            }
+            _ => Verdict::unknown(PinInvalidReason::CheckFailed, observed),
+        }
     }
 
     fn enclosing_checkout(&mut self, cwd: &Path) -> Option<PathBuf> {
@@ -516,18 +580,8 @@ impl PinCache {
         registry: &Registry,
         current_host: &str,
     ) -> ValidityCheck {
-        let verdict = self.evaluate_pin(task_id, pin, parked_on, worktree, registry, current_host);
-        ValidityCheck::Pin {
-            status: verdict.status,
-            project: pin.project.clone(),
-            ref_name: pin.ref_name.clone(),
-            commit: pin.commit.clone(),
-            paths: pin.paths.clone(),
-            observed_commit: verdict.observed,
-            reason: verdict.reason,
-            changed_paths: verdict.changed_paths,
-            changed_paths_truncated: verdict.truncated,
-        }
+        self.evaluate_pin(task_id, pin, parked_on, worktree, registry, current_host)
+            .on(pin)
     }
 
     fn evaluate_pin(
@@ -763,21 +817,7 @@ impl PinCache {
         if !run.succeeded() {
             return Verdict::unknown(PinInvalidReason::CheckFailed, Some(observed));
         }
-        let changed: BTreeSet<String> = run
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect();
-        if changed.is_empty() {
-            return Verdict::valid(Some(observed));
-        }
-        let truncated = changed.len() > CHANGED_PATHS_CAP;
-        Verdict {
-            changed_paths: changed.into_iter().take(CHANGED_PATHS_CAP).collect(),
-            truncated,
-            ..Verdict::invalidated(PinInvalidReason::PathsChanged, Some(observed))
-        }
+        Verdict::of_changes(&run.stdout, PinInvalidReason::PathsChanged, Some(observed))
     }
 }
 

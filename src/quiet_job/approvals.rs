@@ -9,6 +9,7 @@ use crate::entries::{
     CommitPinSubject, DecisionKind, DigestPinSubject, ResolutionOutcome, Subject as Pinned,
 };
 use crate::pin::file_sha256;
+use crate::repo::Project;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -207,7 +208,7 @@ fn refused(
                 "the bound declaration was declined".into(),
             );
         }
-        if cited.iter().any(|cited| cited.subject.matches(pinned)) {
+        if cited.iter().any(|cited| cited.subject.same_content(pinned)) {
             return (
                 CheckStatus::Fail,
                 "declined",
@@ -227,101 +228,97 @@ fn refused(
     )
 }
 
-/// What the places a subject could live said, best first: one unchanged copy is enough,
-/// and a subject found nowhere is unknown rather than changed.
+/// One place a subject is kept: directories that can hold its current copy, the first that
+/// has the file deciding, so a job's own directory comes ahead of its project's checkout.
+type Place = Vec<PathBuf>;
+
+/// What each place that has the document said. All must agree, since a job reads one copy
+/// and nothing here says which; a document found nowhere is unknown rather than changed.
 fn judge(shown: &str, found: Vec<bool>) -> Verdict {
-    if found.contains(&true) {
-        (
-            CheckStatus::Pass,
-            "carried",
-            format!("cited, and {shown} is unchanged"),
-        )
-    } else if found.is_empty() {
+    if found.is_empty() {
         (
             CheckStatus::Unknown,
             "subject_unreadable",
             format!("{shown} could not be read here to compare"),
         )
-    } else {
+    } else if found.contains(&false) {
         (
             CheckStatus::Fail,
             "subject_changed",
             format!("{shown} is not what was approved"),
         )
+    } else {
+        (
+            CheckStatus::Pass,
+            "carried",
+            format!("cited, and {shown} is unchanged"),
+        )
     }
 }
 
+fn own_places(project: &Project, cwd: &Path) -> Vec<Place> {
+    let mut places = vec![vec![cwd.to_path_buf(), project.checkout.clone()]];
+    // Records in the tree are the checkout's own copy, already behind the job's.
+    if project.records != project.checkout {
+        places.push(vec![project.records.clone()]);
+    }
+    places
+}
+
+/// A digest pin's path is relative to a project directory or to its repository's top.
 fn digest_subject(subject: &Subject<'_>, cwd: &Path, pin: &DigestPinSubject) -> Verdict {
-    let roots = [
-        subject.project.records.clone(),
-        subject.project.checkout.clone(),
-        cwd.to_path_buf(),
-    ];
-    let found = roots
+    let found = own_places(subject.project, cwd)
         .iter()
-        .filter_map(|root| file_sha256(&root.join(&pin.path)).ok())
+        .filter_map(|place| {
+            place
+                .iter()
+                .flat_map(|dir| [Some(dir.clone()), toplevel(dir)])
+                .flatten()
+                .find_map(|dir| file_sha256(&dir.join(&pin.path)).ok())
+        })
         .map(|sha256| sha256 == pin.sha256)
         .collect();
     judge(&pin.path, found)
 }
 
+/// A commit pin's path is relative to its repository's top. The commit identifies that
+/// repository, so its free-text label only adds places to look.
 fn commit_subject(subject: &Subject<'_>, cwd: &Path, pin: &CommitPinSubject) -> Verdict {
-    let found = repositories(subject, cwd, &pin.repo)
+    let mut places = own_places(subject.project, cwd);
+    places.extend(labelled_places(subject, &pin.repo));
+    let object = format!("{}:{}", pin.commit, pin.path);
+    let found = places
         .iter()
-        .filter_map(|root| {
-            let top = toplevel(root)?;
-            let object = format!("{}:{}", pin.commit, pin.path);
-            let blob = crate::git::at(&top)
-                .args(["cat-file", "blob", &object])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())?;
-            let approved = format!("{:x}", Sha256::digest(&blob.stdout));
-            Some(file_sha256(&top.join(&pin.path)).is_ok_and(|now| now == approved))
+        .filter_map(|place| {
+            place.iter().find_map(|dir| {
+                let top = toplevel(dir)?;
+                let blob = crate::git::at(&top)
+                    .args(["cat-file", "blob", &object])
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())?;
+                let now = file_sha256(&top.join(&pin.path)).ok()?;
+                Some(now == format!("{:x}", Sha256::digest(&blob.stdout)))
+            })
         })
         .collect();
     judge(&format!("{}:{}", pin.repo, pin.path), found)
 }
 
-/// The checkouts a pin's free-text repository label can mean here: `records`, `code`, an
-/// absolute path, or a registered `<prefix>`, `<prefix>:records` or `<prefix>:code`. Any
-/// other label names none, which reads as unknown.
-fn repositories(subject: &Subject<'_>, cwd: &Path, label: &str) -> Vec<PathBuf> {
-    let project = subject.project;
-    match label {
-        "records" => return vec![project.records.clone()],
-        "code" => return vec![project.checkout.clone(), cwd.to_path_buf()],
-        _ if label.starts_with('/') => return vec![label.into()],
-        _ => {}
+/// Another repository a label names: an absolute path, or a registered `<prefix>` with an
+/// optional `:code` or `:records`.
+fn labelled_places(subject: &Subject<'_>, label: &str) -> Vec<Place> {
+    if label.starts_with('/') {
+        return vec![vec![label.into()]];
     }
-    let (prefix, side) = match label.split_once(':') {
-        Some((prefix, side)) => (prefix, Some(side)),
-        None => (label, None),
-    };
+    let prefix = label.split_once(':').map_or(label, |(prefix, _)| prefix);
     let canonical = subject.registry.canonical_prefix(prefix);
-    let named = if canonical == project.prefix {
-        Some(project.clone())
-    } else {
-        crate::scope::open_registered(subject.registry, canonical, crate::scope::Origin::Prefix)
-            .ok()
-    };
-    let Some(named) = named else {
+    if canonical == subject.project.prefix {
         return Vec::new();
-    };
-    // The job's own directory can be a worktree of its project, ahead of the checkout.
-    let mut code = vec![named.checkout.clone()];
-    if canonical == project.prefix {
-        code.push(cwd.to_path_buf());
     }
-    match side {
-        Some("records") => vec![named.records],
-        Some("code") => code,
-        Some(_) => Vec::new(),
-        None => {
-            code.push(named.records);
-            code
-        }
-    }
+    crate::scope::open_registered(subject.registry, canonical, crate::scope::Origin::Prefix)
+        .map(|named| vec![vec![named.checkout], vec![named.records]])
+        .unwrap_or_default()
 }
 
 fn toplevel(dir: &Path) -> Option<PathBuf> {

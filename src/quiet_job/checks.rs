@@ -102,7 +102,15 @@ impl CheckRow {
         }
     }
 
-    /// `input tables: paths_changed (main @ 5b5be749 -> 9aa1c2d3 ...)`.
+    /// The alternative whose choice makes this row count; `None` when it always does.
+    pub fn alternative(&self) -> Option<&str> {
+        match &self.observed {
+            Observed::Input { alternative, .. } => alternative.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// `input: paths_changed (tables: main @ 5b5be749 -> 9aa1c2d3 ...)`.
     pub fn describe(&self) -> String {
         format!("{}: {} ({})", self.check.as_str(), self.reason, self.detail)
     }

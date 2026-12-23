@@ -249,7 +249,9 @@ pub(super) fn quiet_table(
             // The park's own pins are already listed above.
             for blocked in row.readiness.iter().flat_map(|readiness| {
                 readiness.rows.iter().filter(|row| {
-                    row.status.blocks() && row.check != crate::quiet_job::CheckKind::ParkPin
+                    row.status.blocks()
+                        && row.check != crate::quiet_job::CheckKind::ParkPin
+                        && row.alternative().is_none()
                 })
             }) {
                 // One line says an undeclared park cannot run; its unknown inputs add none.
@@ -286,7 +288,10 @@ pub(super) fn readiness_table(
             row.check.as_str().into(),
             row.status.as_str().into(),
             row.reason.into(),
-            row.detail.clone(),
+            match row.alternative() {
+                Some(name) => format!("{} [alternative {name}]", row.detail),
+                None => row.detail.clone(),
+            },
         ])
     });
     let left = readiness.not_answered.iter().map(|left| {

@@ -56,8 +56,10 @@ numbers from 1 to 43200. Names are lowercase letters, digits and `-`, at most 40
 | `ask[]` | `name`, `question`, `choice[]` (`name`, `text`, optional `alternative`; at least two) and `recommend`, a choice's name |
 
 A `pin` is `[<project>:]<ref>@<full commit>[:<path>,...]`, read in the checkout that holds
-`cwd`. `HEAD@<commit>` catches a changed worktree. It takes no `+hold`; a job that needs a
-fixed `main` puts that pin on the park.
+`cwd`. `HEAD@<commit>` catches a changed worktree: a moved `HEAD`, and uncommitted edits to
+tracked files, staged or not (`worktree_changed`). With paths, only those count. Any other
+ref is compared by commit alone. A declared pin takes no `+hold`; a job that needs a fixed
+`main` puts that pin on the park.
 
 Never write an approval of the declaration itself into the file. tasks matches it by digest.
 
@@ -109,22 +111,28 @@ let a job through. Anything tasks could not read is `unknown`.
 | `claim` | `free`, `stale` | `held` | `unverifiable` |
 | `decision` | `none_open`, `open_suggestion` | `open` | |
 
-Pin reasons are those of a park's [`validity`](ownership.md#acquire-refresh-and-release).
+Pin reasons are those of a park's [`validity`](ownership.md#acquire-refresh-and-release),
+and `worktree_changed` (`fail`) on a declared `HEAD` pin.
 
 - `approval`: one row for each approval decision on the task, with its `state`, `subject`,
   `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
-  it, repeats its subject, and the subject's bytes are unchanged. tasks cannot tell whether
+  it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
+  blocks however its path or label is spelled. tasks cannot tell whether
   the limits carried from that document are complete, nor read a condition in the answer.
 - `input`: an input of an `alternative` carries its name in `alternative` and counts only once
-  that alternative is chosen.
+  that alternative is chosen. Pretty `quiet` leaves it out of the lines that say what blocks.
 - `claim`: `held` carries the `holder`. tasks does not know who is asking, so a caller that
   holds the task compares the holder itself.
 - `decision`: every open named decision. An open approval also has an `approval` row.
 
-A commit subject's `repo` is a free label. tasks compares it when the label is `records`,
-`code`, an absolute path, or a registered `<prefix>`, `<prefix>:records` or `<prefix>:code`;
-any other label reads as `subject_unreadable`.
+A cited document is compared in the checkout that holds `cwd`, or in the project's own
+checkout where that has no copy, and in the project's records. Every place that has it must
+hold the approved bytes. A digest path is relative to one of those directories or to its
+repository's top, a commit path to the top. A commit is looked up in the same places whatever
+its `repo` label says; a label that is an absolute path, or a registered prefix with an
+optional `:code` or `:records`, adds that repository. A document found nowhere reads as
+`subject_unreadable`.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
 every check.
@@ -140,8 +148,8 @@ every check.
 - `invalid` or `other_task`: the record was edited elsewhere, or a later tasks reads an older
   file more strictly. Park with a corrected file.
 
-Known gaps: no row judges whether carried limits are complete, and an attachment moved to a
-blob store reads as `attachment_missing`.
+Known gaps: no row judges whether carried limits are complete, a new untracked file does not
+change a `HEAD` pin, and an attachment moved to a blob store reads as `attachment_missing`.
 
 ## Compatibility
 

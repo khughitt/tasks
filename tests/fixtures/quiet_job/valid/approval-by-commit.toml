@@ -1,0 +1,23 @@
+# Carries an approval that pinned a document by repository, path and commit.
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+
+[[approval]]
+decision = "00000000-0000-4000-8000-000000000001"
+subject = { repo = "code", path = "plan.md", commit = "1111111111111111111111111111111111111111" }
+attempts = { allowed = 2, used = 0, evidence = "none has run" }
+
+[[phase]]
+name = "survey"
+kind = "shareable"
+run = ["./run-survey", "--all"]
+pilot = { minutes = 3 }
+resources = { kind = "native", cpus = { min = 2, want = 8, max = 12 }, memory = "16G" }
+expected_minutes = 90
+unit_minutes = 90
+pass_minutes = 90
+stop = { signal = "SIGTERM", minutes = 1 }
+resumable = false
+stall_minutes = 15
+outcomes = { done = [0] }

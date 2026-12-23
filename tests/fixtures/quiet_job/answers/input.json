@@ -155,6 +155,24 @@
       "reason": "valid",
       "status": "pass",
       "when": "both"
+    },
+    "worktree_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (worktree_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "reason": "worktree_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "worktree_changed",
+      "status": "fail",
+      "when": "both"
     }
   },
   "parked": {
@@ -312,6 +330,24 @@
       },
       "reason": "valid",
       "status": "pass",
+      "when": "both"
+    },
+    "worktree_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (worktree_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "reason": "worktree_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "worktree_changed",
+      "status": "fail",
       "when": "both"
     }
   }
