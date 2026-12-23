@@ -1,0 +1,61 @@
+{
+  "claimed": {
+    "held": {
+      "check": "claim",
+      "detail": "held by session test:preparer",
+      "holder": {
+        "host": "host-a",
+        "live": true,
+        "owner": "main",
+        "pid": 4242,
+        "seen": "2026-01-01T00:00:00Z",
+        "session": "test:preparer",
+        "started": "2026-01-01T00:00:00Z",
+        "worktree": "/work/project"
+      },
+      "reason": "held",
+      "status": "fail"
+    },
+    "stale": {
+      "check": "claim",
+      "detail": "session test:preparer is gone: recorded on an earlier boot",
+      "holder": {
+        "host": "host-a",
+        "live": false,
+        "owner": "main",
+        "pid": 4242,
+        "seen": "2026-01-01T00:00:00Z",
+        "session": "test:preparer",
+        "started": "2026-01-01T00:00:00Z",
+        "worktree": "/work/project"
+      },
+      "reason": "stale",
+      "status": "pass"
+    },
+    "unverifiable": {
+      "check": "claim",
+      "detail": "held by session test:preparer, unverified: recorded in another PID view",
+      "holder": {
+        "host": "host-a",
+        "live": true,
+        "owner": "main",
+        "pid": 4242,
+        "seen": "2026-01-01T00:00:00Z",
+        "session": "test:preparer",
+        "started": "2026-01-01T00:00:00Z",
+        "unverified": "recorded in another PID view",
+        "worktree": "/work/project"
+      },
+      "reason": "unverifiable",
+      "status": "unknown"
+    }
+  },
+  "parked": {
+    "free": {
+      "check": "claim",
+      "detail": "no session holds the task",
+      "reason": "free",
+      "status": "pass"
+    }
+  }
+}

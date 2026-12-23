@@ -1,0 +1,957 @@
+//! A quiet job's declaration at the commands that write and read it: `park --declaration`
+//! refuses a malformed file by field, the binding outlives `start`, and `quiet-check` and
+//! `quiet` answer the same rows. `fixtures/quiet_job/` holds the example documents, which
+//! the window's other tools copy: valid and invalid declarations, and the answer for each
+//! state of each row, parked and claimed.
+
+mod common;
+
+use common::{TestEnv, git_fixture, id_of};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+const SESSION: &str = "test:preparer";
+const DECISION: &str = "00000000-0000-4000-8000-000000000001";
+const OTHER_DECISION: &str = "00000000-0000-4000-8000-000000000002";
+/// The commit, file and decision the example documents name.
+const EXAMPLE_COMMIT: &str = "1111111111111111111111111111111111111111";
+const TABLES: &str = "tables";
+const PLAN: &str = "the approved plan";
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/quiet_job")
+}
+
+fn sha256(bytes: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// A project that is also a Git checkout, with the files the example documents name.
+struct Fixture {
+    env: TestEnv,
+    dir: PathBuf,
+    id: String,
+    commit: String,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let mut env = TestEnv::new();
+        let dir = env.init("qj");
+        let mut fixture = Fixture {
+            env,
+            dir,
+            id: String::new(),
+            commit: String::new(),
+        };
+        fixture.git(&["init", "-q", "-b", "main"]);
+        git_fixture::assert_repo(fixture.env.home.path(), &fixture.dir);
+        fixture.write("tables.txt", TABLES);
+        fixture.write("small.txt", TABLES);
+        fixture.write("plan.md", PLAN);
+        fixture.git(&["add", "tables.txt", "small.txt", "plan.md"]);
+        fixture.git(&["commit", "-qm", "seed"]);
+        fixture.commit = fixture.git(&["rev-parse", "HEAD"]);
+        fixture.id = id_of(fixture.json(&["add", "Queued run", "--status", "todo"]));
+        fixture
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = git_fixture::command(self.env.home.path(), &self.dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+    }
+
+    fn advance(&self) {
+        self.write("tables.txt", "later tables");
+        self.git(&["commit", "-qam", "advance"]);
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        self.env.json(&self.dir, args)
+    }
+
+    /// As `SESSION`, held live by this test's own process.
+    fn as_session(&self, args: &[&str]) -> Value {
+        let out = self
+            .env
+            .cmd(&self.dir)
+            .env("TASKS_SESSION", SESSION)
+            .env("TASKS_SESSION_PID", std::process::id().to_string())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "tasks {args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// An example document, naming this fixture's task, directory and commit.
+    fn example(&self, name: &str) -> String {
+        std::fs::read_to_string(fixtures().join(name))
+            .unwrap()
+            .replace("qj-000001", &self.id)
+            .replace("/work/project", &self.dir.display().to_string())
+            .replace(EXAMPLE_COMMIT, &self.commit)
+    }
+
+    fn shareable(&self) -> String {
+        self.example("valid/shareable.toml")
+    }
+
+    fn file(&self, text: &str) -> String {
+        let path = self.env.home.path().join("job.toml");
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    fn park(&self, text: &str) -> Value {
+        self.park_with(text, &[])
+    }
+
+    fn park_with(&self, text: &str, extra: &[&str]) -> Value {
+        let file = self.file(text);
+        let mut args = vec!["park", &self.id, "run it", "--reason", "quiet"];
+        args.extend(["--declaration", &file]);
+        args.extend(extra);
+        self.as_session(&args)
+    }
+
+    /// The message of a refused park.
+    fn refused(&self, args: &[&str]) -> String {
+        let out = self.env.cmd(&self.dir).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "tasks {args:?}: {out:?}");
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        error["error"].to_string()
+    }
+
+    fn refused_file(&self, text: &str) -> String {
+        let file = self.file(text);
+        self.refused(&[
+            "park",
+            &self.id,
+            "run it",
+            "--reason",
+            "quiet",
+            "--declaration",
+            &file,
+        ])
+    }
+
+    fn start(&self) {
+        self.as_session(&["start", &self.id]);
+    }
+
+    fn check(&self) -> Value {
+        self.json(&["quiet-check", &self.id])
+    }
+
+    fn record(&self) -> PathBuf {
+        self.dir.join(format!("tasks/{}.md", self.id))
+    }
+
+    fn bound(&self) -> PathBuf {
+        PathBuf::from(self.check()["declaration"]["path"].as_str().unwrap())
+    }
+
+    fn approve(&self, decision: &str, path: &str, digest: &str) {
+        self.json(&[
+            "decision",
+            "open",
+            &self.id,
+            "--id",
+            decision,
+            "--kind",
+            "approval",
+            "--origin",
+            "workflow",
+            "--text",
+            "Approve this?",
+            "--artifact-path",
+            path,
+            "--artifact-sha256",
+            digest,
+        ]);
+    }
+
+    fn answer(&self, decision: &str, outcome: &str) {
+        self.json(&[
+            "decision",
+            "answer",
+            &self.id,
+            decision,
+            outcome,
+            "for one attempt only",
+        ]);
+    }
+
+    /// Rewrites this host's claim on the task.
+    fn edit_claim(&self, key: &str, value: toml::Value) {
+        let path = self.env.claim_store("qj");
+        let mut store: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        store["claims"][&self.id]
+            .as_table_mut()
+            .unwrap()
+            .insert(key.into(), value);
+        std::fs::write(path, toml::to_string(&store).unwrap()).unwrap();
+    }
+
+    /// `value` with everything that differs between runs replaced by the example
+    /// documents' own names.
+    fn normal(&self, value: &Value) -> Value {
+        let mut names = vec![
+            (self.dir.display().to_string(), "/work/project".to_string()),
+            (self.id.clone(), "qj-000001".into()),
+            (self.commit.clone(), EXAMPLE_COMMIT.into()),
+            (self.commit[..8].to_string(), EXAMPLE_COMMIT[..8].into()),
+            (format!("pid {}", std::process::id()), "pid 4242".into()),
+        ];
+        let head = self.git(&["rev-parse", "HEAD"]);
+        if head != self.commit {
+            names.push((head.clone(), "2".repeat(40)));
+            names.push((head[..8].to_string(), "2".repeat(8)));
+        }
+        let bound = &self.check()["declaration"];
+        if let (Some(name), Some(digest)) = (bound["name"].as_str(), bound["sha256"].as_str()) {
+            names.push((name.to_string(), "quiet-job-abababababab.toml".into()));
+            names.push((digest.to_string(), "ab".repeat(32)));
+        }
+        normalized(value, &names)
+    }
+}
+
+fn normalized(value: &Value, names: &[(String, String)]) -> Value {
+    match value {
+        Value::String(text) => names
+            .iter()
+            .fold(text.clone(), |text, (from, to)| text.replace(from, to))
+            .into(),
+        Value::Array(items) => items.iter().map(|item| normalized(item, names)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, item)| {
+                let item = match key.as_str() {
+                    "at" | "bound_at" | "answered_at" | "started" | "seen" => {
+                        "2026-01-01T00:00:00Z".into()
+                    }
+                    "host" => "host-a".into(),
+                    "pid" => 4242.into(),
+                    _ => normalized(item, names),
+                };
+                (key.clone(), item)
+            })
+            .collect::<Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+fn rows<'a>(answer: &'a Value, check: &str) -> Vec<&'a Value> {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["check"] == check)
+        .collect()
+}
+
+/// `status/reason` of every row of one check.
+fn states(answer: &Value, check: &str) -> Vec<String> {
+    rows(answer, check)
+        .iter()
+        .map(|row| {
+            format!(
+                "{}/{}",
+                row["status"].as_str().unwrap(),
+                row["reason"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+fn warned(output: &Value, needle: &str) -> bool {
+    output["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().unwrap().contains(needle))
+}
+
+/// Compares with the committed answer. `TASKS_WRITE_EXAMPLES=1` rewrites it instead, for a
+/// deliberate change of the contract.
+fn matches_example(name: &str, actual: &Value) {
+    let path = fixtures().join("answers").join(name);
+    let text = serde_json::to_string_pretty(actual).unwrap() + "\n";
+    if std::env::var_os("TASKS_WRITE_EXAMPLES").is_some() {
+        std::fs::write(path, text).unwrap();
+        return;
+    }
+    let committed = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, committed, "{}", path.display());
+}
+
+/// The rows of one check in every state, as `{state of the task: {reason: row}}`.
+struct Examples {
+    check: &'static str,
+    parked: Map<String, Value>,
+    claimed: Map<String, Value>,
+}
+
+impl Examples {
+    fn new(check: &'static str) -> Examples {
+        Examples {
+            check,
+            parked: Map::new(),
+            claimed: Map::new(),
+        }
+    }
+
+    fn collect(&mut self, fixture: &Fixture, claimed: bool) {
+        let answer = fixture.normal(&fixture.check());
+        let into = if claimed {
+            &mut self.claimed
+        } else {
+            &mut self.parked
+        };
+        for row in rows(&answer, self.check) {
+            into.entry(row["reason"].as_str().unwrap())
+                .or_insert_with(|| row.clone());
+        }
+    }
+
+    /// The task parked, then the same task claimed.
+    fn both(&mut self, fixture: &Fixture) {
+        self.collect(fixture, false);
+        fixture.start();
+        self.collect(fixture, true);
+    }
+
+    fn compare(self, parked: &[&str], claimed: &[&str]) {
+        fn sorted(names: &[&str]) -> Vec<String> {
+            let mut names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            names.sort();
+            names
+        }
+        assert_eq!(
+            self.parked.keys().cloned().collect::<Vec<_>>(),
+            sorted(parked)
+        );
+        assert_eq!(
+            self.claimed.keys().cloned().collect::<Vec<_>>(),
+            sorted(claimed)
+        );
+        matches_example(
+            &format!("{}.json", self.check),
+            &serde_json::json!({ "parked": self.parked, "claimed": self.claimed }),
+        );
+    }
+}
+
+fn examples_in(dir: &str) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(fixtures().join(dir))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+    paths
+}
+
+#[test]
+fn every_invalid_example_is_refused_naming_its_field() {
+    let fx = Fixture::new();
+    for path in examples_in("invalid") {
+        let name = format!("invalid/{}", path.file_name().unwrap().to_str().unwrap());
+        let text = fx.example(&name);
+        let refused = text
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("# refused: ")
+            .unwrap();
+        let error = fx.refused_file(&text);
+        // The error is JSON inside a string comparison, so quote the expectation alike.
+        let expected = Value::String(refused.into()).to_string();
+        assert!(
+            error.contains(expected.trim_matches('"')),
+            "{name}: {error}"
+        );
+    }
+    let shown = fx.json(&["show", &fx.id, "--no-fetch"]);
+    assert!(shown["park"].is_null(), "a refused park leaves no trace");
+    assert!(!shown.to_string().contains("quiet-job"), "{shown}");
+    assert!(!fx.dir.join("tasks/files").exists());
+}
+
+#[test]
+fn every_valid_example_binds_and_answers_pass() {
+    for path in examples_in("valid") {
+        let name = format!("valid/{}", path.file_name().unwrap().to_str().unwrap());
+        let fx = Fixture::new();
+        if name.contains("approvals") {
+            fx.approve(DECISION, "plan.md", &sha256(PLAN));
+            fx.answer(DECISION, "--accept");
+        }
+        let text = fx.example(&name);
+        fx.park(&text);
+        let answer = fx.check();
+        assert_eq!(answer["declaration"]["sha256"], sha256(&text), "{name}");
+        assert_eq!(std::fs::read_to_string(fx.bound()).unwrap(), text);
+        for row in answer["rows"].as_array().unwrap() {
+            assert!(
+                row["status"] == "pass" || row["status"] == "not_applicable",
+                "{name}: {row}"
+            );
+        }
+        let declared: toml::Value = toml::from_str(&text).unwrap();
+        let minutes: i64 = declared["phase"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|phase| phase["expected_minutes"].as_integer().unwrap())
+            .sum();
+        assert_eq!(answer["park"]["minutes"], minutes, "{name}");
+    }
+}
+
+#[test]
+fn a_ready_job_answers_in_full_parked_and_claimed() {
+    let fx = Fixture::new();
+    fx.park(&fx.example("valid/exclusive-then-shareable.toml"));
+    matches_example("ready-parked.json", &fx.normal(&fx.check()));
+    fx.start();
+    matches_example("ready-claimed.json", &fx.normal(&fx.check()));
+}
+
+#[test]
+fn declaration_row_in_each_state() {
+    let mut examples = Examples::new("declaration");
+    let undeclared = Fixture::new();
+    undeclared.json(&[
+        "park",
+        &undeclared.id,
+        "run it",
+        "--reason",
+        "quiet",
+        "--minutes",
+        "5",
+    ]);
+    examples.both(&undeclared);
+    let bound = Fixture::new();
+    bound.park(&bound.shareable());
+    examples.both(&bound);
+
+    let broken: [fn(&Fixture, &Path); 5] = [
+        |_, path| std::fs::remove_file(path).unwrap(),
+        |_, path| {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink("/dev/null", path).unwrap();
+        },
+        |_, path| std::fs::write(path, "schema = 1\n").unwrap(),
+        // The last two rebind by hand what no command would: a record edited elsewhere.
+        |fx, path| {
+            let later = fx.shareable().replace("quiet-job.v1", "quiet-job.v2");
+            rebind(fx, path, &later);
+        },
+        |fx, path| {
+            let other = fx.shareable().replace(&fx.id, "qj-ffffff");
+            rebind(fx, path, &other);
+        },
+    ];
+    for damage in broken {
+        let fx = Fixture::new();
+        fx.park(&fx.shareable());
+        damage(&fx, &fx.bound());
+        examples.both(&fx);
+    }
+    let all = [
+        "undeclared",
+        "bound",
+        "attachment_missing",
+        "attachment_unreadable",
+        "hash_changed",
+        "invalid",
+        "other_task",
+    ];
+    examples.compare(&all, &all);
+}
+
+/// Puts `text` in the bound attachment and its digest in the binding note.
+fn rebind(fx: &Fixture, path: &Path, text: &str) {
+    let before = sha256(std::fs::read(path).unwrap());
+    std::fs::write(path, text).unwrap();
+    let record = std::fs::read_to_string(fx.record()).unwrap();
+    assert!(record.contains(&before));
+    std::fs::write(fx.record(), record.replace(&before, &sha256(text))).unwrap();
+}
+
+/// A shareable job citing one approval of `path` at `digest`.
+fn citing(fx: &Fixture, decision: &str, path: &str, digest: &str) -> String {
+    format!(
+        "{}\n[[approval]]\ndecision = \"{decision}\"\n\
+         subject = {{ path = \"{path}\", sha256 = \"{digest}\" }}\n\
+         attempts = {{ allowed = 1, used = 0, evidence = \"none yet\" }}\n",
+        fx.shareable()
+    )
+}
+
+#[test]
+fn approval_row_in_each_state() {
+    let mut examples = Examples::new("approval");
+    let plan = sha256(PLAN);
+    let with = |prepare: &dyn Fn(&Fixture)| {
+        let fx = Fixture::new();
+        prepare(&fx);
+        fx
+    };
+    let fixtures = [
+        with(&|fx| {
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "job.toml", &sha256(fx.shareable()));
+            fx.answer(DECISION, "--accept");
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--accept");
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--accept");
+            let minutes = ["--reason", "quiet", "--minutes", "5"];
+            fx.json(&[&["park", &fx.id, "run it"], &minutes[..]].concat());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--accept");
+            fx.park(&citing(fx, DECISION, "plan.md", &sha256("another plan")));
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--accept");
+            fx.park(&citing(fx, DECISION, "plan.md", &plan));
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--accept");
+            fx.park(&citing(fx, DECISION, "plan.md", &plan));
+            fx.write("plan.md", "a revised plan");
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "elsewhere.md", &plan);
+            fx.answer(DECISION, "--accept");
+            fx.park(&citing(fx, DECISION, "elsewhere.md", &plan));
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--decline");
+            fx.park(&citing(fx, DECISION, "plan.md", &plan));
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "job.toml", &sha256(fx.shareable()));
+            fx.answer(DECISION, "--decline");
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            fx.answer(DECISION, "--decline");
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.approve(DECISION, "plan.md", &plan);
+            let reason = ["--reason", "asked again elsewhere"];
+            fx.json(&[&["decision", "withdraw", &fx.id, DECISION], &reason[..]].concat());
+            fx.park(&fx.shareable());
+        }),
+        with(&|fx| {
+            fx.park(&citing(fx, OTHER_DECISION, "plan.md", &plan));
+        }),
+    ];
+    for fx in &fixtures {
+        examples.both(fx);
+    }
+    let all = [
+        "none",
+        "unanswered",
+        "direct",
+        "uncited",
+        "no_declaration",
+        "subject_mismatch",
+        "carried",
+        "subject_changed",
+        "subject_unreadable",
+        "cited_not_accepted",
+        "declined",
+        "declined_other",
+        "withdrawn",
+        "not_found",
+    ];
+    examples.compare(&all, &all);
+}
+
+type Change<'a> = &'a dyn Fn(&Fixture);
+
+/// A shareable job with one input, `fields` giving its check.
+fn needing(fx: &Fixture, fields: &str) -> String {
+    format!(
+        "{}\n[[input]]\nname = \"tables\"\nwhen = \"both\"\n{fields}\n",
+        fx.shareable()
+    )
+}
+
+#[test]
+fn input_row_in_each_state() {
+    let mut examples = Examples::new("input");
+    let file = |name: &str| {
+        format!(
+            "file = \"{name}\"\nsha256 = \"{}\"",
+            sha256(TABLES.as_bytes())
+        )
+    };
+    let undeclared = Fixture::new();
+    let minutes = ["--reason", "quiet", "--minutes", "5"];
+    undeclared.json(&[&["park", &undeclared.id, "run it"], &minutes[..]].concat());
+    examples.both(&undeclared);
+    let none = Fixture::new();
+    none.park(&none.shareable());
+    examples.both(&none);
+
+    // Each state is reached after the park: the change a later reader has to see.
+    let cases: [(&str, Change); 8] = [
+        (&file("tables.txt"), &|_| {}),
+        (&file("tables.txt"), &|fx| fx.write("tables.txt", "other")),
+        (&file("tables.txt"), &|fx| {
+            std::fs::remove_file(fx.dir.join("tables.txt")).unwrap();
+        }),
+        (&file("tables.txt"), &|fx| {
+            std::fs::remove_file(fx.dir.join("tables.txt")).unwrap();
+            std::fs::create_dir(fx.dir.join("tables.txt")).unwrap();
+        }),
+        (&file("tables.txt"), &|fx| {
+            let locked = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+            std::fs::set_permissions(fx.dir.join("tables.txt"), locked).unwrap();
+        }),
+        (
+            &format!("pin = \"HEAD@{EXAMPLE_COMMIT}\""),
+            &Fixture::advance,
+        ),
+        (
+            &format!("pin = \"HEAD@{EXAMPLE_COMMIT}:tables.txt\""),
+            &Fixture::advance,
+        ),
+        (&format!("pin = \"zz:main@{EXAMPLE_COMMIT}\""), &|_| {}),
+    ];
+    for (fields, change) in cases {
+        let fx = Fixture::new();
+        fx.park(&needing(&fx, &fields.replace(EXAMPLE_COMMIT, &fx.commit)));
+        change(&fx);
+        examples.both(&fx);
+    }
+    let elsewhere = Fixture::new();
+    let gone = elsewhere.dir.join("gone").display().to_string();
+    elsewhere.park(&needing(&elsewhere, &file("tables.txt")).replace(
+        &format!("cwd = {:?}", elsewhere.dir),
+        &format!("cwd = {gone:?}"),
+    ));
+    examples.both(&elsewhere);
+    let all = [
+        "no_declaration",
+        "none_declared",
+        "valid",
+        "digest_changed",
+        "missing",
+        "not_a_file",
+        "unreadable",
+        "ref_moved",
+        "paths_changed",
+        "repo_unreachable",
+        "cwd_unreachable",
+    ];
+    examples.compare(&all, &all);
+}
+
+#[test]
+fn park_pin_claim_and_decision_rows_in_each_state() {
+    let mut pins = Examples::new("park_pin");
+    let mut claims = Examples::new("claim");
+    let plain = Fixture::new();
+    plain.park(&plain.shareable());
+    pins.both(&plain);
+    claims.collect(&plain, true);
+    let released = Fixture::new();
+    released.park(&released.shareable());
+    claims.collect(&released, false);
+    for (key, value) in [
+        ("pid_view", toml::Value::String("0:1".into())),
+        ("boot_id", toml::Value::String("another-boot".into())),
+    ] {
+        plain.edit_claim(key, value);
+        claims.collect(&plain, true);
+    }
+    claims.compare(&["free"], &["held", "unverifiable", "stale"]);
+
+    let pinned = Fixture::new();
+    pinned.park_with(
+        &pinned.shareable(),
+        &["--pin", &format!("main@{}:tables.txt", pinned.commit)],
+    );
+    pins.collect(&pinned, false);
+    pinned.advance();
+    pins.collect(&pinned, false);
+    pinned.git(&["branch", "-m", "trunk"]);
+    pins.collect(&pinned, false);
+    pins.compare(
+        &["none_declared", "valid", "paths_changed", "ref_missing"],
+        &["not_parked"],
+    );
+
+    let mut decisions = Examples::new("decision");
+    let quiet = Fixture::new();
+    quiet.park(&quiet.shareable());
+    decisions.both(&quiet);
+    for kind in ["question", "suggestion"] {
+        let fx = Fixture::new();
+        let common = ["--origin", "workflow", "--text", "Which tables?"];
+        let open = ["decision", "open", &fx.id, "--id", DECISION, "--kind", kind];
+        fx.json(&[&open[..], &common[..]].concat());
+        fx.park(&fx.shareable());
+        decisions.both(&fx);
+    }
+    let all = ["none_open", "open", "open_suggestion"];
+    decisions.compare(&all, &all);
+}
+
+#[test]
+fn a_binding_survives_start_repark_and_replacement() {
+    let fx = Fixture::new();
+    let first = fx.shareable();
+    fx.park(&first);
+    let bound = fx.check()["declaration"].clone();
+    assert_eq!(bound["sha256"], sha256(&first));
+    let notes = |fx: &Fixture| {
+        let shown = fx.json(&["show", &fx.id, "--no-fetch"]);
+        let notes = shown["task"]["notes"].as_array().unwrap().iter();
+        notes
+            .map(|note| note["text"].as_str().unwrap().to_string())
+            .filter(|note| note.starts_with("quiet-job: ") || note.starts_with("attached: "))
+            .collect::<Vec<_>>()
+    };
+    let name = bound["name"].as_str().unwrap();
+    assert_eq!(
+        notes(&fx),
+        [
+            format!(
+                "attached: {name} ({} bytes): quiet job declaration",
+                first.len()
+            ),
+            format!("quiet-job: {name} sha256:{}", sha256(&first)),
+        ]
+    );
+
+    fx.start();
+    let claimed = fx.check();
+    assert!(claimed["park"].is_null());
+    assert_eq!(claimed["declaration"], bound);
+
+    // A re-park without a file, or with the same one, keeps the binding as it is.
+    let park = ["park", &fx.id, "run it", "--reason", "quiet"];
+    fx.as_session(&[&park[..], &["--minutes", "7"]].concat());
+    assert_eq!(fx.check()["declaration"], bound);
+    fx.park(&first);
+    assert_eq!(fx.check()["declaration"], bound);
+    assert_eq!(notes(&fx).len(), 2);
+
+    let second = first.replace("want = 8", "want = 10");
+    fx.park(&second);
+    let replaced = fx.check()["declaration"].clone();
+    assert_eq!(replaced["sha256"], sha256(&second));
+    assert_ne!(replaced["name"], bound["name"]);
+    assert_eq!(notes(&fx).len(), 4);
+
+    // Returning to the first file binds it again without a second copy.
+    fx.park(&first);
+    assert_eq!(fx.check()["declaration"]["sha256"], sha256(&first));
+    assert_eq!(notes(&fx).len(), 5);
+    assert_eq!(fx.env.check(&fx.dir)["errors"], serde_json::json!([]));
+}
+
+#[test]
+fn a_committing_project_commits_the_declaration_with_its_record() {
+    let fx = Fixture::new();
+    let config = fx.dir.join("tasks/.config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[git]\ncommit = true\n")).unwrap();
+    fx.git(&["add", "tasks"]);
+    fx.git(&["commit", "-qm", "adopt"]);
+    let out = fx.park(&fx.shareable());
+    assert_eq!(out["warnings"], serde_json::json!([]));
+    let name = fx.check()["declaration"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let committed = fx.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        committed.lines().collect::<Vec<_>>(),
+        [
+            format!("tasks/files/{}/{name}", fx.id),
+            format!("tasks/{}.md", fx.id)
+        ]
+    );
+    assert_eq!(fx.git(&["status", "--porcelain", "tasks"]), "");
+}
+
+#[test]
+fn an_approval_of_the_declaration_matches_until_the_file_changes() {
+    let fx = Fixture::new();
+    let first = fx.shareable();
+    fx.park(&first);
+    fx.approve(DECISION, "job.toml", &sha256(&first));
+    assert_eq!(states(&fx.check(), "approval"), ["unknown/unanswered"]);
+    fx.answer(DECISION, "--accept");
+    let answer = fx.check();
+    let row = rows(&answer, "approval")[0];
+    assert_eq!(row["reason"], "direct");
+    assert_eq!(row["state"], "accepted");
+    assert_eq!(row["answer"], "for one attempt only");
+    assert_eq!(row["direct"], true);
+    assert_eq!(row["cited"], false);
+    assert_eq!(std::fs::read_to_string(fx.bound()).unwrap(), first);
+
+    let out = fx.park(&first.replace("want = 8", "want = 10"));
+    assert!(warned(&out, "approval: uncited"), "{out}");
+    assert_eq!(states(&fx.check(), "approval"), ["fail/uncited"]);
+}
+
+#[test]
+fn a_park_warns_about_agent_limits_and_what_already_fails() {
+    let fx = Fixture::new();
+    fx.write("tables.txt", "not the declared tables");
+    let text = needing(
+        &fx,
+        &format!("file = \"tables.txt\"\nsha256 = \"{}\"", sha256(TABLES)),
+    ) + "\n[[phase.fixed]]\nname = \"one-model\"\nwhat = \"only one model runs\"\n\
+           kind = \"human\"\nbasis = \"agent\"\n";
+    let out = fx.park(&text);
+    assert!(
+        warned(
+            &out,
+            "fixed \"one-model\" was written by the preparing agent"
+        ),
+        "{out}"
+    );
+    assert!(warned(&out, "input: digest_changed"), "{out}");
+    let answer = fx.check();
+    assert_eq!(states(&answer, "declaration"), ["pass/bound"]);
+    assert_eq!(states(&answer, "input"), ["fail/digest_changed"]);
+    assert!(
+        answer["declaration"]["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("one-model")
+    );
+}
+
+#[test]
+fn a_declared_command_is_left_to_the_caller_and_never_run() {
+    let fx = Fixture::new();
+    let mark = fx.dir.join("ran");
+    fx.park(&needing(
+        &fx,
+        &format!("command = [\"touch\", {:?}]", mark.display().to_string()),
+    ));
+    let answer = fx.check();
+    assert_eq!(states(&answer, "input"), ["not_applicable/none_declared"]);
+    assert_eq!(answer["not_answered"][0]["name"], "tables");
+    assert_eq!(answer["not_answered"][0]["reason"], "command");
+    fx.json(&["quiet"]);
+    assert!(!mark.exists());
+}
+
+#[test]
+fn a_changed_worktree_is_seen_from_the_declared_directory() {
+    let fx = Fixture::new();
+    let worktree = fx.env.home.path().canonicalize().unwrap().join("wt");
+    let shown = worktree.display().to_string();
+    fx.git(&["worktree", "add", "-q", "-b", "job", &shown]);
+    let pin = format!("pin = \"HEAD@{}\"", fx.commit);
+    fx.park(&needing(&fx, &pin).replace(
+        &format!("cwd = {:?}", fx.dir),
+        &format!("cwd = {worktree:?}"),
+    ));
+    // The project's own checkout moving says nothing about the job's.
+    fx.advance();
+    assert_eq!(states(&fx.check(), "input"), ["pass/valid"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "later"];
+    fx.git(&[&["-C", &shown], &commit[..]].concat());
+    assert_eq!(states(&fx.check(), "input"), ["fail/ref_moved"]);
+    fx.git(&["worktree", "remove", "--force", &shown]);
+    let answer = fx.check();
+    assert_eq!(rows(&answer, "input")[0]["status"], "unknown", "{answer}");
+}
+
+#[test]
+fn quiet_lists_the_same_rows_and_names_an_undeclared_job() {
+    let fx = Fixture::new();
+    fx.park(&fx.shareable());
+    let undeclared = id_of(fx.json(&["add", "No file", "--status", "todo"]));
+    let minutes = ["--reason", "quiet", "--minutes", "5"];
+    fx.json(&[&["park", &undeclared, "run it"], &minutes[..]].concat());
+    let listed = fx.json(&["quiet"]);
+    let row = |id: &str| {
+        listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+    };
+    let checked = fx.check();
+    for field in ["declaration", "job", "rows", "not_answered"] {
+        assert_eq!(row(&fx.id)["readiness"][field], checked[field], "{field}");
+    }
+    assert_eq!(
+        states(&row(&undeclared)["readiness"], "declaration"),
+        ["fail/undeclared"]
+    );
+    let table = fx.env.pretty(&fx.dir, &["quiet"]);
+    assert_eq!(table.matches("undeclared").count(), 1, "{table}");
+    let pretty = fx.env.pretty(&fx.dir, &["quiet-check", &undeclared]);
+    assert!(pretty.contains("undeclared"), "{pretty}");
+    // The other lists of parked work do not carry it.
+    let parked = fx.json(&["list", "--parked"]);
+    assert!(!parked.to_string().contains("\"readiness\""));
+}
+
+#[test]
+fn park_refuses_a_declaration_it_cannot_bind() {
+    let fx = Fixture::new();
+    let file = fx.file(&fx.shareable());
+    let without = fx.refused(&["park", &fx.id, "run it", "--declaration", &file]);
+    assert!(without.contains("needs --reason quiet"), "{without}");
+    let neither = fx.refused(&["park", &fx.id, "run it", "--reason", "quiet"]);
+    assert!(neither.contains("--declaration <file>"), "{neither}");
+    let other = fx.refused_file(&fx.shareable().replace(&fx.id, "qj-ffffff"));
+    assert!(other.contains("qj-ffffff is not"), "{other}");
+    let absent = fx.dir.join("absent.toml").display().to_string();
+    let quiet = ["park", &fx.id, "run it", "--reason", "quiet"];
+    let missing = fx.refused(&[&quiet[..], &["--declaration", &absent]].concat());
+    assert!(missing.contains("absent.toml"), "{missing}");
+    let reserved = fx.refused(&["note", &fx.id, "quiet-job: by hand"]);
+    assert!(reserved.contains("reserved_note"), "{reserved}");
+    assert!(fx.json(&["show", &fx.id, "--no-fetch"])["park"].is_null());
+}

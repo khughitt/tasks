@@ -258,6 +258,7 @@ pub(crate) fn classify_note(text: &str) -> NoteKind {
         || text.starts_with("moved to ")
         || text.starts_with("curate:")
         || text.starts_with(crate::decayed::RECEIPT_PREFIX)
+        || text.starts_with(crate::quiet_job::NOTE_PREFIX)
         || crate::attachments::parse_ledger_note(text).is_some()
         || crate::multipart::declaration::parse_declaration_note(text).is_some()
     {

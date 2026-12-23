@@ -1387,6 +1387,9 @@ pub struct ParkedRow {
     pub phase: Option<crate::model::Phase>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred: Option<DeferredInfo>,
+    /// The quiet job's rows, on `quiet` alone; absent on an unresolved row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<crate::quiet_job::Readiness>,
 }
 
 #[derive(Serialize)]
@@ -1414,6 +1417,22 @@ impl ProjectSection {
 #[derive(Serialize)]
 pub struct QuietOut {
     pub tasks: Vec<ParkedRow>,
+    pub warnings: Vec<String>,
+}
+
+/// `tasks quiet-check` (docs/quiet-jobs.md). `status` is the task's own; the rows say
+/// nothing about a closed one.
+#[derive(Serialize)]
+pub struct QuietCheckOut {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    /// The host the rows were observed on.
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub park: Option<ParkInfo>,
+    #[serde(flatten)]
+    pub readiness: crate::quiet_job::Readiness,
     pub warnings: Vec<String>,
 }
 
@@ -2004,6 +2023,7 @@ pub enum Output {
     Decision(Box<DecisionOut>),
     Parked(ParkedOut),
     Quiet(QuietOut),
+    QuietCheck(Box<QuietCheckOut>),
     Goals(GoalsOut),
     Claims(ClaimsOut),
     Prime(Box<PrimeOut>),

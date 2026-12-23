@@ -1,0 +1,54 @@
+{
+  "claimed": {
+    "none_open": {
+      "check": "decision",
+      "detail": "no named decision is open",
+      "reason": "none_open",
+      "status": "pass"
+    },
+    "open": {
+      "check": "decision",
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "question 00000000-0000-4000-8000-000000000001: Which tables?",
+      "kind": "question",
+      "reason": "open",
+      "status": "fail",
+      "text": "Which tables?"
+    },
+    "open_suggestion": {
+      "check": "decision",
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "suggestion 00000000-0000-4000-8000-000000000001: Which tables?",
+      "kind": "suggestion",
+      "reason": "open_suggestion",
+      "status": "pass",
+      "text": "Which tables?"
+    }
+  },
+  "parked": {
+    "none_open": {
+      "check": "decision",
+      "detail": "no named decision is open",
+      "reason": "none_open",
+      "status": "pass"
+    },
+    "open": {
+      "check": "decision",
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "question 00000000-0000-4000-8000-000000000001: Which tables?",
+      "kind": "question",
+      "reason": "open",
+      "status": "fail",
+      "text": "Which tables?"
+    },
+    "open_suggestion": {
+      "check": "decision",
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "suggestion 00000000-0000-4000-8000-000000000001: Which tables?",
+      "kind": "suggestion",
+      "reason": "open_suggestion",
+      "status": "pass",
+      "text": "Which tables?"
+    }
+  }
+}

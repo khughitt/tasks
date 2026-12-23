@@ -151,6 +151,7 @@ Color is opt-in for pretty output (prefixes, `show`/`next`, and multi-task views
 | Which words shaped this work? | [Intent citations](docs/intent.md) |
 | Which settings apply? | [Configuration](docs/configuration.md) |
 | Who holds a task, and how is it released? | [Ownership](docs/ownership.md) |
+| What does a queued quiet job declare, and is it ready? | [Quiet jobs](docs/quiet-jobs.md) |
 | How do I adopt, move, rename or recover projects? | [Project operations](docs/project-operations.md) |
 | How do I publish committed records? | [Records synchronization](docs/records-sync.md) |
 | Why can show find a task that a foreign dependency cannot? | [Publish registered records](docs/project-operations.md#publish-records-for-cross-project-dependencies) |

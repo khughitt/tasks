@@ -218,6 +218,7 @@ mod tests {
         for text in [
             "curate: keep",
             "attached: log.txt (12 bytes)",
+            "quiet-job: quiet-job-abababababab.toml sha256:ab",
             "decayed: was todo; class default; lifetime 30d; last attention 2026-01-01",
             "dropped",
         ] {

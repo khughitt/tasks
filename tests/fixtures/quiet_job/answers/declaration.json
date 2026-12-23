@@ -1,0 +1,116 @@
+{
+  "claimed": {
+    "attachment_missing": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml is attached but its file is gone",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "attachment_missing",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "attachment_unreadable": {
+      "check": "declaration",
+      "detail": "/work/project/tasks/files/qj-000001/quiet-job-abababababab.toml is a symlink, not a regular file",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "attachment_unreadable",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "unknown"
+    },
+    "bound": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml is bound and valid",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "bound",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "pass"
+    },
+    "hash_changed": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml no longer has the bound digest",
+      "name": "quiet-job-abababababab.toml",
+      "observed_sha256": "da93db77ebb07776dbd095f79fe28cbf4d42340c27bc33547ed7eeb2d3c93ea1",
+      "reason": "hash_changed",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "invalid": {
+      "check": "declaration",
+      "detail": "schema: \"quiet-job.v2\" is not \"quiet-job.v1\"",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "invalid",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "other_task": {
+      "check": "declaration",
+      "detail": "the declaration is for qj-ffffff",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "other_task",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "undeclared": {
+      "check": "declaration",
+      "detail": "no declaration is bound; park qj-000001 with --reason quiet --declaration <file>",
+      "reason": "undeclared",
+      "status": "fail"
+    }
+  },
+  "parked": {
+    "attachment_missing": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml is attached but its file is gone",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "attachment_missing",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "attachment_unreadable": {
+      "check": "declaration",
+      "detail": "/work/project/tasks/files/qj-000001/quiet-job-abababababab.toml is a symlink, not a regular file",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "attachment_unreadable",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "unknown"
+    },
+    "bound": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml is bound and valid",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "bound",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "pass"
+    },
+    "hash_changed": {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml no longer has the bound digest",
+      "name": "quiet-job-abababababab.toml",
+      "observed_sha256": "da93db77ebb07776dbd095f79fe28cbf4d42340c27bc33547ed7eeb2d3c93ea1",
+      "reason": "hash_changed",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "invalid": {
+      "check": "declaration",
+      "detail": "schema: \"quiet-job.v2\" is not \"quiet-job.v1\"",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "invalid",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "other_task": {
+      "check": "declaration",
+      "detail": "the declaration is for qj-ffffff",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "other_task",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "fail"
+    },
+    "undeclared": {
+      "check": "declaration",
+      "detail": "no declaration is bound; park qj-000001 with --reason quiet --declaration <file>",
+      "reason": "undeclared",
+      "status": "fail"
+    }
+  }
+}

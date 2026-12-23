@@ -399,6 +399,8 @@ unknown keys, an empty object or an incomplete harness pair are invalid.
 Existing note text is preserved by ordinary writes. The `blob:` note prefix is
 reserved for validated version-1 blob attachment declarations
 (`blob: {"version":1,"name":"...","bytes":...,"sha256":"...","store":"..."[, "caption":"..."]}`);
+`quiet-job:` is reserved for a [declaration's binding](quiet-jobs.md#bind-a-declaration), and
+a caller's note beginning with it refuses with `reserved_note`;
 declarations fold across archived and working notes in ledger order alongside
 `attached:`, `multipart:`, and `detached:` events (see [attachments](attachments.md#blob-attachment-tier)).
 
@@ -674,7 +676,8 @@ entries (`{ id, state, diagnostic? }`), `decision` reports the watched foreign d
 (`{ task, decision, state, disposition?, diagnostic? }`), `cycle` gives the open-edge
 return path, and `diagnostics` reports `source_unreadable`, `downstream_cycle`, or
 `downstream_unknown`. `wait` is computed read-only and omitted on non-dependency parks
-outside a cycle. `long_title` and `tldr`, when set, appear on full Task JSON and, right after
+outside a cycle. On `quiet` alone, a row whose record could be read also carries `readiness`,
+the rows `quiet-check` prints ([quiet jobs](quiet-jobs.md#the-rows)). `long_title` and `tldr`, when set, appear on full Task JSON and, right after
 `title`, on summary rows (`list`, `ready`, `tree`, `prime`, `lanes`), park
 rows (`list --parked`, `quiet`), pending task refs (`list --pending`),
 goal rows (`goals`) and blocker rows (`blockers`); unset, they are omitted.

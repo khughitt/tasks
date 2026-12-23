@@ -246,9 +246,58 @@ pub(super) fn quiet_table(
             for check in park.validity.iter().flat_map(|validity| validity.failing()) {
                 built.details.push(("pin", Detail::Wrap(check.describe())));
             }
+            // The park's own pins are already listed above.
+            for blocked in row.readiness.iter().flat_map(|readiness| {
+                readiness.rows.iter().filter(|row| {
+                    row.status.blocks() && row.check != crate::quiet_job::CheckKind::ParkPin
+                })
+            }) {
+                // One line says an undeclared park cannot run; its unknown inputs add none.
+                if blocked.reason == "no_declaration" {
+                    continue;
+                }
+                let shown = match blocked.reason {
+                    "undeclared" => "undeclared".to_string(),
+                    _ => blocked.describe(),
+                };
+                built.details.push(("job", Detail::Wrap(shown)));
+            }
             built
         })
         .collect();
+    crate::table::render(&columns, &built, layout, None, painter)
+}
+
+/// `quiet-check`: one line per row, then the declared checks tasks leaves to the caller.
+pub(super) fn readiness_table(
+    readiness: &crate::quiet_job::Readiness,
+    painter: &Painter,
+    layout: &crate::table::Layout,
+) -> String {
+    use crate::table::{Column, Row};
+    let columns = [
+        Column::fixed("check"),
+        Column::fixed("status"),
+        Column::fixed("reason"),
+        Column::wrap("detail", 40, None),
+    ];
+    let rows = readiness.rows.iter().map(|row| {
+        Row::new(vec![
+            row.check.as_str().into(),
+            row.status.as_str().into(),
+            row.reason.into(),
+            row.detail.clone(),
+        ])
+    });
+    let left = readiness.not_answered.iter().map(|left| {
+        Row::new(vec![
+            left.check.as_str().into(),
+            "not answered".into(),
+            left.reason.into(),
+            format!("{}: tasks runs no declared command", left.name),
+        ])
+    });
+    let built: Vec<Row> = rows.chain(left).collect();
     crate::table::render(&columns, &built, layout, None, painter)
 }
 

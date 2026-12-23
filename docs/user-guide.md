@@ -111,6 +111,16 @@ tasks quiet --overnight --pretty
 tasks quiet --stale
 ```
 
+A job meant for an operator's quiet window also declares its phases, resources, inputs and
+limits in a file. `--declaration` validates it, binds it to the task record and supplies the
+minutes; `tasks quiet-check` then shows what still blocks the job, parked or claimed. A park
+without one is listed as `undeclared`. See [quiet jobs](quiet-jobs.md):
+
+```sh
+tasks park <id> "<next step>" --reason quiet --waiting-on user --declaration job.toml
+tasks quiet-check <id> --pretty
+```
+
 When the job really needs a fixed local main, agree on a
 [merge hold](ownership.md#acquire-refresh-and-release) first. For example,
 `--pin "refs/heads/main@$base+hold=$hold"` names the full ID of a blocked

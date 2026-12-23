@@ -81,6 +81,7 @@ impl Output {
             Output::Decision(o) => OutputMeta::plain(&o.warnings),
             Output::Parked(o) => OutputMeta::themed(&o.warnings),
             Output::Quiet(o) => OutputMeta::priority(&o.warnings),
+            Output::QuietCheck(o) => OutputMeta::plain(&o.warnings),
             Output::Goals(o) => OutputMeta::priority(&o.warnings),
             Output::Claims(_) => OutputMeta::plain(&[]),
             Output::Prime(o) => OutputMeta::priority(&o.warnings),
@@ -157,6 +158,7 @@ pub fn defers_width_error(command: &Command) -> bool {
         | Command::Tree { .. }
         | Command::Tags(_)
         | Command::Quiet { .. }
+        | Command::QuietCheck { .. }
         | Command::Goals { .. }
         | Command::Claims { .. } => true,
         Command::Retained { .. }

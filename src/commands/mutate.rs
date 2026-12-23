@@ -872,15 +872,44 @@ fn save_with_prewrite(
             }
             Ok(())
         }
-        Some((id, ClaimIntent::Park { park, escalation })) => {
+        Some((
+            id,
+            ClaimIntent::Park {
+                park,
+                escalation,
+                files,
+            },
+        )) => {
             // Record first, then store: a note with no entry is a trail that says what was
             // intended, while an entry with no note would be state the record never saw.
-            ctx.project.write_validated_task_permitted(
-                &ctx.registry,
-                task,
-                || Ok(()),
-                crate::retained::publish::WritePermission::Park,
-            )?;
+            let permission = crate::retained::publish::WritePermission::Park;
+            if files.is_empty() {
+                ctx.project.write_validated_task_permitted(
+                    &ctx.registry,
+                    task,
+                    || Ok(()),
+                    permission,
+                )?;
+            } else {
+                ctx.project.publish_validated_task(
+                    &ctx.registry,
+                    task,
+                    permission,
+                    |path, raw| {
+                        crate::attachments::transaction::publish(
+                            &ctx.project,
+                            &task.id,
+                            path,
+                            raw,
+                            &files,
+                        )
+                    },
+                )?;
+                let dir = crate::attachments::task_dir(&ctx.project, &task.id);
+                for (name, _) in &files {
+                    crate::written::record(&ctx.project.records, &dir.join(name));
+                }
+            }
             let store = ctx.claims_mut()?;
             store.prune_dead();
             store.insert_park(&id, park);

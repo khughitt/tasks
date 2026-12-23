@@ -99,7 +99,8 @@ linked user-park repair stays isolated to `decision_id`). An open or unknown
 form a cycle returning to the parked task.
 
 A capability park can escalate complexity. A quiet
-park requires `--minutes` and declares the conditions its queued run needs with
+park requires `--minutes`, or a `--declaration` file that states them (see
+[quiet jobs](quiet-jobs.md)), and declares the conditions its queued run needs with
 repeatable `--require` (valid only with `--reason quiet`): `idle`, `unattended` or
 `user-present`, `tty`, `tty-preferred` or `wayland`, `records-exclusive`,
 `sessions-idle[=all|<harness>,...]`, `sessions-exited[=all|<harness>,...]`,

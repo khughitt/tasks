@@ -1,0 +1,149 @@
+# Quiet job declarations
+
+Type: protocol, data model; document types 1.
+This is `quiet-job.v1`: the file that says what a queued job needs, how tasks binds it to
+the task record, and the check rows tasks answers about it. Parks, claims and pins are in
+[ownership](ownership.md), attachments in [attachments](attachments.md).
+
+## Participants
+
+The preparer writes the file and parks the task with it. tasks validates and binds it, then
+answers what the record, the claim store, Git and the declared files show. It never queries
+or changes the host's load and never runs a declared command. An operator's tool reads the
+rows, answers the rest, and decides what may run.
+
+## Bind a declaration
+
+```sh
+tasks park <id> "<next step>" --reason quiet --waiting-on user --declaration job.toml
+tasks quiet-check <id>
+```
+
+The park refuses a malformed file with every problem named by field, before it writes
+anything. Without `--minutes`, the park takes the sum of the phases' `expected_minutes`.
+Agent-written limits, and every input or approval that does not hold now, are warnings:
+the park stands so that its preparer can repair it.
+
+The binding is an ordinary attachment, `quiet-job-<first 12 hex of its sha256>.toml`, and one
+note:
+
+    quiet-job: <attachment name> sha256:<64 lowercase hex>
+
+The latest such note in ledger order is the binding. It is on the record, so `tasks start`
+and a later park without `--declaration` keep it, and every host that syncs the records has
+it. A changed file is a new attachment and a new digest; the earlier attachment stays. A
+caller's note beginning `quiet-job:` is refused with `reserved_note`.
+
+A quiet park with no declaration is allowed and reads as `undeclared`.
+
+## The file
+
+TOML. An unknown field, a missing required one or a wrong type is refused. Minutes are whole
+numbers from 1 to 43200. Names are lowercase letters, digits and `-`, at most 40 characters
+(20 for a phase). `run`, `count` and `command` are argument lists; no shell is implied.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `"quiet-job.v1"` |
+| `task` | The task being parked |
+| `cwd` | Absolute directory the job runs in; relative paths in the file start here |
+| `revision` | Optional full commit under review. It is recorded, not checked: add a pin input to catch a changed checkout |
+| `phase[]` | At least one; see below |
+| `input[]` | What must hold: `name`, `when` (`launch`, `resume`, `both`) and exactly one of `pin`, `file` with `sha256`, or `command` |
+| `approval[]` | An accepted approval of another document: `decision`, `subject` (repeated from the decision), `fixed[]`, and `attempts` (`allowed`, `used`, `evidence`) |
+| `alternative[]` | `name`, `label`, `replaces` (input names), `input[]`, and `run[]` (`phase`, `run`) |
+| `needs[]` | `class` and `why`, for something no window supplies: `root`, `person`, `desktop`, `tty`, `spend`, `external-service`, `push`, `publish`, `activate` or `delete` |
+| `ask[]` | `name`, `question`, `choice[]` (`name`, `text`, optional `alternative`; at least two) and `recommend`, a choice's name |
+
+A `pin` is `[<project>:]<ref>@<full commit>[:<path>,...]`, read in the checkout that holds
+`cwd`. `HEAD@<commit>` catches a changed worktree. It takes no `+hold`; a job that needs a
+fixed `main` puts that pin on the park.
+
+Never write an approval of the declaration itself into the file. tasks matches it by digest.
+
+| `phase[]` field | Meaning |
+| --- | --- |
+| `name`, `kind` | `kind` is `shareable` or `exclusive` |
+| `after` | Phases that must finish first |
+| `run`, `pilot` | The command, and `pilot = { minutes = <n> }` for the same command run with `HOST_LAUNCH_PILOT=1` |
+| `resources` | `kind` (`native` or `container`), `cpus` (`min`, `want`, `max`) and `memory`, one value such as `"24G"` |
+| `expected_minutes` | The whole phase |
+| `unit_minutes` | The most a stop can lose; at least `expected_minutes` unless resumable |
+| `pass_minutes` | The longest single launch before a clean checkpoint |
+| `stop` | `signal` (`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`) and `minutes` to checkpoint after it |
+| `resumable` | When true, `state`, `count` and `outcomes.checkpoint` are required |
+| `state`, `count` | The directory that survives between attempts, and a side-effect-free command that prints units done and total |
+| `progress`, `stall_minutes` | A path whose modification shows progress (default: the log), and how long without it means hung |
+| `outcomes` | Exit statuses for `done`, `checkpoint`, `refused` and `disturbed`; any other is a failure |
+| `refusal_retries` | Default 2 |
+| `disturbance` | `events` (`timer-service`, `held-unit`, `unit-restart`) that void an attempt, and `reruns`, default 1. Required when exclusive |
+| `fixed[]` | `name`, `what`, `kind` (`human` or `protective`) and `basis` |
+
+A `basis` is `{ words = "...", source = "..." }` for the user's own words,
+`{ decision = "<uuid>" }`, or `"agent"`. An agent-written limit is accepted with a warning,
+since the operator may not have set it.
+
+Example files are in `tests/fixtures/quiet_job/`.
+
+## The rows
+
+`tasks quiet-check <id>` prints them for one task, parked, claimed or neither; `tasks quiet`
+carries the same object as `readiness` on each row it could read. Both exit 0 whatever the
+rows say, and both hash every declared file, so a large input takes time. The object holds:
+
+- `declaration`: the bound attachment's `name`, `sha256`, `path`, `bound_at` and
+  `warnings`; absent when undeclared.
+- `job`: the parsed file with defaults filled in; absent unless its row passes.
+- `rows`: each with `check`, `status`, `reason`, `detail` and what was observed.
+- `not_answered`: each declared `command` input, which the caller must run.
+
+`status` is `pass`, `fail`, `unknown` or `not_applicable`. Only `pass` and `not_applicable`
+let a job through. Anything tasks could not read is `unknown`.
+
+| `check` | `pass` or `not_applicable` | `fail` | `unknown` |
+| --- | --- | --- | --- |
+| `declaration` | `bound` | `undeclared`, `attachment_missing`, `hash_changed`, `invalid`, `other_task` | `attachment_unreadable` |
+| `approval` | `direct`, `carried`, `declined_other`, `withdrawn`, `none` | `uncited`, `subject_mismatch`, `subject_changed`, `cited_not_accepted`, `declined`, `not_found` | `unanswered`, `no_declaration`, `subject_unreadable` |
+| `input` | `valid`, `none_declared` | `digest_changed`, `missing`, `not_a_file`, or a pin's reason | `unreadable`, `cwd_unreachable`, `no_declaration`, or a pin's reason |
+| `park_pin` | `valid`, `none_declared`, `not_parked` | a pin's reason | a pin's reason |
+| `claim` | `free`, `stale` | `held` | `unverifiable` |
+| `decision` | `none_open`, `open_suggestion` | `open` | |
+
+Pin reasons are those of a park's [`validity`](ownership.md#acquire-refresh-and-release).
+
+- `approval`: one row for each approval decision on the task, with its `state`, `subject`,
+  `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
+  declaration's sha256, so a new declaration loses the match. `carried` means the file cites
+  it, repeats its subject, and the subject's bytes are unchanged. tasks cannot tell whether
+  the limits carried from that document are complete, nor read a condition in the answer.
+- `input`: an input of an `alternative` carries its name in `alternative` and counts only once
+  that alternative is chosen.
+- `claim`: `held` carries the `holder`. tasks does not know who is asking, so a caller that
+  holds the task compares the holder itself.
+- `decision`: every open named decision. An open approval also has an `approval` row.
+
+A commit subject's `repo` is a free label. tasks compares it when the label is `records`,
+`code`, an absolute path, or a registered `<prefix>`, `<prefix>:records` or `<prefix>:code`;
+any other label reads as `subject_unreadable`.
+
+The task's own `status` is beside the rows, and no row judges it: a closed task can pass
+every check.
+
+## Failure and recovery
+
+- A refused park wrote nothing. Repair the file and park again.
+- If a park fails after its note landed, rerun the same command: the attachment and the
+  binding note are not added twice.
+- `attachment_missing` or `hash_changed`: park again with the file. If the attachment is
+  there with other bytes, the park refuses with `attachment_exists` until `tasks detach`
+  removes it.
+- `invalid` or `other_task`: the record was edited elsewhere, or a later tasks reads an older
+  file more strictly. Park with a corrected file.
+
+Known gaps: no row judges whether carried limits are complete, and an attachment moved to a
+blob store reads as `attachment_missing`.
+
+## Compatibility
+
+The binding adds no record key and no format version. A reader from before it shows the
+attachment and the note as ordinary ones and writes them back unchanged.

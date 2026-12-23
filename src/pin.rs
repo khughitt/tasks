@@ -1,8 +1,8 @@
 //! Ref pins a park declares and the read-time check that says whether each still holds.
 //! A pin names a ref and the commit it was queued against; with watched paths it stays
 //! valid while those paths are untouched. Readers evaluate pins into a `ParkValidity`, the
-//! one envelope every consumer inspects (a later `--input` check joins it as a second
-//! `ValidityCheck`). Nothing here writes: a reader never mutates Git state or a store.
+//! one envelope every consumer inspects; a declared file's digest is its second kind of
+//! `ValidityCheck`. Nothing here writes: a reader never mutates Git state or a store.
 //! Every Git call goes through `crate::git::at`. See records
 //! docs/specs/2026-12-06-park-run-conditions-design.md §6.
 
@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::model::TaskId;
 use crate::registry::Registry;
 use crate::repo::Kind;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -123,9 +124,41 @@ impl PinInvalidReason {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputInvalidReason {
+    DigestChanged,
+    Missing,
+    NotAFile,
+    Unreadable,
+    /// The directory the path resolves against is not on this host.
+    CwdUnreachable,
+}
+
+impl InputInvalidReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputInvalidReason::DigestChanged => "digest_changed",
+            InputInvalidReason::Missing => "missing",
+            InputInvalidReason::NotAFile => "not_a_file",
+            InputInvalidReason::Unreadable => "unreadable",
+            InputInvalidReason::CwdUnreachable => "cwd_unreachable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ValidityCheck {
+    Input {
+        status: ValidityStatus,
+        path: String,
+        sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observed_sha256: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<InputInvalidReason>,
+    },
     Pin {
         status: ValidityStatus,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,7 +182,15 @@ pub enum ValidityCheck {
 impl ValidityCheck {
     pub fn status(&self) -> ValidityStatus {
         match self {
-            ValidityCheck::Pin { status, .. } => *status,
+            ValidityCheck::Pin { status, .. } | ValidityCheck::Input { status, .. } => *status,
+        }
+    }
+
+    /// Why the check is not valid, as its JSON code; `None` when it is.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            ValidityCheck::Pin { reason, .. } => reason.map(PinInvalidReason::as_str),
+            ValidityCheck::Input { reason, .. } => reason.map(InputInvalidReason::as_str),
         }
     }
 
@@ -157,6 +198,22 @@ impl ValidityCheck {
     /// the line `quiet` and `show` print for a pin that is not valid.
     pub fn describe(&self) -> String {
         match self {
+            ValidityCheck::Input {
+                path,
+                sha256,
+                observed_sha256,
+                reason,
+                ..
+            } => {
+                let mut text = format!("{path} @ {}", short(sha256));
+                if let Some(observed) = observed_sha256 {
+                    text.push_str(&format!(" -> {}", short(observed)));
+                }
+                if let Some(reason) = reason {
+                    text.push_str(&format!(" ({})", reason.as_str()));
+                }
+                text
+            }
             ValidityCheck::Pin {
                 project,
                 ref_name,
@@ -412,6 +469,42 @@ impl PinCache {
             })
             .collect();
         ParkValidity::of(checks)
+    }
+
+    /// A pin written in a quiet job's declaration, read on this host in the checkout that
+    /// holds `cwd`. A directory outside any checkout, or absent here, is unknown.
+    pub fn check_declared_pin(
+        &mut self,
+        task_id: &TaskId,
+        spec: &str,
+        cwd: &Path,
+        registry: &Registry,
+        current_host: &str,
+    ) -> ValidityCheck {
+        let mut pin = parse_declared_pin(spec).expect("a parsed declaration holds valid pins");
+        pin.project = pin
+            .project
+            .map(|prefix| registry.canonical_prefix(&prefix).to_string());
+        let checkout = self.enclosing_checkout(cwd);
+        let dir = checkout.as_deref().unwrap_or(cwd);
+        self.check_pin(
+            Some(task_id),
+            &pin,
+            current_host,
+            dir,
+            registry,
+            current_host,
+        )
+    }
+
+    fn enclosing_checkout(&mut self, cwd: &Path) -> Option<PathBuf> {
+        if !cwd.is_dir() {
+            return None;
+        }
+        let run = self.git(cwd, &["rev-parse", "--show-toplevel"])?;
+        let text = String::from_utf8(run.stdout.clone()).ok()?;
+        run.succeeded()
+            .then(|| PathBuf::from(text.trim_end_matches('\n')))
     }
 
     fn check_pin(
@@ -701,6 +794,34 @@ fn split_hold(field: &str) -> Option<(&str, Option<&str>)> {
 /// stored under its current prefix.
 fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
     let refuse = |detail: &str| Error::Validation(format!("--pin {spec:?}: {detail}"));
+    let mut pin = parse_pin_shape(spec).map_err(|detail| refuse(&detail))?;
+    if let Some(prefix) = &pin.project {
+        let canonical = registry.canonical_prefix(prefix);
+        if registry.project_root(canonical).is_none() {
+            return Err(refuse(&format!("project {prefix:?} is not registered")));
+        }
+        pin.project = Some(canonical.to_string());
+    }
+    Ok(pin)
+}
+
+/// A pin in a declaration file: the `--pin` grammar with a full commit and no hold, since
+/// the file is frozen by its digest and cannot be completed or released later. The project
+/// is not looked up; an unregistered one reads as unknown on the host that checks it.
+pub fn parse_declared_pin(spec: &str) -> std::result::Result<RefPin, String> {
+    let pin = parse_pin_shape(spec)?;
+    if pin.commit.len() != 40 {
+        return Err(format!("{spec:?}: the commit must be the full 40 digits"));
+    }
+    if pin.hold.is_some() {
+        return Err(format!("{spec:?}: +hold belongs on the park's own --pin"));
+    }
+    Ok(pin)
+}
+
+/// The grammar alone, with the project prefix as written.
+fn parse_pin_shape(spec: &str) -> std::result::Result<RefPin, String> {
+    let refuse = |detail: &str| detail.to_string();
     let (left, right) = match spec.split_once('@') {
         Some((left, right)) if !right.contains('@') => (left, right),
         _ => {
@@ -716,13 +837,7 @@ fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
     let project = match project {
         None => None,
         Some("") => return Err(refuse("the project before ':' is empty")),
-        Some(prefix) => {
-            let canonical = registry.canonical_prefix(prefix);
-            if registry.project_root(canonical).is_none() {
-                return Err(refuse(&format!("project {prefix:?} is not registered")));
-            }
-            Some(canonical.to_string())
-        }
+        Some(prefix) => Some(prefix.to_string()),
     };
     if ref_name.is_empty()
         || ref_name.starts_with('-')
@@ -763,7 +878,7 @@ fn parse_pin(spec: &str, registry: &Registry) -> Result<RefPin> {
                 }
                 Ok(path.to_string())
             })
-            .collect::<Result<BTreeSet<_>>>()?
+            .collect::<std::result::Result<BTreeSet<_>, String>>()?
             .into_iter()
             .collect(),
     };
@@ -784,6 +899,59 @@ fn is_watched_path(path: &str) -> bool {
         && path
             .split('/')
             .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// The SHA-256 of a regular file, read through symlinks.
+pub fn file_sha256(path: &Path) -> std::result::Result<String, InputInvalidReason> {
+    let unreadable = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            InputInvalidReason::Missing
+        }
+        _ => InputInvalidReason::Unreadable,
+    };
+    // Judged before it is opened, so a FIFO cannot hold the command.
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(InputInvalidReason::NotAFile);
+    }
+    let mut file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).map_err(unreadable)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// A declared file against its digest, with a relative path read from `cwd`. A file that is
+/// gone invalidates the check only where `cwd` itself is present: elsewhere it is unknown.
+pub fn check_file(cwd: &Path, path: &str, sha256: &str) -> ValidityCheck {
+    let observed = if cwd.is_dir() {
+        file_sha256(&cwd.join(path))
+    } else {
+        Err(InputInvalidReason::CwdUnreachable)
+    };
+    let (status, observed_sha256, reason) = match observed {
+        Ok(observed) if observed == sha256 => (ValidityStatus::Valid, None, None),
+        Ok(observed) => (
+            ValidityStatus::Invalidated,
+            Some(observed),
+            Some(InputInvalidReason::DigestChanged),
+        ),
+        Err(reason) => (
+            match reason {
+                InputInvalidReason::Unreadable | InputInvalidReason::CwdUnreachable => {
+                    ValidityStatus::Unknown
+                }
+                _ => ValidityStatus::Invalidated,
+            },
+            None,
+            Some(reason),
+        ),
+    };
+    ValidityCheck::Input {
+        status,
+        path: path.to_string(),
+        sha256: sha256.to_string(),
+        observed_sha256,
+        reason,
+    }
 }
 
 /// Every `--pin` of one park, parsed; two pins on one `(project, ref)` are refused, since
@@ -1203,19 +1371,26 @@ mod tests {
     /// The one pin check of a single-pin park.
     fn only(validity: &ParkValidity) -> (ValidityStatus, Option<PinInvalidReason>) {
         assert_eq!(validity.checks.len(), 1, "{validity:?}");
-        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0];
+        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0] else {
+            panic!("{validity:?}")
+        };
         (*status, *reason)
     }
 
     fn changed(validity: &ParkValidity) -> Vec<String> {
-        let ValidityCheck::Pin { changed_paths, .. } = &validity.checks[0];
+        let ValidityCheck::Pin { changed_paths, .. } = &validity.checks[0] else {
+            panic!("{validity:?}")
+        };
         changed_paths.clone()
     }
 
     fn observed(validity: &ParkValidity) -> Option<String> {
         let ValidityCheck::Pin {
             observed_commit, ..
-        } = &validity.checks[0];
+        } = &validity.checks[0]
+        else {
+            panic!("{validity:?}")
+        };
         observed_commit.clone()
     }
 

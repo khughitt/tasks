@@ -38,6 +38,7 @@ pub mod parked;
 pub(crate) mod prime;
 pub mod projects;
 pub mod quiet;
+mod quiet_check;
 pub(crate) mod ready;
 mod recent;
 mod records;
@@ -486,6 +487,7 @@ fn dispatch(
                 by,
                 source,
                 on_decision,
+                declaration,
             } = *args;
             park::run(
                 open_id_write_ctx(dir, &id, host.clone())?,
@@ -509,6 +511,7 @@ fn dispatch(
                     by,
                     source,
                     on_decision,
+                    declaration,
                 },
             )
         }
@@ -654,6 +657,7 @@ fn dispatch(
                 quiet::QuietFilters::parse(overnight, &require, on_host, stale, valid_only)?;
             quiet::run(open_read_ctx(dir, &scope, host.clone())?, limit, filters)
         }
+        Command::QuietCheck { id } => quiet_check::run(open_id_ctx(dir, &id, host.clone())?, &id),
         Command::Goals {
             sort,
             reverse,

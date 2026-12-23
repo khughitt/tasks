@@ -1,0 +1,54 @@
+# Carries one approval of another document, offers an alternative recipe, and asks the
+# operator which to run.
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+
+[[approval]]
+decision = "00000000-0000-4000-8000-000000000001"
+subject = { path = "plan.md", sha256 = "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971" }
+attempts = { allowed = 2, used = 1, evidence = "attempt 1 stopped at preflight, log.txt on the task" }
+
+[[approval.fixed]]
+name = "one-model"
+what = "only the approved model runs"
+kind = "human"
+basis = { decision = "00000000-0000-4000-8000-000000000001" }
+
+[[input]]
+name = "full-tables"
+when = "launch"
+file = "tables.txt"
+sha256 = "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd"
+
+[[alternative]]
+name = "small"
+label = "small tables"
+replaces = ["full-tables"]
+input = [
+    { name = "small-tables", when = "launch", file = "small.txt", sha256 = "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd" },
+]
+run = [{ phase = "compare", run = ["./compare", "--tables", "small.txt"] }]
+
+[[phase]]
+name = "compare"
+kind = "shareable"
+run = ["./compare", "--tables", "tables.txt"]
+pilot = { minutes = 2 }
+resources = { kind = "native", cpus = { min = 1, want = 4, max = 8 }, memory = "4096M" }
+expected_minutes = 45
+unit_minutes = 45
+pass_minutes = 45
+stop = { signal = "SIGTERM", minutes = 1 }
+resumable = false
+stall_minutes = 10
+outcomes = { done = [0] }
+
+[[ask]]
+name = "tables"
+question = "Which tables should the comparison use?"
+recommend = "full"
+choice = [
+    { name = "full", text = "the full tables, about 45 minutes" },
+    { name = "small", text = "the small tables, about 5 minutes", alternative = "small" },
+]

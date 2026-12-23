@@ -1,0 +1,61 @@
+# A measurement alone on the host, then a long pass that resumes from its state directory.
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+revision = "1111111111111111111111111111111111111111"
+
+[[input]]
+name = "checkout"
+when = "both"
+pin = "HEAD@1111111111111111111111111111111111111111"
+
+[[input]]
+name = "tables"
+when = "launch"
+file = "tables.txt"
+sha256 = "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd"
+
+[[input]]
+name = "disk"
+when = "both"
+command = ["./enough-disk", "40G"]
+
+[[phase]]
+name = "latency"
+kind = "exclusive"
+run = ["./measure", "--cases", "24"]
+pilot = { minutes = 2 }
+resources = { kind = "native", cpus = { min = 4, want = 4, max = 4 }, memory = "8G" }
+expected_minutes = 25
+unit_minutes = 25
+pass_minutes = 25
+stop = { signal = "SIGINT", minutes = 1 }
+resumable = false
+stall_minutes = 5
+outcomes = { done = [0, 3], refused = [75], disturbed = [76] }
+disturbance = { events = ["timer-service", "held-unit"], reruns = 2 }
+
+[[phase.fixed]]
+name = "four-cpus"
+what = "every case runs at 4 CPUs, as the baseline did"
+kind = "human"
+basis = { words = "keep it at four so the numbers compare", source = "message of 2026-12-20" }
+
+[[phase]]
+name = "sweep"
+kind = "shareable"
+after = ["latency"]
+run = ["./sweep", "--state", "state/sweep"]
+pilot = { minutes = 4 }
+resources = { kind = "native", cpus = { min = 2, want = 10, max = 14 }, memory = "32G" }
+expected_minutes = 600
+unit_minutes = 12
+pass_minutes = 180
+stop = { signal = "SIGTERM", minutes = 5 }
+resumable = true
+state = "state/sweep"
+count = ["./sweep", "--state", "state/sweep", "--count"]
+progress = "state/sweep/heartbeat"
+stall_minutes = 20
+outcomes = { done = [0], checkpoint = [3], refused = [75] }
+refusal_retries = 4

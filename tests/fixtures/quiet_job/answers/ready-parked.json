@@ -1,0 +1,253 @@
+{
+  "declaration": {
+    "bound_at": "2026-01-01T00:00:00Z",
+    "name": "quiet-job-abababababab.toml",
+    "path": "/work/project/tasks/files/qj-000001/quiet-job-abababababab.toml",
+    "sha256": "abababababababababababababababababababababababababababababababab"
+  },
+  "host": "host-a",
+  "id": "qj-000001",
+  "job": {
+    "alternative": [],
+    "approval": [],
+    "ask": [],
+    "cwd": "/work/project",
+    "input": [
+      {
+        "name": "checkout",
+        "pin": "HEAD@1111111111111111111111111111111111111111",
+        "when": "both"
+      },
+      {
+        "file": "tables.txt",
+        "name": "tables",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "when": "launch"
+      },
+      {
+        "command": [
+          "./enough-disk",
+          "40G"
+        ],
+        "name": "disk",
+        "when": "both"
+      }
+    ],
+    "needs": [],
+    "phase": [
+      {
+        "after": [],
+        "disturbance": {
+          "events": [
+            "timer-service",
+            "held-unit"
+          ],
+          "reruns": 2
+        },
+        "expected_minutes": 25,
+        "fixed": [
+          {
+            "basis": {
+              "source": "message of 2026-12-20",
+              "words": "keep it at four so the numbers compare"
+            },
+            "kind": "human",
+            "name": "four-cpus",
+            "what": "every case runs at 4 CPUs, as the baseline did"
+          }
+        ],
+        "kind": "exclusive",
+        "name": "latency",
+        "outcomes": {
+          "checkpoint": [],
+          "disturbed": [
+            76
+          ],
+          "done": [
+            0,
+            3
+          ],
+          "refused": [
+            75
+          ]
+        },
+        "pass_minutes": 25,
+        "pilot": {
+          "minutes": 2
+        },
+        "refusal_retries": 2,
+        "resources": {
+          "cpus": {
+            "max": 4,
+            "min": 4,
+            "want": 4
+          },
+          "kind": "native",
+          "memory": "8G"
+        },
+        "resumable": false,
+        "run": [
+          "./measure",
+          "--cases",
+          "24"
+        ],
+        "stall_minutes": 5,
+        "stop": {
+          "minutes": 1,
+          "signal": "SIGINT"
+        },
+        "unit_minutes": 25
+      },
+      {
+        "after": [
+          "latency"
+        ],
+        "count": [
+          "./sweep",
+          "--state",
+          "state/sweep",
+          "--count"
+        ],
+        "expected_minutes": 600,
+        "fixed": [],
+        "kind": "shareable",
+        "name": "sweep",
+        "outcomes": {
+          "checkpoint": [
+            3
+          ],
+          "disturbed": [],
+          "done": [
+            0
+          ],
+          "refused": [
+            75
+          ]
+        },
+        "pass_minutes": 180,
+        "pilot": {
+          "minutes": 4
+        },
+        "progress": "state/sweep/heartbeat",
+        "refusal_retries": 4,
+        "resources": {
+          "cpus": {
+            "max": 14,
+            "min": 2,
+            "want": 10
+          },
+          "kind": "native",
+          "memory": "32G"
+        },
+        "resumable": true,
+        "run": [
+          "./sweep",
+          "--state",
+          "state/sweep"
+        ],
+        "stall_minutes": 20,
+        "state": "state/sweep",
+        "stop": {
+          "minutes": 5,
+          "signal": "SIGTERM"
+        },
+        "unit_minutes": 12
+      }
+    ],
+    "revision": "1111111111111111111111111111111111111111",
+    "schema": "quiet-job.v1",
+    "task": "qj-000001"
+  },
+  "not_answered": [
+    {
+      "check": "input",
+      "name": "disk",
+      "reason": "command",
+      "when": "both"
+    }
+  ],
+  "park": {
+    "at": "2026-01-01T00:00:00Z",
+    "conditions": {
+      "display": "any",
+      "host_load": "idle",
+      "host_scope": {
+        "kind": "current"
+      },
+      "presence": "unattended"
+    },
+    "host": "host-a",
+    "minutes": 625,
+    "next_step": "run it",
+    "owner": "main",
+    "reason": "quiet",
+    "session": "test:preparer",
+    "waiting_on": "agent",
+    "worktree": "/work/project"
+  },
+  "rows": [
+    {
+      "check": "declaration",
+      "detail": "quiet-job-abababababab.toml is bound and valid",
+      "name": "quiet-job-abababababab.toml",
+      "reason": "bound",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "status": "pass"
+    },
+    {
+      "check": "approval",
+      "detail": "the task has no approval decision",
+      "reason": "none",
+      "status": "not_applicable"
+    },
+    {
+      "check": "input",
+      "detail": "checkout: HEAD @ 11111111",
+      "name": "checkout",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "ref": "HEAD",
+        "status": "valid"
+      },
+      "reason": "valid",
+      "status": "pass",
+      "when": "both"
+    },
+    {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "valid"
+      },
+      "reason": "valid",
+      "status": "pass",
+      "when": "launch"
+    },
+    {
+      "check": "park_pin",
+      "detail": "the park has no --pin",
+      "reason": "none_declared",
+      "status": "not_applicable"
+    },
+    {
+      "check": "claim",
+      "detail": "no session holds the task",
+      "reason": "free",
+      "status": "pass"
+    },
+    {
+      "check": "decision",
+      "detail": "no named decision is open",
+      "reason": "none_open",
+      "status": "pass"
+    }
+  ],
+  "status": "todo",
+  "title": "Queued run",
+  "warnings": []
+}

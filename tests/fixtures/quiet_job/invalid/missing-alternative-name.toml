@@ -1,0 +1,21 @@
+# refused: missing field `name`
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+
+[[phase]]
+name = "survey"
+kind = "shareable"
+run = ["./run-survey"]
+pilot = { minutes = 3 }
+resources = { kind = "native", cpus = { min = 2, want = 8, max = 12 }, memory = "16G" }
+expected_minutes = 90
+unit_minutes = 90
+pass_minutes = 90
+stop = { signal = "SIGTERM", minutes = 1 }
+resumable = false
+stall_minutes = 15
+outcomes = { done = [0] }
+
+[[alternative]]
+label = "small tables"
