@@ -26,7 +26,7 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
 | --- | --- |
 | [selection.md](selection.md) | you file a task (duplicate check), go beyond `ready`, `next` or `show`, use list filters (`--tag`, `--since`, `--until`, `--date-field`, `--parent none`, `--under`, `--needs-review`, `-n`), retrospective queries, `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
 | [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
-| [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, or write a quiet-run `run:` note |
+| [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, write a quiet-run `run:` note, or take a user through several items or questions |
 | [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`, `park --decision-kind`), read `show`'s `actions`, or record a wait on an event or approval instead of a `--defer` date (**Record gates as prerequisites**) |
 | [workspace.md](workspace.md) | you create, hydrate or resume a task worktree, or run its code live |
 | [commits.md](commits.md) | a write warns `commit_deferred:`, `commit_failed:`, `commit_unavailable:` or `cleanup needs attention:`, a hook refuses a record commit, a lock wait prints, or you run `tasks commit` |
@@ -146,10 +146,13 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
    `capability`, `quiet`) need no linked decision. First complete the
    applicable [retention accounting](retention.md#artifact-placement-and-retention). It records the next step
    and this session in the shared store, releases your claim, and leaves status alone;
-   `start` resumes it. A host pointer a live test repointed into the task's worktree (a
-   launcher symlink, a service unit, a config include) is restored before the park, or
-   the park text names it: the record is where the next session learns of it. Add
-   `--reason` when one of these fits, and leave it off otherwise:
+   `start` resumes execution. A user's reply alone does not: discuss and append evidence
+   while parked, and `start` in the same turn an answer makes the next action yours
+   ([Parked discussion](parking.md#parked-discussion)). A host pointer a live test
+   repointed into the task's worktree (a launcher symlink, a service unit, a config
+   include) is restored before the park, or the park text names it: the record is where
+   the next session learns of it. Add `--reason` when one of these fits, and leave it
+   off otherwise:
    `review` (the user must inspect and judge an artifact), `decision` (only the user can
    decide), `approval` (you hold a recommendation and want it confirmed), `environment`
    (the checkout or machine cannot run the work), `dependency` (another task or project
