@@ -71,6 +71,43 @@ impl Fixture {
         Fixture { dir, id, ..outer }
     }
 
+    /// A project whose records are in another repository than its code.
+    fn detached() -> Fixture {
+        let mut fixture = Fixture::new();
+        let home = fixture.env.home.path().canonicalize().unwrap();
+        let (code, records) = (home.join("code"), home.join("records"));
+        let root = records.to_str().unwrap();
+        fixture.git(&["init", "-q", "-b", "main", root]);
+        git_fixture::assert_repo(&home, &records);
+        fixture.git(&["-C", root, "commit", "-q", "--allow-empty", "-m", "seed"]);
+        fixture.git(&["clone", "-q", ".", code.to_str().unwrap()]);
+        fixture.dir = code;
+        fixture.json(&["init", "--prefix", "dt", "--records", root]);
+        fixture.id = id_of(fixture.json(&["add", "Queued run", "--status", "todo"]));
+        fixture
+    }
+
+    /// `sm`, a submodule holding one file, `a`.
+    fn submodule(&mut self) {
+        let library = self.env.home.path().canonicalize().unwrap().join("library");
+        let shown = library.to_str().unwrap();
+        self.git(&["init", "-q", "-b", "main", shown]);
+        git_fixture::assert_repo(self.env.home.path(), &library);
+        std::fs::write(library.join("a"), "one").unwrap();
+        self.git(&["-C", shown, "add", "a"]);
+        self.git(&["-C", shown, "commit", "-qm", "seed"]);
+        let local = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+        self.git(&[&local[..], &["add", shown, "sm"]].concat());
+        self.git(&["commit", "-qm", "submodule"]);
+        self.commit = self.git(&["rev-parse", "HEAD"]);
+    }
+
+    /// The approval rows of `text` once parked.
+    fn approvals_of(&self, text: &str) -> Vec<String> {
+        self.park(text);
+        states(&self.check(), "approval")
+    }
+
     /// The job's directory moved to a new worktree of the project.
     fn worktree(&self) -> PathBuf {
         let path = self.env.home.path().canonicalize().unwrap().join("wt");
@@ -728,6 +765,13 @@ fn input_row_in_each_state() {
         change(&fx);
         examples.both(&fx);
     }
+    let mut within = Fixture::new();
+    within.submodule();
+    within.park(&needing(
+        &within,
+        &format!("pin = \"HEAD@{}:sm/a\"", within.commit),
+    ));
+    examples.both(&within);
     let elsewhere = Fixture::new();
     let gone = elsewhere.dir.join("gone").display().to_string();
     elsewhere.park(&needing(&elsewhere, &file("tables.txt")).replace(
@@ -746,6 +790,7 @@ fn input_row_in_each_state() {
         "ref_moved",
         "paths_changed",
         "worktree_changed",
+        "path_in_submodule",
         "repo_unreachable",
         "cwd_unreachable",
     ];
@@ -1007,6 +1052,49 @@ fn a_changed_worktree_is_seen_from_the_declared_directory() {
     assert_eq!(rows(&answer, "input")[0]["status"], "unknown", "{answer}");
 }
 
+#[test]
+fn a_check_of_the_worktree_leaves_its_index_alone() {
+    // Without the refresh, Git's own diff reads a touched file as an edited one.
+    let judged = ["true", "false"].map(|refresh| {
+        let fx = Fixture::new();
+        fx.git(&["config", "diff.autoRefreshIndex", refresh]);
+        let pin = format!("pin = \"HEAD@{}\"", fx.commit);
+        fx.park(&needing(&fx, &pin));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let plan = std::fs::File::open(fx.dir.join("plan.md")).unwrap();
+        plan.set_modified(later).unwrap();
+        let index = std::fs::read(fx.dir.join(".git/index")).unwrap();
+        let answer = states(&fx.check(), "input").remove(0);
+        fx.json(&["quiet"]);
+        let kept = std::fs::read(fx.dir.join(".git/index")).unwrap() == index;
+        (answer, kept)
+    });
+    assert_eq!(judged, [0; 2].map(|_| ("pass/valid".to_string(), true)));
+}
+
+#[test]
+fn a_pin_sees_a_submodule_change_or_says_it_cannot() {
+    let mut fx = Fixture::new();
+    fx.submodule();
+    // Settings that hide a submodule's edits from Git's own commands.
+    fx.git(&["config", "diff.ignoreSubmodules", "all"]);
+    fx.git(&["config", "submodule.sm.ignore", "all"]);
+    let bind = |watched: &str| {
+        let pin = format!("pin = \"{watched}\"").replace("COMMIT", &fx.commit);
+        fx.park(&needing(&fx, &pin));
+        states(&fx.check(), "input")
+    };
+    assert_eq!(bind("HEAD@COMMIT"), ["pass/valid"]);
+    assert_eq!(bind("HEAD@COMMIT:sm"), ["pass/valid"]);
+    let hidden = ["unknown/path_in_submodule"];
+    assert_eq!(bind("HEAD@COMMIT:sm/a"), hidden);
+    assert_eq!(bind("main@COMMIT:plan.md,sm/a"), hidden);
+    std::fs::write(fx.dir.join("sm/a"), "two").unwrap();
+    assert_eq!(bind("HEAD@COMMIT"), ["fail/worktree_changed"]);
+    assert_eq!(bind("HEAD@COMMIT:sm"), ["fail/worktree_changed"]);
+    assert_eq!(bind("HEAD@COMMIT:plan.md"), ["pass/valid"]);
+}
+
 /// A shareable job citing an approval of `path` at `commit`.
 fn citing_commit(fx: &Fixture, repo: &str, path: &str, commit: &str) -> String {
     format!(
@@ -1049,21 +1137,10 @@ fn an_approval_by_commit_is_carried_until_its_document_changes() {
 
 #[test]
 fn an_approved_document_is_read_where_the_job_runs() {
-    let forms: [fn(&Fixture) -> String; 2] = [
-        |fx| {
-            fx.approve(DECISION, "plan.md", &sha256(PLAN));
-            citing(fx, DECISION, "plan.md", &sha256(PLAN))
-        },
-        |fx| {
-            fx.approve_commit(DECISION, "code", "plan.md", &fx.commit);
-            citing_commit(fx, "code", "plan.md", &fx.commit)
-        },
-    ];
-    for form in forms {
+    for form in FORMS {
         let fx = Fixture::new();
         let worktree = fx.worktree();
         let text = fx.in_directory(&form(&fx), &worktree);
-        fx.answer(DECISION, "--accept");
         fx.park(&text);
         // The project's checkout moved on; the job still reads the approved copy.
         fx.write("plan.md", "a later plan");
@@ -1075,6 +1152,189 @@ fn an_approved_document_is_read_where_the_job_runs() {
         std::fs::remove_file(worktree.join("plan.md")).unwrap();
         assert_eq!(states(&fx.check(), "approval"), ["pass/carried"]);
     }
+}
+
+/// The plan approved and cited at the fixture's commit, in each form a pin takes.
+const FORMS: [fn(&Fixture) -> String; 2] = [
+    |fx| {
+        fx.approve(DECISION, "plan.md", &sha256(PLAN));
+        fx.answer(DECISION, "--accept");
+        citing(fx, DECISION, "plan.md", &sha256(PLAN))
+    },
+    |fx| {
+        fx.approve_commit(DECISION, "code", "plan.md", &fx.commit);
+        fx.answer(DECISION, "--accept");
+        citing_commit(fx, "code", "plan.md", &fx.commit)
+    },
+];
+
+const CHANGED: [&str; 1] = ["fail/subject_changed"];
+const UNREADABLE: [&str; 1] = ["unknown/subject_unreadable"];
+const CARRIED: [&str; 1] = ["pass/carried"];
+
+/// The approval rows a step gives in each of `FORMS`, so that one form cannot hide the other.
+fn in_each_form<const N: usize>(
+    judge: impl Fn(fn(&Fixture) -> String) -> [Vec<String>; N],
+) -> [[Vec<String>; N]; 2] {
+    FORMS.map(judge)
+}
+
+#[test]
+fn an_older_clone_is_judged_by_its_own_copy() {
+    // A shallow clone does not have the history that would show it is the same project.
+    for depth in [&[][..], &["--depth", "1"]] {
+        let judged = in_each_form(|form| {
+            let mut fx = Fixture::new();
+            let clone = fx.env.home.path().canonicalize().unwrap().join("clone");
+            let shown = clone.to_str().unwrap();
+            let source = format!("file://{}", fx.dir.display());
+            fx.write("plan.md", "the plan before it");
+            fx.git(&["commit", "-qam", "before"]);
+            fx.git(&[&["clone", "-q"], depth, &[&source, shown]].concat());
+            fx.write("plan.md", PLAN);
+            fx.git(&["commit", "-qam", "approved"]);
+            fx.commit = fx.git(&["rev-parse", "HEAD"]);
+            let behind = fx.approvals_of(&fx.in_directory(&form(&fx), &clone));
+            fx.git(&["-C", shown, "fetch", "-q"]);
+            let fetched = states(&fx.check(), "approval");
+            fx.git(&["-C", shown, "merge", "-q", "--ff-only", "@{u}"]);
+            [behind, fetched, states(&fx.check(), "approval")]
+        });
+        assert_eq!(judged, [[CHANGED, CHANGED, CARRIED]; 2], "{depth:?}");
+    }
+}
+
+#[test]
+fn a_copy_outside_git_is_judged_too() {
+    let judged = in_each_form(|form| {
+        let fx = Fixture::new();
+        let exported = fx.env.home.path().canonicalize().unwrap().join("exported");
+        std::fs::create_dir(&exported).unwrap();
+        std::fs::write(exported.join("plan.md"), "the plan before it").unwrap();
+        [fx.approvals_of(&fx.in_directory(&form(&fx), &exported))]
+    });
+    assert_eq!(judged, [[CHANGED]; 2]);
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_is_unknown() {
+    let judged = in_each_form(|form| {
+        let fx = Fixture::new();
+        let worktree = fx.worktree();
+        let text = fx.in_directory(&form(&fx), &worktree);
+        let copy = worktree.join("plan.md");
+        let locked = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        std::fs::set_permissions(&copy, locked).unwrap();
+        let locked = fx.approvals_of(&text);
+        std::fs::remove_file(&copy).unwrap();
+        std::os::unix::fs::symlink("nowhere", &copy).unwrap();
+        let dangling = states(&fx.check(), "approval");
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        let directory = states(&fx.check(), "approval");
+        let gone = fx.in_directory(&fx.shareable(), &fx.dir.join("gone"));
+        let gone = text.replace(fx.in_directory(&fx.shareable(), &worktree).as_str(), &gone);
+        [locked, dangling, directory, fx.approvals_of(&gone)]
+    });
+    assert_eq!(judged, [[UNREADABLE; 4]; 2]);
+}
+
+#[test]
+fn a_directory_in_a_submodule_is_judged_by_the_worktree_around_it() {
+    let judged = in_each_form(|form| {
+        let mut fx = Fixture::new();
+        fx.submodule();
+        let worktree = fx.worktree();
+        let local = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+        let at = ["-C", worktree.to_str().unwrap()];
+        fx.git(&[&at[..], &local[..], &["update", "--init"]].concat());
+        // The submodule's own file of that name is another document.
+        std::fs::write(worktree.join("sm/plan.md"), "the library's plan").unwrap();
+        let first = fx.approvals_of(&fx.in_directory(&form(&fx), &worktree.join("sm")));
+        std::fs::write(worktree.join("plan.md"), "a later plan").unwrap();
+        [first, states(&fx.check(), "approval")]
+    });
+    assert_eq!(judged, [[CARRIED, CHANGED]; 2]);
+}
+
+#[test]
+fn a_namesake_beside_the_job_does_not_stand_in_for_the_document() {
+    let judged = in_each_form(|form| {
+        let fx = Fixture::new();
+        let worktree = fx.worktree();
+        let within = worktree.join("within");
+        std::fs::create_dir(&within).unwrap();
+        std::fs::write(within.join("plan.md"), PLAN).unwrap();
+        std::fs::write(worktree.join("plan.md"), "a later plan").unwrap();
+        [fx.approvals_of(&fx.in_directory(&form(&fx), &within))]
+    });
+    assert_eq!(judged, [[CHANGED]; 2]);
+}
+
+#[test]
+fn a_checkout_behind_the_labelled_repository_is_compared_with_it() {
+    // The label's repository has the commit; the project's own has only its past.
+    let mut fx = Fixture::new();
+    let ahead = fx.env.home.path().canonicalize().unwrap().join("ahead");
+    let shown = ahead.to_str().unwrap();
+    fx.git(&["clone", "-q", ".", shown]);
+    std::fs::write(ahead.join("plan.md"), "a later plan").unwrap();
+    fx.git(&["-C", shown, "commit", "-qam", "later"]);
+    fx.commit = fx.git(&["-C", shown, "rev-parse", "HEAD"]);
+    fx.approve_commit(DECISION, shown, "plan.md", &fx.commit);
+    fx.answer(DECISION, "--accept");
+    let text = citing_commit(&fx, shown, "plan.md", &fx.commit);
+    assert_eq!(fx.approvals_of(&text), CHANGED);
+    fx.write("plan.md", "a later plan");
+    assert_eq!(states(&fx.check(), "approval"), CARRIED);
+}
+
+#[test]
+fn an_unrelated_namesake_does_not_keep_an_approved_job_out() {
+    for form in FORMS {
+        let fx = Fixture::detached();
+        let top = fx.dir.with_file_name("records");
+        git_fixture::assert_repo(fx.env.home.path(), &top);
+        std::fs::write(top.join("plan.md"), "about something else").unwrap();
+        assert_eq!(fx.approvals_of(&form(&fx)), CARRIED);
+        fx.write("plan.md", "a later plan");
+        assert_eq!(states(&fx.check(), "approval"), CHANGED);
+    }
+
+    // Another repository's document, whose name the project's own repository also uses.
+    let mut fx = Fixture::new();
+    let other = fx.env.init("yy");
+    let shown = other.to_str().unwrap().to_string();
+    fx.git(&["init", "-q", "-b", "main", &shown]);
+    git_fixture::assert_repo(fx.env.home.path(), &other);
+    std::fs::write(other.join("plan.md"), "the other project's plan").unwrap();
+    fx.git(&["-C", &shown, "add", "plan.md"]);
+    fx.git(&["-C", &shown, "commit", "-qm", "theirs"]);
+    let theirs = fx.git(&["-C", &shown, "rev-parse", "HEAD"]);
+    fx.approve_commit(DECISION, "yy", "plan.md", &theirs);
+    fx.answer(DECISION, "--accept");
+    let text = citing_commit(&fx, "yy", "plan.md", &theirs);
+    assert_eq!(fx.approvals_of(&text), CARRIED);
+    std::fs::write(other.join("plan.md"), "revised").unwrap();
+    assert_eq!(states(&fx.check(), "approval"), CHANGED);
+}
+
+#[test]
+fn a_label_naming_the_projects_own_checkout_is_the_project() {
+    // The approved revision is on the job's branch alone until it merges.
+    let mut fx = Fixture::new();
+    let worktree = fx.worktree();
+    std::fs::write(worktree.join("plan.md"), "a later plan").unwrap();
+    let at = worktree.to_str().unwrap().to_string();
+    fx.git(&["-C", &at, "commit", "-qam", "later"]);
+    fx.commit = fx.git(&["-C", &at, "rev-parse", "HEAD"]);
+    let own = fx.dir.to_str().unwrap().to_string();
+    fx.approve_commit(DECISION, &own, "plan.md", &fx.commit);
+    fx.answer(DECISION, "--accept");
+    let text = citing_commit(&fx, &own, "plan.md", &fx.commit);
+    let cwd = format!("cwd = {own:?}");
+    let text = text.replacen(&cwd, &format!("cwd = {at:?}"), 1);
+    assert_eq!(fx.approvals_of(&text), CARRIED);
 }
 
 #[test]
@@ -1203,6 +1463,65 @@ fn a_decline_of_a_cited_document_counts_however_its_pin_is_spelled() {
             ["pass/carried", "fail/declined"]
         );
     }
+}
+
+#[test]
+fn a_decline_of_the_same_bytes_counts_in_either_form() {
+    type Refuse = fn(&Fixture);
+    let by_digest: Refuse = |fx| fx.approve(OTHER_DECISION, "plan.md", &sha256(PLAN));
+    let by_commit: Refuse = |fx| {
+        fx.approve_commit(OTHER_DECISION, "code", "plan.md", &fx.commit);
+    };
+    // The next commit left the document as it was.
+    let by_next: Refuse = |fx| {
+        fx.advance();
+        let next = fx.git(&["rev-parse", "HEAD"]);
+        fx.approve_commit(OTHER_DECISION, "code", "plan.md", &next);
+    };
+    let [digest, commit] = FORMS;
+    let judged =
+        [(digest, by_commit), (commit, by_digest), (commit, by_next)].map(|(form, refuse)| {
+            let fx = Fixture::new();
+            let text = form(&fx);
+            refuse(&fx);
+            fx.answer(OTHER_DECISION, "--decline");
+            fx.approvals_of(&text)
+        });
+    assert_eq!(judged, [["pass/carried", "fail/declined"]; 3]);
+
+    // The bound declaration itself, by the commit that holds it.
+    let fx = Fixture::new();
+    let text = fx.shareable();
+    fx.approve(DECISION, "job.toml", &sha256(&text));
+    fx.answer(DECISION, "--accept");
+    fx.write("job.toml", &text);
+    fx.git(&["add", "job.toml"]);
+    fx.git(&["commit", "-qm", "job"]);
+    let holds = fx.git(&["rev-parse", "HEAD"]);
+    fx.approve_commit(OTHER_DECISION, "code", "job.toml", &holds);
+    fx.answer(OTHER_DECISION, "--decline");
+    assert_eq!(fx.approvals_of(&text), ["pass/direct", "fail/declined"]);
+}
+
+#[test]
+fn a_decline_that_cannot_be_read_counts_until_a_later_acceptance() {
+    let absent = "f".repeat(40);
+    let after = Fixture::new();
+    let text = FORMS[0](&after);
+    after.approve_commit(OTHER_DECISION, "code", "plan.md", &absent);
+    after.answer(OTHER_DECISION, "--decline");
+    assert_eq!(
+        after.approvals_of(&text),
+        ["pass/carried", "unknown/subject_unreadable"]
+    );
+    let before = Fixture::new();
+    before.approve_commit(OTHER_DECISION, "code", "plan.md", &absent);
+    before.answer(OTHER_DECISION, "--decline");
+    let text = FORMS[0](&before);
+    assert_eq!(
+        before.approvals_of(&text),
+        ["not_applicable/declined_other", "pass/carried"]
+    );
 }
 
 #[test]

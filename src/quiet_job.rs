@@ -6,6 +6,7 @@ mod approvals;
 mod binding;
 mod checks;
 mod declaration;
+mod documents;
 
 pub use binding::{NOTE_PREFIX, Prepared, prepare};
 pub use checks::{CheckKind, Readiness, Subject, declared_rows, readiness};

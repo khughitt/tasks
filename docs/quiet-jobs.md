@@ -58,8 +58,9 @@ numbers from 1 to 43200. Names are lowercase letters, digits and `-`, at most 40
 A `pin` is `[<project>:]<ref>@<full commit>[:<path>,...]`, read in the checkout that holds
 `cwd`. `HEAD@<commit>` catches a changed worktree: a moved `HEAD`, and uncommitted edits to
 tracked files, staged or not (`worktree_changed`). With paths, only those count. Any other
-ref is compared by commit alone. A declared pin takes no `+hold`; a job that needs a fixed
-`main` puts that pin on the park.
+ref is compared by commit alone. Name a submodule by its own path: a path below one reads as
+`path_in_submodule` (`unknown`), since the checkout's history does not say what changed there.
+A declared pin takes no `+hold`; a job that needs a fixed `main` puts that pin on the park.
 
 Never write an approval of the declaration itself into the file. tasks matches it by digest.
 
@@ -112,13 +113,14 @@ let a job through. Anything tasks could not read is `unknown`.
 | `decision` | `none_open`, `open_suggestion` | `open` | |
 
 Pin reasons are those of a park's [`validity`](ownership.md#acquire-refresh-and-release),
-and `worktree_changed` (`fail`) on a declared `HEAD` pin.
+with `worktree_changed` (`fail`) and `path_in_submodule` (`unknown`) on a declared pin.
 
 - `approval`: one row for each approval decision on the task, with its `state`, `subject`,
   `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
   it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
-  blocks however its path or label is spelled. `superseded` means a later accepted approval
+  blocks whichever form, commit, path or label it pins them by. One whose commit cannot be
+  read here is `unknown`, until an approval that holds is accepted after it. `superseded` means a later accepted approval
   of the same document, named in `superseded_by`, is `direct` or `carried`; the same document
   is the same path and repository label, and all revisions of a bound declaration are one.
   Later is by acceptance, not by when it was asked. tasks cannot tell whether
@@ -129,13 +131,24 @@ and `worktree_changed` (`fail`) on a declared `HEAD` pin.
   holds the task compares the holder itself.
 - `decision`: every open named decision. An open approval also has an `approval` row.
 
-A cited document is compared in the checkout that holds `cwd`, or in the project's own
-checkout where that has no copy, and in the project's records. Every place that has it must
-hold the approved bytes. A digest path is relative to one of those directories or to its
-repository's top, a commit path to the top. A commit is looked up in the same places whatever
-its `repo` label says; a label that is an absolute path, or a registered prefix with an
-optional `:code` or `:records`, adds that repository. A document found nowhere reads as
-`subject_unreadable`.
+A cited document is read from the first of these places that has a file at its path, and that
+copy alone decides:
+
+1. the checkout that holds `cwd`, then one around it, such as the worktree a submodule is in;
+2. the project's own checkout;
+3. the project's records;
+4. for a commit, the repository its `repo` label names: an absolute path, or a registered
+   prefix with an optional `:code` or `:records`. Any other label is only a label.
+
+Only an absent file moves on to the next place. A copy that is there and cannot be read, a
+missing `cwd` and a document found nowhere are all `subject_unreadable`.
+
+A commit path starts at its repository's top. The approved bytes come from any of these places
+that has the commit, and only repositories sharing the commit's history count: a clone that
+has not fetched it does, another project's file of the same name does not. A digest names no
+repository, so any file at its path counts. Its path starts at the project's directory, then at
+its repository's top, then at `cwd`. Cite by commit where the same path exists in both code and
+records.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
 every check.
@@ -152,7 +165,8 @@ every check.
   file more strictly. Park with a corrected file.
 
 Known gaps: no row judges whether carried limits are complete, a new untracked file does not
-change a `HEAD` pin, and an attachment moved to a blob store reads as `attachment_missing`.
+change a `HEAD` pin, a document missing from the job's checkout is judged by the project's own
+copy, and an attachment moved to a blob store reads as `attachment_missing`.
 
 ## Compatibility
 

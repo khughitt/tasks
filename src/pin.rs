@@ -109,6 +109,9 @@ pub enum PinInvalidReason {
     PathsChanged,
     /// A declared `HEAD` pin whose checkout holds uncommitted edits.
     WorktreeChanged,
+    /// A declared pin watches a path in a submodule, whose changes its checkout's own Git
+    /// history does not name.
+    PathInSubmodule,
 }
 
 impl PinInvalidReason {
@@ -123,6 +126,7 @@ impl PinInvalidReason {
             PinInvalidReason::HistoryDiverged => "history_diverged",
             PinInvalidReason::PathsChanged => "paths_changed",
             PinInvalidReason::WorktreeChanged => "worktree_changed",
+            PinInvalidReason::PathInSubmodule => "path_in_submodule",
         }
     }
 }
@@ -531,31 +535,66 @@ impl PinCache {
             registry,
             current_host,
         );
-        if verdict.status == ValidityStatus::Valid && pin.ref_name == "HEAD" {
+        if verdict.status == ValidityStatus::Valid {
             verdict = match self.repo_dir(task_id, &pin, dir, registry) {
-                Ok(dir) => self.worktree_changed(&dir, &pin, verdict.observed),
+                Ok(dir) => self.declared_edges(&dir, &pin, verdict.observed),
                 Err(reason) => Verdict::unknown(reason, verdict.observed),
             };
         }
         verdict.on(&pin)
     }
 
-    /// The watched tracked paths, or all of them, that differ from `HEAD`, staged or not.
+    /// What a pin that holds by its commit cannot see.
+    fn declared_edges(&mut self, dir: &Path, pin: &RefPin, observed: Option<String>) -> Verdict {
+        match self.watches_submodule(dir, pin) {
+            Some(false) if pin.ref_name == "HEAD" => self.worktree_changed(dir, pin, observed),
+            Some(false) => Verdict::valid(observed),
+            Some(true) => Verdict::unknown(PinInvalidReason::PathInSubmodule, observed),
+            None => Verdict::unknown(PinInvalidReason::CheckFailed, observed),
+        }
+    }
+
+    /// Whether a watched path is below a submodule; `None` when Git could not say.
+    fn watches_submodule(&mut self, dir: &Path, pin: &RefPin) -> Option<bool> {
+        let above: BTreeSet<&str> = pin
+            .paths
+            .iter()
+            .flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..at]))
+            .collect();
+        if above.is_empty() {
+            return Some(false);
+        }
+        let mut args = vec!["ls-tree", "-z", &pin.commit, "--"];
+        args.extend(above);
+        let run = self.git(dir, &args).filter(GitRun::succeeded)?;
+        let mut entries = run.stdout.split(|byte| *byte == 0);
+        Some(entries.any(|entry| entry.starts_with(b"160000 ")))
+    }
+
+    /// The watched tracked paths, or all of them, edited since `HEAD`, staged or not.
     fn worktree_changed(&mut self, dir: &Path, pin: &RefPin, observed: Option<String>) -> Verdict {
+        // `git diff` would refresh the index, which another session may be writing.
         let mut args = vec![
             "--literal-pathspecs",
-            "diff",
+            "status",
+            "--porcelain",
             "-z",
-            "--name-only",
             "--no-renames",
-            "--no-ext-diff",
-            "HEAD",
+            "--untracked-files=no",
+            "--ignore-submodules=untracked",
             "--",
         ];
         args.extend(pin.paths.iter().map(String::as_str));
         match self.git(dir, &args) {
             Some(run) if run.succeeded() => {
-                Verdict::of_changes(&run.stdout, PinInvalidReason::WorktreeChanged, observed)
+                // Each entry is two status letters, a space and the path.
+                let listed: Vec<&[u8]> = run
+                    .stdout
+                    .split(|byte| *byte == 0)
+                    .filter_map(|entry| entry.get(3..))
+                    .collect();
+                let listed = listed.join(&0);
+                Verdict::of_changes(&listed, PinInvalidReason::WorktreeChanged, observed)
             }
             _ => Verdict::unknown(PinInvalidReason::CheckFailed, observed),
         }

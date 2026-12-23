@@ -4,16 +4,12 @@
 
 use super::checks::{CheckKind, CheckRow, CheckStatus, Observed, Subject};
 use super::declaration::{Approval, Declaration, PinSubject};
+use super::documents::Documents;
 use crate::decisions::find_resolution;
-use crate::entries::{
-    CommitPinSubject, DecisionKind, DigestPinSubject, Entry, ResolutionOutcome, Subject as Pinned,
-};
+use crate::entries::{DecisionKind, Entry, ResolutionOutcome, Subject as Pinned};
 use crate::model::Task;
-use crate::pin::file_sha256;
-use crate::repo::Project;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +52,11 @@ pub(super) fn rows(
     sha256: &str,
 ) -> Vec<CheckRow> {
     let cited: &[Approval] = job.map_or(&[], |job| &job.approval);
+    let documents = job.map(|job| Documents {
+        project: subject.project,
+        registry: subject.registry,
+        cwd: Path::new(&job.cwd),
+    });
     let approvals: Vec<_> = subject
         .task
         .entries
@@ -86,16 +87,24 @@ pub(super) fn rows(
                 "unanswered",
                 "the approval is still open".to_string(),
             ),
-            ApprovalState::Accepted => accepted(subject, job, &entry.subject, direct, citation),
-            ApprovalState::Declined | ApprovalState::Withdrawn => {
-                refused(state, &entry.subject, direct, citation, cited)
+            ApprovalState::Accepted => {
+                accepted(documents.as_ref(), &entry.subject, direct, citation)
             }
+            ApprovalState::Declined | ApprovalState::Withdrawn if citation.is_some() => (
+                CheckStatus::Fail,
+                "cited_not_accepted",
+                "the declaration cites it, but it was not accepted".into(),
+            ),
+            ApprovalState::Declined => declined(documents.as_ref(), &entry.subject, sha256, cited),
+            ApprovalState::Withdrawn => (
+                CheckStatus::NotApplicable,
+                "withdrawn",
+                "it was withdrawn, so it gives no authority".into(),
+            ),
         };
         judged.push(Judged {
             verdict: (status, reason, detail),
-            accepted_at: (state == ApprovalState::Accepted)
-                .then(|| resolution.and_then(|(entry, _)| ledger_order(subject.task, entry)))
-                .flatten(),
+            answered: resolution.and_then(|(entry, _)| ledger_order(subject.task, entry)),
             facts: ApprovalFacts {
                 decision: entry.id.clone(),
                 state: Some(state),
@@ -110,6 +119,7 @@ pub(super) fn rows(
         });
     }
     supersede(&mut judged);
+    settle_unread_declines(&mut judged);
     let mut rows: Vec<CheckRow> = judged
         .into_iter()
         .map(|judged| {
@@ -164,8 +174,8 @@ pub(super) fn rows(
 
 struct Judged<'a> {
     verdict: Verdict,
-    /// When it was accepted, in ledger order; `None` unless it was.
-    accepted_at: Option<(&'a str, usize)>,
+    /// When it was answered, in ledger order.
+    answered: Option<(&'a str, usize)>,
     facts: ApprovalFacts,
 }
 
@@ -183,17 +193,17 @@ fn supersede(judged: &mut [Judged<'_>]) {
         .filter(|judged| judged.verdict.0 == CheckStatus::Pass)
         .filter_map(|judged| {
             let document = document(judged.facts.subject.as_ref()?)?;
-            Some((judged.accepted_at?, document, judged.facts.decision.clone()))
+            Some((judged.answered?, document, judged.facts.decision.clone()))
         })
         .collect();
-    for earlier in judged.iter_mut().filter(|judged| judged.verdict.0.blocks()) {
-        let Some(accepted_at) = earlier.accepted_at else {
-            continue;
-        };
+    let blocking = |judged: &&mut Judged<'_>| {
+        judged.facts.state == Some(ApprovalState::Accepted) && judged.verdict.0.blocks()
+    };
+    for earlier in judged.iter_mut().filter(blocking) {
         let own = earlier.facts.subject.as_ref().and_then(document);
-        let later = valid
-            .iter()
-            .find(|(at, document, _)| *at > accepted_at && Some(document) == own.as_ref());
+        let later = valid.iter().find(|(at, document, _)| {
+            Some(*at) > earlier.answered && Some(document) == own.as_ref()
+        });
         if let Some((_, _, decision)) = later {
             earlier.verdict = (
                 CheckStatus::NotApplicable,
@@ -201,6 +211,31 @@ fn supersede(judged: &mut [Judged<'_>]) {
                 format!("{decision} approved this document later"),
             );
             earlier.facts.superseded_by = Some(decision.clone());
+        }
+    }
+}
+
+/// A decline whose bytes cannot be read may be of what the job rests on. It stops counting
+/// once an approval that does hold is accepted after it: that is the user's newer word.
+fn settle_unread_declines(judged: &mut [Judged<'_>]) {
+    let accepted = judged
+        .iter()
+        .filter(|judged| judged.verdict.0 == CheckStatus::Pass)
+        .max_by_key(|judged| judged.answered)
+        .map(|judged| (judged.answered, judged.facts.decision.clone()));
+    let Some((accepted_at, decision)) = accepted else {
+        return;
+    };
+    for decline in judged.iter_mut() {
+        if decline.facts.state == Some(ApprovalState::Declined)
+            && decline.verdict.0 == CheckStatus::Unknown
+            && decline.answered < accepted_at
+        {
+            decline.verdict = (
+                CheckStatus::NotApplicable,
+                "declined_other",
+                format!("what it declined cannot be read here; {decision} was accepted later"),
+            );
         }
     }
 }
@@ -223,8 +258,7 @@ fn document(pinned: &Pinned) -> Option<(Option<String>, String)> {
 }
 
 fn accepted(
-    subject: &Subject<'_>,
-    job: Option<&Declaration>,
+    documents: Option<&Documents<'_>>,
     pinned: &Pinned,
     direct: bool,
     citation: Option<&Approval>,
@@ -236,7 +270,7 @@ fn accepted(
             "it approves the bound declaration".into(),
         );
     }
-    let Some(job) = job else {
+    let Some(documents) = documents else {
         return (
             CheckStatus::Unknown,
             "no_declaration",
@@ -257,156 +291,78 @@ fn accepted(
             "the declaration cites another subject than the decision pinned".into(),
         );
     }
-    let cwd = Path::new(&job.cwd);
-    match &citation.subject {
-        PinSubject::Commit(pin) => commit_subject(subject, cwd, pin),
-        PinSubject::Digest(pin) => digest_subject(subject, cwd, pin),
+    let shown = match &citation.subject {
+        PinSubject::Commit(pin) => format!("{}:{}", pin.repo, pin.path),
+        PinSubject::Digest(pin) => pin.path.clone(),
+    };
+    match documents.unchanged(&citation.subject) {
+        Ok(true) => (
+            CheckStatus::Pass,
+            "carried",
+            format!("cited, and {shown} is unchanged"),
+        ),
+        Ok(false) => (
+            CheckStatus::Fail,
+            "subject_changed",
+            format!("{shown} is not what was approved"),
+        ),
+        Err(why) => (
+            CheckStatus::Unknown,
+            "subject_unreadable",
+            format!("{shown} could not be read here to compare: {why}"),
+        ),
     }
 }
 
-/// A declined or withdrawn approval gives no authority. It keeps the job out only when the
-/// declaration rests on it: it is cited, or it declined the declaration or a cited document.
-fn refused(
-    state: ApprovalState,
+/// A decline keeps the job out only when the job rests on what it declined: the bound
+/// declaration or a cited document, known by its bytes whichever form pins it.
+fn declined(
+    documents: Option<&Documents<'_>>,
     pinned: &Pinned,
-    direct: bool,
-    citation: Option<&Approval>,
+    sha256: &str,
     cited: &[Approval],
 ) -> Verdict {
-    if citation.is_some() {
+    let content = match pinned {
+        Pinned::DigestPin(pin) => Some(pin.sha256.clone()),
+        Pinned::CommitPin(pin) => documents.and_then(|here| here.committed_sha256(pin)),
+        _ => None,
+    };
+    if content.as_deref() == Some(sha256) {
         return (
             CheckStatus::Fail,
-            "cited_not_accepted",
-            "the declaration cites it, but it was not accepted".into(),
+            "declined",
+            "the bound declaration was declined".into(),
         );
     }
-    if state == ApprovalState::Declined {
-        if direct {
-            return (
-                CheckStatus::Fail,
-                "declined",
-                "the bound declaration was declined".into(),
-            );
+    let is_declined = |cited: &Approval| match (&cited.subject, pinned) {
+        (PinSubject::Commit(mine), Pinned::CommitPin(theirs))
+            if mine.commit == theirs.commit && mine.path == theirs.path =>
+        {
+            true
         }
-        if cited.iter().any(|cited| cited.subject.same_content(pinned)) {
-            return (
-                CheckStatus::Fail,
-                "declined",
-                "it declined a document the declaration cites".into(),
-            );
+        (PinSubject::Commit(mine), _) => {
+            let mine = documents.and_then(|here| here.committed_sha256(mine));
+            mine.is_some() && mine == content
         }
+        (PinSubject::Digest(mine), _) => Some(&mine.sha256) == content.as_ref(),
+    };
+    if cited.iter().any(is_declined) {
         return (
-            CheckStatus::NotApplicable,
-            "declined_other",
-            "it declined a document this declaration does not rest on".into(),
+            CheckStatus::Fail,
+            "declined",
+            "it declined a document the declaration cites".into(),
+        );
+    }
+    if documents.is_some() && content.is_none() {
+        return (
+            CheckStatus::Unknown,
+            "subject_unreadable",
+            "what it declined cannot be read here, so it may be what the job rests on".into(),
         );
     }
     (
         CheckStatus::NotApplicable,
-        "withdrawn",
-        "it was withdrawn, so it gives no authority".into(),
+        "declined_other",
+        "it declined a document this declaration does not rest on".into(),
     )
-}
-
-/// One place a subject is kept: directories that can hold its current copy, the first that
-/// has the file deciding, so a job's own directory comes ahead of its project's checkout.
-type Place = Vec<PathBuf>;
-
-/// What each place that has the document said. All must agree, since a job reads one copy
-/// and nothing here says which; a document found nowhere is unknown rather than changed.
-fn judge(shown: &str, found: Vec<bool>) -> Verdict {
-    if found.is_empty() {
-        (
-            CheckStatus::Unknown,
-            "subject_unreadable",
-            format!("{shown} could not be read here to compare"),
-        )
-    } else if found.contains(&false) {
-        (
-            CheckStatus::Fail,
-            "subject_changed",
-            format!("{shown} is not what was approved"),
-        )
-    } else {
-        (
-            CheckStatus::Pass,
-            "carried",
-            format!("cited, and {shown} is unchanged"),
-        )
-    }
-}
-
-fn own_places(project: &Project, cwd: &Path) -> Vec<Place> {
-    let mut places = vec![vec![cwd.to_path_buf(), project.checkout.clone()]];
-    // Records in the tree are the checkout's own copy, already behind the job's.
-    if project.records != project.checkout {
-        places.push(vec![project.records.clone()]);
-    }
-    places
-}
-
-/// A digest pin's path is relative to a project directory or to its repository's top.
-fn digest_subject(subject: &Subject<'_>, cwd: &Path, pin: &DigestPinSubject) -> Verdict {
-    let found = own_places(subject.project, cwd)
-        .iter()
-        .filter_map(|place| {
-            place
-                .iter()
-                .flat_map(|dir| [Some(dir.clone()), toplevel(dir)])
-                .flatten()
-                .find_map(|dir| file_sha256(&dir.join(&pin.path)).ok())
-        })
-        .map(|sha256| sha256 == pin.sha256)
-        .collect();
-    judge(&pin.path, found)
-}
-
-/// A commit pin's path is relative to its repository's top. The commit identifies that
-/// repository, so its free-text label only adds places to look.
-fn commit_subject(subject: &Subject<'_>, cwd: &Path, pin: &CommitPinSubject) -> Verdict {
-    let mut places = own_places(subject.project, cwd);
-    places.extend(labelled_places(subject, &pin.repo));
-    let object = format!("{}:{}", pin.commit, pin.path);
-    let found = places
-        .iter()
-        .filter_map(|place| {
-            place.iter().find_map(|dir| {
-                let top = toplevel(dir)?;
-                let blob = crate::git::at(&top)
-                    .args(["cat-file", "blob", &object])
-                    .output()
-                    .ok()
-                    .filter(|output| output.status.success())?;
-                let now = file_sha256(&top.join(&pin.path)).ok()?;
-                Some(now == format!("{:x}", Sha256::digest(&blob.stdout)))
-            })
-        })
-        .collect();
-    judge(&format!("{}:{}", pin.repo, pin.path), found)
-}
-
-/// Another repository a label names: an absolute path, or a registered `<prefix>` with an
-/// optional `:code` or `:records`.
-fn labelled_places(subject: &Subject<'_>, label: &str) -> Vec<Place> {
-    if label.starts_with('/') {
-        return vec![vec![label.into()]];
-    }
-    let prefix = label.split_once(':').map_or(label, |(prefix, _)| prefix);
-    let canonical = subject.registry.canonical_prefix(prefix);
-    if canonical == subject.project.prefix {
-        return Vec::new();
-    }
-    crate::scope::open_registered(subject.registry, canonical, crate::scope::Origin::Prefix)
-        .map(|named| vec![vec![named.checkout], vec![named.records]])
-        .unwrap_or_default()
-}
-
-fn toplevel(dir: &Path) -> Option<PathBuf> {
-    let output = crate::git::at(dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    Some(PathBuf::from(text.trim_end_matches('\n')))
 }

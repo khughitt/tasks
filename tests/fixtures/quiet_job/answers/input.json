@@ -73,6 +73,24 @@
       "status": "fail",
       "when": "both"
     },
+    "path_in_submodule": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (path_in_submodule)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "sm/a"
+        ],
+        "reason": "path_in_submodule",
+        "ref": "HEAD",
+        "status": "unknown"
+      },
+      "reason": "path_in_submodule",
+      "status": "unknown",
+      "when": "both"
+    },
     "paths_changed": {
       "check": "input",
       "detail": "tables: HEAD @ 11111111 -> 22222222 (paths_changed: tables.txt)",
@@ -247,6 +265,24 @@
       },
       "reason": "not_a_file",
       "status": "fail",
+      "when": "both"
+    },
+    "path_in_submodule": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (path_in_submodule)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "sm/a"
+        ],
+        "reason": "path_in_submodule",
+        "ref": "HEAD",
+        "status": "unknown"
+      },
+      "reason": "path_in_submodule",
+      "status": "unknown",
       "when": "both"
     },
     "paths_changed": {
