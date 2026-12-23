@@ -565,16 +565,24 @@ impl PinCache {
             return Some(false);
         }
         let mut args = vec!["ls-tree", "-z", &pin.commit, "--"];
-        args.extend(above);
+        args.extend(&above);
         let run = self.git(dir, &args).filter(GitRun::succeeded)?;
+        // Asked for `a` and `a/b`, Git lists all of `a`: `<mode> <type> <id>\t<path>` each.
         let mut entries = run.stdout.split(|byte| *byte == 0);
-        Some(entries.any(|entry| entry.starts_with(b"160000 ")))
+        Some(entries.any(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            let listed = entry.split_once('\t').map(|(_, path)| path);
+            entry.starts_with("160000 ") && listed.is_some_and(|path| above.contains(path))
+        }))
     }
 
     /// The watched tracked paths, or all of them, edited since `HEAD`, staged or not.
     fn worktree_changed(&mut self, dir: &Path, pin: &RefPin, observed: Option<String>) -> Verdict {
-        // `git diff` would refresh the index, which another session may be writing.
+        // `git diff` would refresh the index, which another session may be writing, and a
+        // configured file watcher would outlive the check.
         let mut args = vec![
+            "-c",
+            "core.fsmonitor=false",
             "--literal-pathspecs",
             "status",
             "--porcelain",

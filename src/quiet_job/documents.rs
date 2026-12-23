@@ -9,8 +9,10 @@ use crate::pin::{InputInvalidReason, file_sha256};
 use crate::registry::Registry;
 use crate::repo::Project;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// Where one job's documents can be: around its directory, then in its project.
 pub(super) struct Documents<'a> {
@@ -22,28 +24,55 @@ pub(super) struct Documents<'a> {
 /// Why nothing can be said about a document here.
 type Unread = String;
 
+/// The copy of a document the job would read.
+pub(super) struct Copy {
+    /// The directory the pin's path was read from.
+    base: PathBuf,
+    sha256: String,
+    /// Whether it is the one approved.
+    pub unchanged: bool,
+}
+
 impl Documents<'_> {
-    /// Whether the copy the job would read is the one approved.
-    pub(super) fn unchanged(&self, pin: &PinSubject) -> Result<bool, Unread> {
+    /// The copy the job would read, compared with the one approved.
+    pub(super) fn copy(&self, pin: &PinSubject) -> Result<Copy, Unread> {
         if !self.cwd.is_dir() {
             return Err("the job's directory is not here".into());
         }
         match pin {
-            PinSubject::Commit(pin) => self.commit_unchanged(pin),
-            PinSubject::Digest(pin) => self.digest_unchanged(pin),
+            PinSubject::Commit(pin) => self.commit_copy(pin),
+            PinSubject::Digest(pin) => self.digest_copy(pin),
         }
     }
 
-    /// The digest of the bytes a commit pin names, from any place that has them.
-    pub(super) fn committed_sha256(&self, pin: &CommitPinSubject) -> Option<String> {
-        let places = self.commit_places(&pin.repo).ok()?;
-        places.iter().find_map(|top| committed_in(top, pin))
+    /// The directory a copy was read from, when that is not the job's own.
+    pub(super) fn elsewhere<'a>(&self, copy: &'a Copy) -> Option<&'a Path> {
+        let own = self.cwd.canonicalize().ok();
+        (copy.base.canonicalize().ok() != own).then_some(copy.base.as_path())
     }
 
-    fn digest_unchanged(&self, pin: &DigestPinSubject) -> Result<bool, Unread> {
-        for dir in self.digest_bases()? {
-            if let Some(sha256) = copy_in(&dir, &pin.path)? {
-                return Ok(sha256 == pin.sha256);
+    /// Every digest the bytes a commit pin names go by here: as Git stores them, and as it
+    /// checked them out where the job reads them. Empty when no place has them.
+    pub(super) fn digests(&self, pin: &CommitPinSubject) -> BTreeSet<String> {
+        let places = self.commit_places(&pin.repo).unwrap_or_default();
+        let stored = places.iter().find_map(|top| committed_in(top, pin));
+        let copy = self.commit_copy(pin).ok().filter(|copy| copy.unchanged);
+        let stored = stored.map(|stored| stored.sha256);
+        stored
+            .into_iter()
+            .chain(copy.map(|copy| copy.sha256))
+            .collect()
+    }
+
+    fn digest_copy(&self, pin: &DigestPinSubject) -> Result<Copy, Unread> {
+        for base in self.digest_bases()? {
+            if let Some(sha256) = copy_in(&base, &pin.path)? {
+                let unchanged = sha256 == pin.sha256;
+                return Ok(Copy {
+                    base,
+                    sha256,
+                    unchanged,
+                });
             }
         }
         Err("no place has it".into())
@@ -64,8 +93,14 @@ impl Documents<'_> {
             bases.push(top.join(&within));
             bases.push(top.clone());
         }
-        if around.is_empty() && below(self.cwd, checkout).is_some() {
-            bases.push(checkout.clone());
+        if around.is_empty() {
+            if below(self.cwd, checkout).is_some() {
+                bases.push(checkout.clone());
+            }
+            for dir in self.directories_above_cwd()? {
+                bases.push(dir.join(&within));
+                bases.push(dir);
+            }
         }
         bases.push(self.cwd.to_path_buf());
         for dir in [checkout, &self.project.records] {
@@ -78,7 +113,7 @@ impl Documents<'_> {
     /// A commit pin belongs to the repositories that share its commit's history, so a
     /// checkout that has not fetched the commit still counts and a namesake elsewhere does
     /// not. Its path starts at the repository's top.
-    fn commit_unchanged(&self, pin: &CommitPinSubject) -> Result<bool, Unread> {
+    fn commit_copy(&self, pin: &CommitPinSubject) -> Result<Copy, Unread> {
         let places = self.commit_places(&pin.repo)?;
         let (holder, approved) = places
             .iter()
@@ -89,7 +124,14 @@ impl Documents<'_> {
             if matches!(copy, Ok(None)) || unrelated(top, holder, &pin.commit) {
                 continue;
             }
-            return copy.map(|sha256| sha256.as_ref() == Some(&approved));
+            let sha256 = copy?.ok_or("no place has it")?;
+            let unchanged =
+                sha256 == approved.sha256 || stored_as(top, &pin.path, &approved.object);
+            return Ok(Copy {
+                base: top.clone(),
+                sha256,
+                unchanged,
+            });
         }
         Err("no place has it".into())
     }
@@ -97,7 +139,7 @@ impl Documents<'_> {
     fn commit_places(&self, label: &str) -> Result<Vec<PathBuf>, Unread> {
         let mut places = self.checkouts_around_cwd()?;
         if places.is_empty() {
-            places.push(self.cwd.to_path_buf());
+            places = self.directories_above_cwd()?;
         }
         let mut dirs = vec![self.project.checkout.clone(), self.project.records.clone()];
         dirs.extend(self.labelled(label));
@@ -136,6 +178,19 @@ impl Documents<'_> {
         }
         Ok(found)
     }
+
+    /// `cwd` and each directory above it, for one outside Git: nothing there says where an
+    /// exported tree starts. Inside the project they end at its own directory.
+    fn directories_above_cwd(&self) -> Result<Vec<PathBuf>, Unread> {
+        if !self.cwd.is_dir() {
+            return Ok(Vec::new());
+        }
+        let cwd = self.cwd.canonicalize();
+        let cwd = cwd.map_err(|error| format!("the job's directory cannot be read: {error}"))?;
+        let inside = below(&cwd, &self.project.checkout);
+        let depth = inside.map_or(usize::MAX, |inside| inside.components().count() + 1);
+        Ok(cwd.ancestors().take(depth).map(Path::to_path_buf).collect())
+    }
 }
 
 /// The checkouts a job reads its project's files from: those of the project at `own`, then
@@ -168,10 +223,52 @@ fn through_dangling_link(copy: &Path, dir: &Path) -> bool {
         .any(|entry| entry.symlink_metadata().is_ok() && entry.metadata().is_err())
 }
 
-fn committed_in(top: &Path, pin: &CommitPinSubject) -> Option<String> {
-    let object = format!("{}:{}", pin.commit, pin.path);
-    let blob = answered(top, &["cat-file", "blob", &object])?;
-    Some(format!("{:x}", Sha256::digest(&blob)))
+/// A file as Git stores it.
+struct Stored {
+    object: String,
+    sha256: String,
+}
+
+/// The file a commit pin names. A stored link is followed, as reading the path would.
+fn committed_in(top: &Path, pin: &CommitPinSubject) -> Option<Stored> {
+    let mut child = git(top, &["cat-file", "--batch", "--follow-symlinks", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let asked = write!(child.stdin.take()?, "{}:{}\0", pin.commit, pin.path);
+    let output = child.wait_with_output().ok()?;
+    asked.ok().filter(|()| output.status.success())?;
+    // `<id> blob <size>`, a newline and the bytes; anything else names no file.
+    let end = output.stdout.iter().position(|byte| *byte == b'\n')?;
+    let (header, rest) = output.stdout.split_at(end);
+    let header = std::str::from_utf8(header).ok()?;
+    let (object, size) = header.split_once(" blob ")?;
+    let bytes = rest.get(1..=size.parse().ok()?)?;
+    Some(Stored {
+        object: object.to_string(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+    })
+}
+
+/// Whether Git would store the file at `path` under `top` as `object`: line endings and
+/// filters can make the bytes it checked out differ from those it holds.
+fn stored_as(top: &Path, path: &str, object: &str) -> bool {
+    let Ok(copy) = top.join(path).canonicalize() else {
+        return false;
+    };
+    // Attributes go by the file's own path, not by that of a link to it.
+    let Some(own) = below(&copy, top) else {
+        return false;
+    };
+    let mut command = git(top, &["hash-object"]);
+    let mut attributes = std::ffi::OsString::from("--path=");
+    attributes.push(own);
+    let output = command.arg(attributes).arg("--").arg(copy).output();
+    output.is_ok_and(|output| {
+        output.status.success() && output.stdout.trim_ascii_end() == object.as_bytes()
+    })
 }
 
 /// Whether `top` is known to be another repository than the one at `holder`, whose

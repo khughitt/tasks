@@ -6,9 +6,10 @@ use super::checks::{CheckKind, CheckRow, CheckStatus, Observed, Subject};
 use super::declaration::{Approval, Declaration, PinSubject};
 use super::documents::Documents;
 use crate::decisions::find_resolution;
-use crate::entries::{DecisionKind, Entry, ResolutionOutcome, Subject as Pinned};
+use crate::entries::{CommitPinSubject, DecisionKind, Entry, ResolutionOutcome, Subject as Pinned};
 use crate::model::Task;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -216,21 +217,33 @@ fn supersede(judged: &mut [Judged<'_>]) {
 }
 
 /// A decline whose bytes cannot be read may be of what the job rests on. It stops counting
-/// once an approval that does hold is accepted after it: that is the user's newer word.
+/// once an approval that does hold, of the same document or of the whole declaration, is
+/// accepted after it: that is the user's newer word on it.
 fn settle_unread_declines(judged: &mut [Judged<'_>]) {
-    let accepted = judged
+    let valid: Vec<_> = judged
         .iter()
         .filter(|judged| judged.verdict.0 == CheckStatus::Pass)
-        .max_by_key(|judged| judged.answered)
-        .map(|judged| (judged.answered, judged.facts.decision.clone()));
-    let Some((accepted_at, decision)) = accepted else {
-        return;
+        .filter_map(|judged| {
+            let document = document(judged.facts.subject.as_ref()?)?;
+            let facts = &judged.facts;
+            Some((
+                judged.answered?,
+                facts.direct,
+                document,
+                facts.decision.clone(),
+            ))
+        })
+        .collect();
+    let unread = |judged: &&mut Judged<'_>| {
+        judged.facts.state == Some(ApprovalState::Declined)
+            && judged.verdict.0 == CheckStatus::Unknown
     };
-    for decline in judged.iter_mut() {
-        if decline.facts.state == Some(ApprovalState::Declined)
-            && decline.verdict.0 == CheckStatus::Unknown
-            && decline.answered < accepted_at
-        {
+    for decline in judged.iter_mut().filter(unread) {
+        let own = decline.facts.subject.as_ref().and_then(document);
+        let later = valid.iter().find(|(at, direct, document, _)| {
+            Some(*at) > decline.answered && (*direct || Some(document) == own.as_ref())
+        });
+        if let Some((_, _, _, decision)) = later {
             decline.verdict = (
                 CheckStatus::NotApplicable,
                 "declined_other",
@@ -295,22 +308,32 @@ fn accepted(
         PinSubject::Commit(pin) => format!("{}:{}", pin.repo, pin.path),
         PinSubject::Digest(pin) => pin.path.clone(),
     };
-    match documents.unchanged(&citation.subject) {
-        Ok(true) => (
+    let copy = match documents.copy(&citation.subject) {
+        Ok(copy) => copy,
+        Err(why) => {
+            return (
+                CheckStatus::Unknown,
+                "subject_unreadable",
+                format!("{shown} could not be read here to compare: {why}"),
+            );
+        }
+    };
+    let from = documents
+        .elsewhere(&copy)
+        .map(|base| format!(", read from {}", base.display()))
+        .unwrap_or_default();
+    if copy.unchanged {
+        (
             CheckStatus::Pass,
             "carried",
-            format!("cited, and {shown} is unchanged"),
-        ),
-        Ok(false) => (
+            format!("cited, and {shown} is unchanged{from}"),
+        )
+    } else {
+        (
             CheckStatus::Fail,
             "subject_changed",
-            format!("{shown} is not what was approved"),
-        ),
-        Err(why) => (
-            CheckStatus::Unknown,
-            "subject_unreadable",
-            format!("{shown} could not be read here to compare: {why}"),
-        ),
+            format!("{shown} is not what was approved{from}"),
+        )
     }
 }
 
@@ -322,12 +345,14 @@ fn declined(
     sha256: &str,
     cited: &[Approval],
 ) -> Verdict {
+    let digests =
+        |pin: &CommitPinSubject| documents.map_or_else(BTreeSet::new, |here| here.digests(pin));
     let content = match pinned {
-        Pinned::DigestPin(pin) => Some(pin.sha256.clone()),
-        Pinned::CommitPin(pin) => documents.and_then(|here| here.committed_sha256(pin)),
-        _ => None,
+        Pinned::DigestPin(pin) => BTreeSet::from([pin.sha256.clone()]),
+        Pinned::CommitPin(pin) => digests(pin),
+        _ => BTreeSet::new(),
     };
-    if content.as_deref() == Some(sha256) {
+    if content.contains(sha256) {
         return (
             CheckStatus::Fail,
             "declined",
@@ -340,11 +365,8 @@ fn declined(
         {
             true
         }
-        (PinSubject::Commit(mine), _) => {
-            let mine = documents.and_then(|here| here.committed_sha256(mine));
-            mine.is_some() && mine == content
-        }
-        (PinSubject::Digest(mine), _) => Some(&mine.sha256) == content.as_ref(),
+        (PinSubject::Commit(mine), _) => !digests(mine).is_disjoint(&content),
+        (PinSubject::Digest(mine), _) => content.contains(&mine.sha256),
     };
     if cited.iter().any(is_declined) {
         return (
@@ -353,7 +375,7 @@ fn declined(
             "it declined a document the declaration cites".into(),
         );
     }
-    if documents.is_some() && content.is_none() {
+    if documents.is_some() && content.is_empty() {
         return (
             CheckStatus::Unknown,
             "subject_unreadable",

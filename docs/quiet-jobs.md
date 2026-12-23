@@ -120,7 +120,8 @@ with `worktree_changed` (`fail`) and `path_in_submodule` (`unknown`) on a declar
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
   it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
   blocks whichever form, commit, path or label it pins them by. One whose commit cannot be
-  read here is `unknown`, until an approval that holds is accepted after it. `superseded` means a later accepted approval
+  read here is `unknown`, until an approval that holds is accepted after it for the same
+  document or for the declaration itself. `superseded` means a later accepted approval
   of the same document, named in `superseded_by`, is `direct` or `carried`; the same document
   is the same path and repository label, and all revisions of a bound declaration are one.
   Later is by acceptance, not by when it was asked. tasks cannot tell whether
@@ -135,20 +136,29 @@ A cited document is read from the first of these places that has a file at its p
 copy alone decides:
 
 1. the checkout that holds `cwd`, then one around it, such as the worktree a submodule is in;
+   outside Git, `cwd` and then each directory above it, up to the project's own if it is in
+   one, so a stray file of that name above a scratch directory is compared too;
 2. the project's own checkout;
 3. the project's records;
 4. for a commit, the repository its `repo` label names: an absolute path, or a registered
    prefix with an optional `:code` or `:records`. Any other label is only a label.
 
 Only an absent file moves on to the next place. A copy that is there and cannot be read, a
-missing `cwd` and a document found nowhere are all `subject_unreadable`.
+missing `cwd` and a document found nowhere are all `subject_unreadable`. The row's `detail`
+says where the copy was read from when that is not `cwd`.
 
 A commit path starts at its repository's top. The approved bytes come from any of these places
 that has the commit, and only repositories sharing the commit's history count: a clone that
 has not fetched it does, another project's file of the same name does not. A digest names no
 repository, so any file at its path counts. Its path starts at the project's directory, then at
-its repository's top, then at `cwd`. Cite by commit where the same path exists in both code and
-records.
+its repository's top, then at `cwd`. Where the same path exists in both code and records, ask
+for the approval by commit from the start: one accepted by digest is judged by the code copy,
+and a later approval by commit does not supersede it.
+
+For a commit, a copy also counts as unchanged when Git would store it as the approved file, so
+line endings and filters that a checkout applies do not matter; asking runs a `clean` filter
+the checkout configures. A stored symbolic link is followed inside its repository, and one that
+leads out of it is `subject_unreadable`. A digest is always of the bytes on disk.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
 every check.
@@ -166,7 +176,16 @@ every check.
 
 Known gaps: no row judges whether carried limits are complete, a new untracked file does not
 change a `HEAD` pin, a document missing from the job's checkout is judged by the project's own
-copy, and an attachment moved to a blob store reads as `attachment_missing`.
+copy, and an attachment moved to a blob store reads as `attachment_missing`. Two more concern
+cited documents:
+
+- A tree whose history was started again (an export given its own `git init`, an orphan branch)
+  shares no commit with the project, so for an approval by commit its own differing copy is
+  passed over as another project's. Nothing in Git tells the two apart. The row's `detail` then
+  names the other place.
+- An approval by digest that a namesake in code blocks stays blocked: an accepted approval
+  cannot be withdrawn, and only one of the same path and label supersedes it. Renaming the
+  file in code frees the job.
 
 ## Compatibility
 
