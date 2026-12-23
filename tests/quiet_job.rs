@@ -816,6 +816,30 @@ fn a_committing_project_commits_the_declaration_with_its_record() {
 }
 
 #[test]
+fn a_lost_or_changed_attachment_is_repaired_by_parking_again() {
+    let fx = Fixture::new();
+    let text = fx.shareable();
+    fx.park(&text);
+    std::fs::remove_file(fx.bound()).unwrap();
+    assert_eq!(
+        states(&fx.check(), "declaration"),
+        ["fail/attachment_missing"]
+    );
+    fx.park(&text);
+    assert_eq!(states(&fx.check(), "declaration"), ["pass/bound"]);
+
+    std::fs::write(fx.bound(), "other bytes").unwrap();
+    assert_eq!(states(&fx.check(), "declaration"), ["fail/hash_changed"]);
+    let refused = fx.refused_file(&text);
+    assert!(refused.contains("attachment_exists"), "{refused}");
+    let name = fx.check()["declaration"]["name"].clone();
+    fx.json(&["detach", &fx.id, name.as_str().unwrap(), "changed bytes"]);
+    fx.park(&text);
+    assert_eq!(states(&fx.check(), "declaration"), ["pass/bound"]);
+    assert_eq!(fx.env.check(&fx.dir)["errors"], serde_json::json!([]));
+}
+
+#[test]
 fn an_approval_of_the_declaration_matches_until_the_file_changes() {
     let fx = Fixture::new();
     let first = fx.shareable();
