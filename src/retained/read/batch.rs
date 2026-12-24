@@ -1,5 +1,5 @@
 //! Per-repository batched Git object, tree, ancestry, and path-log readers for
-//! pinned retention lineage audits.
+//! pinned retention lineage audits and retained state queries.
 use super::{ReadOutput, RepoKey, Snapshot, invalid, oid_is_full, reply};
 use crate::error::{Error, Result};
 use std::{
@@ -292,12 +292,6 @@ fn parse_batched_dir_log(bytes: &[u8]) -> Result<HashMap<String, Vec<String>>> {
     Ok(per_path)
 }
 
-fn missing_reply(object: &str) -> ReadOutput {
-    let mut out = reply(128, String::new());
-    out.output.stderr = format!("fatal: Not a valid object name {object}\n").into_bytes();
-    out
-}
-
 struct RepoBatch {
     root: PathBuf,
     cat_content: Option<BatchChild>,
@@ -457,7 +451,7 @@ impl RepoBatch {
                 return Ok(None);
             };
             let Some(entry) = resolved else {
-                return Ok(Some(missing_reply(object)));
+                return Ok(None);
             };
             entry.oid
         } else if oid_is_full(object) {
@@ -467,7 +461,7 @@ impl RepoBatch {
         };
         match self.query_info(&spec)? {
             HeaderInfo::Object { size, .. } => Ok(Some(reply(0, format!("{size}\n")))),
-            HeaderInfo::Missing => Ok(Some(missing_reply(object))),
+            HeaderInfo::Missing => Ok(None),
         }
     }
 
@@ -479,16 +473,10 @@ impl RepoBatch {
             let Some(resolved) = self.resolve_path(commit, path)? else {
                 return Ok(None);
             };
-            let Some(entry) = resolved else {
-                return Ok(Some(missing_reply(object)));
-            };
-            if entry.kind != "blob" {
-                let mut out = reply(128, String::new());
-                out.output.stderr =
-                    format!("fatal: git cat-file {object}: bad file\n").into_bytes();
-                return Ok(Some(out));
+            match resolved {
+                Some(entry) if entry.kind == "blob" => entry.oid,
+                _ => return Ok(None),
             }
-            entry.oid
         } else if oid_is_full(object) {
             object.to_string()
         } else {
@@ -502,7 +490,7 @@ impl RepoBatch {
                 out.bytes_read = bytes_read;
                 Ok(Some(out))
             }
-            None => Ok(Some(missing_reply(object))),
+            None => Ok(None),
         }
     }
 
@@ -511,6 +499,12 @@ impl RepoBatch {
             return Ok(None);
         }
         if !self.first_parent_chains.contains_key(head) {
+            // HEAD heads its own chain, so a walk could show only that HEAD reaches itself,
+            // which the snapshot already verified. Whether another tip reaches HEAD is one
+            // plain query, cheaper than the walk.
+            if older == head {
+                return Ok((newer == head).then_some(true));
+            }
             let output = super::raw(&self.root, &["rev-list", "--first-parent", head])?;
             if !output.status.success() {
                 return Ok(None);
@@ -587,6 +581,12 @@ impl RepoBatch {
     }
 }
 
+/// A batched object read that failed proves nothing by itself. The caller then runs the
+/// plain Git read, which either answers or reports Git's own diagnostic.
+fn answered(read: Result<Option<ReadOutput>>) -> Option<ReadOutput> {
+    read.unwrap_or(None)
+}
+
 #[derive(Default)]
 pub(super) struct BatchPool {
     repos: HashMap<RepoKey, RepoBatch>,
@@ -608,24 +608,16 @@ impl BatchPool {
         snapshot: &Snapshot,
         commit: &str,
         path: &str,
-    ) -> Result<Option<ReadOutput>> {
-        self.repo_mut(snapshot).ls_tree(commit, path)
+    ) -> Option<ReadOutput> {
+        answered(self.repo_mut(snapshot).ls_tree(commit, path))
     }
 
-    pub(super) fn cat_size(
-        &mut self,
-        snapshot: &Snapshot,
-        object: &str,
-    ) -> Result<Option<ReadOutput>> {
-        self.repo_mut(snapshot).cat_size(object)
+    pub(super) fn cat_size(&mut self, snapshot: &Snapshot, object: &str) -> Option<ReadOutput> {
+        answered(self.repo_mut(snapshot).cat_size(object))
     }
 
-    pub(super) fn cat_blob(
-        &mut self,
-        snapshot: &Snapshot,
-        object: &str,
-    ) -> Result<Option<ReadOutput>> {
-        self.repo_mut(snapshot).cat_blob(object)
+    pub(super) fn cat_blob(&mut self, snapshot: &Snapshot, object: &str) -> Option<ReadOutput> {
+        answered(self.repo_mut(snapshot).cat_blob(object))
     }
 
     pub(super) fn ancestor(

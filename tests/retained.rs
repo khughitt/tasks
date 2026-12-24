@@ -2189,6 +2189,119 @@ fn retained_admission_staged_in_tree_intent() {
     assert_eq!(f.basis(), input);
 }
 
+/// Git processes a traced command started, by verb.
+fn git_starts(trace: &std::path::Path) -> std::collections::BTreeMap<String, usize> {
+    const VERBS: [&str; 5] = ["cat-file", "ls-tree", "merge-base", "log", "rev-list"];
+    let mut starts = std::collections::BTreeMap::new();
+    for line in std::fs::read_to_string(trace).unwrap().lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if event["event"] != "start" {
+            continue;
+        }
+        let argv = event["argv"].as_array().unwrap();
+        if let Some(verb) = VERBS.iter().find(|verb| argv.iter().any(|a| a == *verb)) {
+            *starts.entry(verb.to_string()).or_insert(0) += 1;
+        }
+    }
+    starts
+}
+
+#[test]
+fn retained_state_git_starts_do_not_grow_with_checkpoints() {
+    let f = checkpoint_fixture();
+    let measure = |name: &str| {
+        let trace = f.env.home.path().join(name);
+        let out = f
+            .cmd()
+            .env("GIT_TRACE2_EVENT", &trace)
+            .args(["retained", "state", &f.id])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(state["complete"], true);
+        (git_starts(&trace), state)
+    };
+    let mut run = 0;
+    let mut grow = |count: u64| {
+        for _ in 0..count {
+            run += 1;
+            let file = f.dir.join(format!("payload-{run}"));
+            std::fs::write(&file, format!("payload {run}")).unwrap();
+            let request = checkpoint_request(&f, run, json!([declaration(&file, "evidence")]));
+            checkpoint(&f, &request);
+        }
+    };
+    grow(2);
+    let (few, _) = measure("few.jsonl");
+    grow(3);
+    let (many, state) = measure("many.jsonl");
+    assert_eq!(state["checkpoints"].as_array().unwrap().len(), 5);
+    assert_eq!(few, many);
+}
+
+#[test]
+fn retained_state_batched_history_still_refuses_damage() {
+    let f = checkpoint_fixture();
+    let file = f.dir.join("payload");
+    std::fs::write(&file, "payload").unwrap();
+    for n in 1..=3 {
+        checkpoint(
+            &f,
+            &checkpoint_request(&f, n, json!([declaration(&file, "evidence")])),
+        );
+    }
+    let state = f.state();
+    let refuse = |what: &str| -> String {
+        let out = f.cmd().args(["retained", "state", &f.id]).output().unwrap();
+        assert!(!out.status.success(), "{what} was accepted");
+        assert!(out.stdout.is_empty(), "{what}: {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let record = f.records.join(format!("tasks/{}.md", f.id));
+    let sound = std::fs::read_to_string(&record).unwrap();
+    let head = f.basis();
+    let basis = state["checkpoints"][1]["note"]["basis"]["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A checkpoint whose basis names another commit, a missing one, or a missing ref.
+    let first = state["checkpoints"][0]["note"]["basis"]["commit"]
+        .as_str()
+        .unwrap();
+    for (what, from, to) in [
+        ("stale basis", basis.as_str(), first),
+        ("missing basis", basis.as_str(), "0".repeat(40).as_str()),
+        ("missing ref", "refs/heads/main", "refs/heads/gone"),
+    ] {
+        assert!(sound.contains(from), "{what}");
+        std::fs::write(&record, sound.replace(from, to)).unwrap();
+        git(&f.records, &["commit", "-qam", what]);
+        refuse(what);
+        git(&f.records, &["reset", "-q", "--hard", &head]);
+    }
+    assert_eq!(f.state(), state);
+
+    // An unreadable historical record reports Git's own reason.
+    let blob = common::git_fixture::command(f.env.home.path(), &f.records)
+        .args(["rev-parse", &format!("{basis}:sci/tasks/{}.md", f.id)])
+        .output()
+        .unwrap();
+    assert!(blob.status.success());
+    let oid = String::from_utf8(blob.stdout).unwrap().trim().to_string();
+    let object = f
+        .records
+        .parent()
+        .unwrap()
+        .join(".git/objects")
+        .join(&oid[..2])
+        .join(&oid[2..]);
+    std::fs::remove_file(object).unwrap();
+    let error = refuse("missing object");
+    assert!(error.contains("Git cat-file failed: fatal:"), "{error}");
+}
+
 #[test]
 fn retained_state_shared_reads() {
     let f = checkpoint_fixture();
@@ -2210,22 +2323,23 @@ fn retained_state_shared_reads() {
     assert_eq!(state["complete"], true);
     assert!(state.get("metrics").is_none());
     let mut blobs = std::collections::BTreeSet::new();
+    let mut batched = false;
     for line in std::fs::read_to_string(trace).unwrap().lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
         if event["event"] != "start" {
             continue;
         }
         let argv = event["argv"].as_array().unwrap();
-        if let Some(index) = argv.iter().position(|a| a == "cat-file")
-            && argv.get(index + 1).is_some_and(|a| a == "blob")
-        {
+        if let Some(index) = argv.iter().position(|a| a == "cat-file") {
+            batched |= argv[index + 1] == "--batch";
             assert!(
-                blobs.insert(argv[index + 2].as_str().unwrap().to_string()),
+                argv[index + 1] != "blob"
+                    || blobs.insert(argv[index + 2].as_str().unwrap().to_string()),
                 "state reread an immutable blob: {argv:?}"
             );
         }
     }
-    assert!(!blobs.is_empty());
+    assert!(batched, "history is read through one batched reader");
     assert_eq!(state, f.state());
 }
 

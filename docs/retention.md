@@ -38,6 +38,14 @@ bounded cache. Concurrent ref changes alone do not introduce a stale-basis failu
 the next invocation captures fresh refs. Live storage and protected attachment byte
 checks still run, and malformed or missing history still fails validation.
 
+`tasks retained state` pins its history reads the same way. Both read objects, trees,
+ancestry and path logs of pinned commits through shared long-lived Git readers, so the
+number of Git processes does not grow with a task's operation history. When a shared
+reader cannot answer, the plain Git command runs and its own diagnostic is reported.
+Freshness rechecks use a live view that runs Git for each ref read. The shared readers'
+trees are bounded separately at 4,096 entries and 32 MiB for each repository; path logs
+and the first-parent chain of each repository's HEAD are held for the invocation.
+
 The cache is discarded on return, including errors. The lineage check admits up to
 4,096 entries and 32 MiB of accounted payload and keys without eviction. It reserves
 the last quarter of each budget for path history and ancestry queries. Reads beyond

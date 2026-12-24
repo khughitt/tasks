@@ -145,7 +145,19 @@ impl ReadContext {
         command.arg("--literal-pathspecs").args(args);
         Ok(command)
     }
+    /// Pinned views resolve ref names through their snapshot, so a named tip shares the
+    /// batched and memoized answers of its commit.
     pub(crate) fn ancestor(&self, older: &str, newer: &str) -> Result<bool> {
+        let resolved = match &self.reads {
+            Some((session, snapshot)) if session.1 == ReadView::Pinned => {
+                Some((snapshot.resolve(older)?, snapshot.resolve(newer)?))
+            }
+            _ => None,
+        };
+        let (older, newer) = match &resolved {
+            Some((older, newer)) => (older.as_str(), newer.as_str()),
+            None => (older, newer),
+        };
         let args = ["merge-base", "--is-ancestor", older, newer];
         if let Some((session, snapshot)) = &self.reads
             && session.1 == ReadView::Pinned
@@ -239,11 +251,7 @@ impl ReadContext {
             }
             ["merge-base", "--is-ancestor", older, newer] => {
                 return Ok(reply(
-                    if self.ancestor(&snapshot.resolve(older)?, &snapshot.resolve(newer)?)? {
-                        0
-                    } else {
-                        1
-                    },
+                    if self.ancestor(older, newer)? { 0 } else { 1 },
                     String::new(),
                 ));
             }
@@ -271,10 +279,10 @@ impl ReadContext {
                 .map_err(|_| invalid("validation read batch lock poisoned"))?;
             let handled = match args.as_slice() {
                 ["ls-tree", "-z", oid, "--", path] if oid_is_full(oid) => {
-                    pool.ls_tree(snapshot, oid, path)?
+                    pool.ls_tree(snapshot, oid, path)
                 }
-                ["cat-file", "-s", object] => pool.cat_size(snapshot, object)?,
-                ["cat-file", "blob", object] => pool.cat_blob(snapshot, object)?,
+                ["cat-file", "-s", object] => pool.cat_size(snapshot, object),
+                ["cat-file", "blob", object] => pool.cat_blob(snapshot, object),
                 [
                     "log",
                     "--first-parent",
@@ -475,12 +483,19 @@ pub(crate) fn start_lineage_check(project: &Project) -> Result<Project> {
     }
     start_pinned(project, session)
 }
+/// A pinned session whose repeated object, tree, ancestry and path-log reads share
+/// long-lived Git readers. Live views of it still run Git for every read.
+pub(crate) fn start_batched(project: &Project) -> Result<Project> {
+    Ok(batched(start(project)?))
+}
 pub(crate) fn start_lineage_audit(project: &Project) -> Result<Project> {
-    let mut p = start_lineage_check(project)?;
-    if let Some(session) = &mut p.retention_reads {
+    Ok(batched(start_lineage_check(project)?))
+}
+fn batched(mut project: Project) -> Project {
+    if let Some(session) = &mut project.retention_reads {
         session.3 = Some(Arc::default());
     }
-    Ok(p)
+    project
 }
 fn start_pinned(project: &Project, session: Session) -> Result<Project> {
     let mut p = project.clone();
