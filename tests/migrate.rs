@@ -942,7 +942,7 @@ fn rewrites_of(out: &serde_json::Value, from: &str) -> Vec<String> {
 
 #[test]
 fn carried_child_of_a_dropped_goal_needs_a_parent() {
-    // docs/task-model.md , validation half.
+    // The validation half of the rule.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     let forge2 = env.init("forge2");
@@ -1053,7 +1053,6 @@ fn carried_parent_override_must_name_carried_or_open_successor_work() {
 
 #[test]
 fn dependency_on_dropped_work_needs_rm_depends() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     env.init("forge2");
@@ -1164,7 +1163,6 @@ fn unresolved_plan_link_needs_links_drop() {
 
 #[test]
 fn cited_reference_needs_a_replacement_body() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     env.init("forge2");
@@ -1262,7 +1260,6 @@ fn replacement_body_round_trips_exactly() {
 
 #[test]
 fn parent_override_cycle_refuses() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     let forge2 = env.init("forge2");
@@ -1307,7 +1304,7 @@ fn parent_override_cycle_refuses() {
 
 #[test]
 fn done_recurrence_carries_with_its_anchor() {
-    // docs/task-model.md , recurrence half: a recurrence whose occurrence is done carries
+    // The recurrence half: a recurrence whose occurrence is done carries
     // (move's open-status rule does not apply to it).
     let mut env = TestEnv::new();
     let forge = env.init("forge");
@@ -1473,7 +1470,7 @@ fn close_releases_carried_dependents_by_v1_id() {
 
 #[test]
 fn dropped_reviewed_idea_and_shelf_are_clean() {
-    // docs/task-model.md , projection half: each record renders as `drop` would write it and
+    // The projection half: each record renders as `drop` would write it and
     // passes the write validation (the rendered text is pinned by the unit tests).
     let mut env = TestEnv::new();
     let forge = env.init("forge");
@@ -1557,7 +1554,7 @@ fn close_with_a_missing_declared_output_refuses() {
 
 #[test]
 fn done_recurrence_drop_ends_the_cadence() {
-    // docs/task-model.md , drop half (the record itself is pinned by the unit tests).
+    // The drop half (the record itself is pinned by the unit tests).
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     env.init("forge2");
@@ -1696,7 +1693,7 @@ fn refusals_name_unassigned_ids_by_their_v1_id() {
     assert!(!rest.contains("forge2-"), "{settle}");
 }
 
-// ---- Apply (plan Task 5): journal, phases G2-G10, resume, commits, freeze ----
+// ---- Apply: journal, phases G2-G10, resume, commits, freeze ----
 
 const PHASES: [&str; 8] = [
     "journal",
@@ -1778,7 +1775,7 @@ struct Mixed {
     list: std::path::PathBuf,
 }
 
-/// docs/task-model.md , plus a done recurrence R carried and a task D carried with a
+/// A mixed list with a done recurrence R carried and a task D carried with a
 /// replacement body: G dropped, A carried with no parent, B carried under successor goal
 /// S, C closed; A depends on B.
 fn mixed(env: &mut TestEnv) -> Mixed {
@@ -1822,7 +1819,7 @@ fn mixed(env: &mut TestEnv) -> Mixed {
 
 #[test]
 fn mixed_list_applies_end_to_end_and_retire_follows() {
-    // docs/task-model.md , end to end.
+    // End to end (docs/project-operations.md).
     let mut env = TestEnv::new();
     let m = mixed(&mut env);
     let sha = list_sha(&m.list);
@@ -1908,7 +1905,7 @@ fn mixed_list_applies_end_to_end_and_retire_follows() {
 
 #[test]
 fn parks_travel_or_go() {
-    // docs/task-model.md , park half.
+    // The park half.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     let forge2 = env.init("forge2");
@@ -1982,7 +1979,7 @@ fn phased_in(env: &mut TestEnv, forge: std::path::PathBuf, forge2: std::path::Pa
 
 #[test]
 fn every_phase_resumes_to_the_same_ids() {
-    // docs/task-model.md , journal path.
+    // The journal path.
     for phase in PHASES {
         let mut env = TestEnv::new();
         let p = phased(&mut env);
@@ -2195,6 +2192,86 @@ fn a_failing_pre_commit_hook_keeps_the_journal() {
 }
 
 #[test]
+fn manual_commit_paths_are_published_before_retirement() {
+    // docs/project-operations.md#successor-migration: without `[git] commit` the run leaves
+    // both roots to commit, and a retired project no longer accepts task commits.
+    let mut env = TestEnv::new();
+    let mut manual = |prefix: &str| {
+        let root = env.init(prefix);
+        git_out(&root, &["init", "-q", "-b", "main"]);
+        git_out(&root, &["add", "-A"]);
+        git_out(&root, &["commit", "-qm", "init"]);
+        root
+    };
+    let forge = manual("forge");
+    let forge2 = manual("forge2");
+    let p = phased_in(&mut env, forge.clone(), forge2.clone());
+    git_out(&forge, &["add", "-A"]);
+    git_out(&forge, &["commit", "-qm", "work"]);
+    let out = env
+        .cmd(&forge)
+        .args(["--pretty", "--color", "never", "migrate"])
+        .arg(&p.list)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let shown = String::from_utf8(out.stdout).unwrap();
+    // The finished run reports the same rows as JSON, paths included.
+    let json = env.json(&forge, &["migrate", p.list.to_str().unwrap()]);
+    let a2 = new_id(&json, &p.a);
+    let section = shown
+        .split_once("\n\naffected paths:")
+        .unwrap_or_else(|| panic!("no affected paths in:\n{shown}"))
+        .1;
+    // Rows sit under their own records directory; only a directory line starts with `/`.
+    let under = |root: &str| -> Vec<String> {
+        let rest = section
+            .split_once(&format!("\n  {root}:"))
+            .unwrap_or_else(|| panic!("no {root} in:\n{shown}"))
+            .1;
+        let rows = rest.split("\n  /").next().unwrap();
+        rows.trim_end()
+            .lines()
+            .skip(1)
+            .map(|row| row.strip_prefix("    ").unwrap().to_string())
+            .collect()
+    };
+    for (root, rows) in json["paths"].as_object().unwrap() {
+        assert_eq!(serde_json::json!(under(root)), *rows, "{shown}");
+    }
+    let source = under(forge.to_str().unwrap());
+    for id in [&p.a, &p.c, &p.d] {
+        assert!(source.contains(&format!("tasks/{id}.md")), "{shown}");
+    }
+    let successor = under(forge2.to_str().unwrap());
+    assert!(successor.contains(&format!("tasks/{a2}.md")), "{shown}");
+
+    // The documented sequence: both roots by id while they are writable, then retire.
+    assert_ne!(porcelain(&forge), "");
+    assert_ne!(porcelain(&forge2), "");
+    env.json(&forge, &["commit", &p.a, &p.c, &p.d]);
+    env.json(&forge2, &["commit", &a2]);
+    assert_eq!(porcelain(&forge), "");
+    assert_eq!(porcelain(&forge2), "");
+    env.json(
+        &forge,
+        &["retire", "--successor", "forge2", "--reason", "migrated"],
+    );
+    env.json(
+        &forge,
+        &[
+            "commit",
+            "tasks/.config.toml",
+            "-m",
+            "chore(tasks): retire forge",
+        ],
+    );
+    assert_eq!(porcelain(&forge), "");
+    let (kind, _) = fail_detail(&env, &forge, &["commit", &p.a]);
+    assert_eq!(kind, "retired_project");
+}
+
+#[test]
 fn shared_records_repository_gets_one_commit() {
     // Plan Review Focus 1: detached forge and forge2 whose records live in one repository.
     let mut env = TestEnv::new();
@@ -2346,7 +2423,7 @@ fn explain_of_a_refused_pending_run_assigns_no_ids() {
     assert_eq!(env.json(&p.forge, &["migrate", l])["recovery"], "resumed");
 }
 
-// ---- Completion without a journal (plan Task 6, docs/task-model.md) ----
+// ---- Completion without a journal (docs/project-operations.md) ----
 
 fn store_of(env: &TestEnv, prefix: &str) -> toml::Value {
     let path = env.claim_store(prefix);
@@ -2451,7 +2528,7 @@ fn uniform_list(
 
 #[test]
 fn reruns_after_success_report_complete() {
-    // docs/task-model.md , first sentences; and case 11's "another rerun reports complete".
+    // A rerun of a finished list reports complete (docs/project-operations.md).
     let mut env = TestEnv::new();
     let m = mixed(&mut env);
     let digests_before = std::fs::read_to_string(&m.list).unwrap();
@@ -2548,7 +2625,7 @@ fn commit_all(dir: &std::path::Path) {
 
 #[test]
 fn journal_lost_after_tombstones_refuses_until_finished_by_hand() {
-    // docs/task-model.md  with the manual finish of
+    // The manual finish follows docs/project-operations.md.
     let mut env = TestEnv::new();
     let c = carry_one(&mut env);
     apply_until(&env, &c.forge, &c.list, "tombstones");
@@ -2867,7 +2944,7 @@ fn an_unreadable_successor_record_carrying_the_sha_is_never_fresh() {
     assert_eq!(explain(&env, &p.forge, &p.list)["recovery"], "refuse");
 }
 
-// ---- The freeze, restoring writes and resume revalidation (plan Task 7, docs/task-model.md) ----
+// ---- The freeze, restoring writes and resume revalidation (docs/project-operations.md) ----
 
 const PENDING: &str = "a migration of forge to forge2 is pending on this host";
 
@@ -2958,7 +3035,7 @@ fn frozen_list(env: &mut TestEnv) -> Frozen {
 
 #[test]
 fn every_write_in_either_project_refuses_while_pending() {
-    // docs/task-model.md  (write refusals) and freeze: the whole source and successor.
+    // The freeze refuses writes across the whole source and successor.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     let forge2 = env.init("forge2");
@@ -2995,7 +3072,7 @@ fn every_write_in_either_project_refuses_while_pending() {
 
 #[test]
 fn edges_to_listed_ids_are_frozen_elsewhere() {
-    // docs/task-model.md freeze, third projects: edges to listed ids move in neither direction.
+    // The freeze in third projects: edges to listed ids move in neither direction.
     let mut env = TestEnv::new();
     let forge = env.init("forge");
     env.init("forge2");
@@ -3219,7 +3296,7 @@ fn a_successor_parent_closed_elsewhere_is_reopened() {
 
 #[test]
 fn a_parent_target_made_recurring_is_repaired() {
-    // docs/task-model.md , parent target half.
+    // The parent-target half.
     let mut env = TestEnv::new();
     let f = frozen(&mut env);
     let l = f.list.to_str().unwrap();

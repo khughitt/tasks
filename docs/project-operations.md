@@ -2,7 +2,12 @@
 
 Type: guide; document types 1.
 This guide covers project adoption, routing, record commits and lifecycle recovery.
-See [ownership](ownership.md) for claims and [documents](documents.md) for link resolution.
+The [report formats](project-reports.md) define the JSON and log lines these commands
+write. Related references are [ownership](ownership.md) for claims,
+[documents](documents.md) for link resolution, [configuration](configuration.md) for
+keys and host settings, [records synchronization](records-sync.md) for publishing and
+cutover, [retention](retention.md) for custody and the [task model](task-model.md) for
+record fields and decayed records.
 
 Use the CLI for ordinary changes. Migration and recovery span records, checkout,
 registry and host-local state; preserve every verified copy before deleting one.
@@ -68,20 +73,16 @@ discovered under a records store that this host has not registered. It conflicts
 with positional inputs and `--stdin`. Registered projects retain their existing
 resolution statuses and fields; discovered-only prefixes stay `unregistered`.
 Enumeration keeps literal catalogue keys; explicit inputs still follow rename aliases.
-Each readable records entry adds `entry`: config, records and declared checkout
-paths, layout kind, shorthand, stage and optional profile, `color`, derived
-`color_256` and `id_color`, retirement and feedback scope. A snapshot adds name, public aliases, purpose and source/refreshed metadata
-(plus commit/blob for a HEAD snapshot). Unset optional fields are omitted.
+Each readable records entry adds [`entry`](project-reports.md#records-entry): its
+paths, declared settings and identity snapshot.
 An unreadable or malformed entry adds `entry_error` and a warning while other rows
 continue. Path rows within a known records store add its root as `records_store`,
 including the store root itself, missing suffixes and symlinked ancestors. An
 in-tree project's own repository is not a records store.
 
 `resolve --freshness` compares the registered root's committed identity (the
-overlay root for a linked project). It adds `entry.freshness`: `current` when the
-identity blob matches (or a seeded snapshot still has no committed identity), `behind` when
-the committed identity differs, and `unknown` without a snapshot or accessible
-root, or when git fails. Git failures also warn. Resolve reads configs and
+overlay root for a linked project) and adds
+[`entry.freshness`](project-reports.md#records-entry). Git failures also warn. Resolve reads configs and
 registry metadata only: it never reads task records, writes or takes mutation
 locks. Without `--freshness`, it runs no git except the existing fallback for an
 unregistered path. An attachment write that a stopped command left behind stays as it
@@ -143,7 +144,7 @@ runs no git, so it suits a session-start hook. Rows are:
   whose predecessor table this host has not imported while it still registers the
   successor's former prefix; the predecessor's rename is listed first.
 
-JSON is `{"notices":[{"kind","prefix","old"?,"command","detail"}]}`. `--pretty`
+The [notice format](project-reports.md#notices) defines the JSON. `--pretty`
 prints one line per row: ``tasks: <detail>; run `<command>` ``. Entries that
 cannot be read, retired entries and entries whose checkout is elsewhere are not
 notices; `resolve --all` shows them.
@@ -152,11 +153,9 @@ notices; `resolve --all` shows them.
 named prefixes, each of which must be one: a named prefix that is registered,
 retired, a rename's new name, absent from every known store, or whose checkout is
 not here refuses with `validation` before anything is registered. `--explain`
-lists the rows without locks or writes. JSON is
-`{"explain","results":[{"prefix","kind","records","checkout","command","outcome","detail"?}],"warnings"}`
-with outcome `would_register`, `registered` or `error`; every row is attempted, an
-`error` row carries the init failure as `detail`, and any `error` row exits 1.
-Init warnings are carried with the prefix in front. A retired entry is registered
+lists the rows without locks or writes. Every row is attempted and
+[reported](project-reports.md#registration-results), and any `error` row exits 1.
+A retired entry is registered
 only by its explicit init, and renames only by their `--adopt` commands.
 
 ## Missing record files
@@ -315,12 +314,9 @@ receives one commit for changed configs opting into `[git] commit`, with
 subject `chore(tasks): refresh identity snapshot for <prefixes>`. Configs without
 that switch remain uncommitted; commit failures/deferred commits are warnings.
 
-JSON returns `results` and `warnings`. Each row has `prefix` and `outcome`
-(`refreshed`, `unchanged`, `seeded`, `no_identity`, `unreachable` or `error`), plus
-snapshot metadata, changed fields and error detail when applicable. Every row that
-read HEAD carries `branch` and `commit`, including later failures; `seeded`,
-`unreachable` and failures before HEAD omit them. All requested projects are attempted,
-and any `error` row makes the command exit 1.
+All requested projects are attempted and
+[reported](project-reports.md#identity-refresh-results), and any `error` row makes the
+command exit 1.
 
 `tasks check` compares its snapshot with the registered root's committed identity
 (the overlay for linked records). A stale snapshot adds an `identity_behind`
@@ -513,26 +509,8 @@ and never enters JSON output. When appending would push the active file past 10 
 non-blocking rotation shifts up to two backup files (`record-writes.1.jsonl`,
 `record-writes.2.jsonl`), bounding host-local storage to at most ~30 MiB.
 
-The log holds verbs, IDs, the records repository root, timestamps and durations only:
-no note text, titles, commit messages or paths outside the records root.
-
-Every line carries `v` (`1`), `kind`, `at` (UTC RFC 3339 with millisecond precision,
-`YYYY-MM-DDTHH:MM:SS.mmmZ`), `prefix` (project prefix, or comma-separated sorted
-prefixes when one commit covers multiple projects) and `records_repo` (canonical
-records repository top-level path):
-
-- `kind: "record_write"` — `verb` (command verb, such as `"note"`, `"add"`, `"commit"`,
-  `"identity refresh"`, `"retained"`), `prefix_lock_wait_ms`, `commit_lock_wait_ms`,
-  `hold_ms` (total commit-lock hold), `staging_ms`, `commit_ms` (`git commit`, including
-  hooks and staged checks), `cleanup_ms` (ledger removal, post-commit verification or
-  failure unstaging), `outcome` (`"committed"`, `"deferred"`, `"failed"` or
-  `"nothing_to_commit"`), and optional `commit` (Git commit SHA when `outcome` is
-  `"committed"`).
-- `kind: "staged_check"` — `route` (`"note"` or `"full"`), optional `reason` (present
-  when `route` is `"full"`: `"guard_error"`, `"recovery"`, `"no_head"`,
-  `"unvalidated"`, `"not_one_record"`, `"not_append"`, `"structured"` or
-  `"note_check_failed"`), `wall_ms`, `tree` (staged records tree Git object ID), and
-  `outcome` (`"passed"`, `"failed"` or `"error"`).
+The [log format](project-reports.md#record-write-timing-log) defines its lines and what
+they never contain.
 
 ## Move tasks and resume
 
@@ -726,8 +704,23 @@ reasons/releases, wakes, inbound edges, removed edges/links and body diffs.
 
 Review the exact `migrate <file> --explain --pretty` output with the user; commit
 the decided list in source records before apply. Pause every other host's writers
-of both projects through completion and sync. Apply, rerun that exact list after
-interruptions, commit reported paths, then `retire --successor <successor>`.
+of both projects through completion and sync. Apply, and rerun that exact list after
+interruptions.
+
+Publish the result before retiring the source, because a retired project refuses
+ordinary task commits with `retired_project`:
+
+1. Let the migration complete. Its report's `paths` maps each records directory to
+   the files the run owns there; `--pretty` shows them under `affected paths`.
+   A fresh `--explain` has no such list yet.
+2. Inspect those paths in both records directories. With `[git] commit` enabled in a
+   project the run commits that project's paths itself; if that commit fails, the
+   migration stays pending, so clear the cause and rerun the same list. Where it is
+   off, run `tasks commit <id>...` (or `tasks commit <path>... -m "<msg>"`) from
+   that project while both are writable.
+3. Run `retire --successor <successor> --reason "<why>"` in the source, then
+   `tasks commit tasks/.config.toml -m "<msg>"`.
+
 The local journal freezes both projects except exact repair commands the refusal
 names. It runs forward; there is no rollback command. Migration notes bind
 `list: sha256:<digest>`. Resume revalidates but cannot detect unsynced remote writes.

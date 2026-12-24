@@ -4,7 +4,7 @@ use super::contract::{CarriedOut, DroppedOut, MigrateOut};
 
 /// The migration review the user reads (docs/task-model.md): refusals, the successor tree for the
 /// carried tasks, drops with the dependents they release, closes, removed edges and dropped
-/// links, then body diffs.
+/// links, body diffs, then the affected paths to commit.
 pub(super) fn render(o: &MigrateOut) -> String {
     let named = |id: &str| match o.titles.get(id) {
         Some(title) => format!("{id} {title}"),
@@ -160,6 +160,15 @@ pub(super) fn render(o: &MigrateOut) -> String {
                 change.id,
                 change.diff.trim_end_matches('\n')
             ));
+        }
+    }
+    if !o.paths.is_empty() {
+        text.push_str("\n\naffected paths:");
+        for (records, paths) in &o.paths {
+            text.push_str(&format!("\n  {records}:"));
+            for path in paths {
+                text.push_str(&format!("\n    {path}"));
+            }
         }
     }
     text

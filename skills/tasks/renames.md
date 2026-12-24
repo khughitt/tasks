@@ -70,8 +70,12 @@ decision yourself: `carry`, `drop` or `close` with a `reason`, plus the keys a r
 asks for (`parent`, `rm_depends`, `release`, `links = "drop"`, `body`). Run
 `tasks migrate <file> --explain --pretty` until it has no refusals and show it to the
 user, who checks it. Commit the list in the source records (recommended
-`docs/notes/<date>-<prefix>-succession.toml`), run `tasks migrate <file>`, then
-`tasks retire --successor <succ> --reason "<one line>"`. Rerun the same `tasks migrate <file>`
+`docs/notes/<date>-<prefix>-succession.toml`) and run `tasks migrate <file>`. When it
+completes, inspect the paths `--pretty` lists under `affected paths`, grouped by records
+directory. A project without `[git] commit` leaves its paths to you: commit them from it
+(`tasks commit <id>...`) while both projects still accept writes. Only then run
+`tasks retire --successor <succ> --reason "<one line>"` and commit
+`tasks/.config.toml`; a retired project refuses task commits. Rerun the same `tasks migrate <file>`
 after any interruption: while pending, both projects are frozen except the exact repair
 commands a refusal names, and the run is forward-only (no rollback). The freeze holds only
 on the host running it, so keep other hosts from writing to either project until the run
