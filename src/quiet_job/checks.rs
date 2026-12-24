@@ -473,6 +473,12 @@ fn claim_row(claim: Option<&(Claim, Liveness)>) -> CheckRow {
     )
 }
 
+/// Text from elsewhere, as a row's `detail` takes it: a list prints each on one line.
+pub(super) fn on_one_line(said: &str) -> String {
+    let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.collect::<Vec<_>>().join("; ")
+}
+
 /// Open named decisions. A suggestion waits on no one, so it does not block.
 fn decision_rows(task: &Task) -> Vec<CheckRow> {
     let open = crate::decisions::actionable_open_decisions(task);
@@ -497,7 +503,12 @@ fn decision_rows(task: &Task) -> Vec<CheckRow> {
                 CheckKind::Decision,
                 status,
                 reason,
-                format!("{} {}: {}", data.kind.as_str(), entry.id, data.text),
+                format!(
+                    "{} {}: {}",
+                    data.kind.as_str(),
+                    entry.id,
+                    on_one_line(&data.text)
+                ),
                 Observed::Decision {
                     decision: entry.id.clone(),
                     kind: data.kind,

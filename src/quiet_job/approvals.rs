@@ -9,7 +9,6 @@ use crate::decisions::find_resolution;
 use crate::entries::{CommitPinSubject, DecisionKind, Entry, ResolutionOutcome, Subject as Pinned};
 use crate::model::Task;
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,6 +44,9 @@ pub struct ApprovalFacts {
 }
 
 type Verdict = (CheckStatus, &'static str, String);
+
+/// An uncited decline, until it is known which citations still count.
+const UNJUDGED: Verdict = (CheckStatus::Unknown, "subject_unreadable", String::new());
 
 /// One row per approval decision on the task, then one per citation that names none.
 pub(super) fn rows(
@@ -96,7 +98,7 @@ pub(super) fn rows(
                 "cited_not_accepted",
                 "the declaration cites it, but it was not accepted".into(),
             ),
-            ApprovalState::Declined => declined(documents.as_ref(), &entry.subject, sha256, cited),
+            ApprovalState::Declined => UNJUDGED,
             ApprovalState::Withdrawn => (
                 CheckStatus::NotApplicable,
                 "withdrawn",
@@ -120,6 +122,20 @@ pub(super) fn rows(
         });
     }
     supersede(&mut judged);
+    let superseded: Vec<String> = judged
+        .iter()
+        .filter(|judged| judged.facts.superseded_by.is_some())
+        .map(|judged| judged.facts.decision.clone())
+        .collect();
+    for judged in &mut judged {
+        if let (Some(ApprovalState::Declined), false, Some(pinned)) = (
+            judged.facts.state,
+            judged.facts.cited,
+            &judged.facts.subject,
+        ) {
+            judged.verdict = declined(documents.as_ref(), pinned, sha256, cited, &superseded);
+        }
+    }
     settle_unread_declines(&mut judged);
     let mut rows: Vec<CheckRow> = judged
         .into_iter()
@@ -247,7 +263,9 @@ fn settle_unread_declines(judged: &mut [Judged<'_>]) {
             decline.verdict = (
                 CheckStatus::NotApplicable,
                 "declined_other",
-                format!("what it declined cannot be read here; {decision} was accepted later"),
+                format!(
+                    "whether it declined what the job rests on cannot be told here; {decision} was accepted later"
+                ),
             );
         }
     }
@@ -338,70 +356,79 @@ fn accepted(
 }
 
 /// A decline keeps the job out only when the job rests on what it declined: the bound
-/// declaration or a cited document, known by its bytes whichever form pins it.
+/// declaration or a cited document, known by its bytes whichever form pins it. It is
+/// unknown when those bytes may be the same. A citation that no longer counts, because a
+/// later approval superseded it, leaves nothing unknown.
 fn declined(
     documents: Option<&Documents<'_>>,
     pinned: &Pinned,
     sha256: &str,
     cited: &[Approval],
+    superseded: &[String],
 ) -> Verdict {
     let digests =
         |pin: &CommitPinSubject| documents.map_or_else(Digests::default, |here| here.digests(pin));
-    let Digests {
-        known: content,
-        mut unread,
-    } = match pinned {
-        Pinned::DigestPin(pin) => Digests {
-            known: BTreeSet::from([pin.sha256.clone()]),
-            unread: None,
-        },
+    let content = match pinned {
+        Pinned::DigestPin(pin) => Digests::of(&pin.sha256),
         Pinned::CommitPin(pin) => digests(pin),
+        _ if documents.is_some() => Digests::unread("it names no file"),
         _ => Digests::default(),
     };
-    if content.contains(sha256) {
+    let declaration = Digests::of(sha256);
+    if content.is(&declaration) {
         return (
             CheckStatus::Fail,
             "declined",
             "the bound declaration was declined".into(),
         );
     }
-    let is_declined = |cited: &Approval| match (&cited.subject, pinned) {
-        (PinSubject::Commit(mine), Pinned::CommitPin(theirs))
-            if mine.commit == theirs.commit && mine.path == theirs.path =>
-        {
-            true
+    let mut unsure = content.may_be(&declaration);
+    for citation in cited {
+        let (same, may_be) = match (&citation.subject, pinned) {
+            (PinSubject::Commit(mine), Pinned::CommitPin(theirs))
+                if mine.commit == theirs.commit && mine.path == theirs.path =>
+            {
+                (true, None)
+            }
+            (PinSubject::Commit(mine), _) => {
+                let mine = digests(mine);
+                (content.is(&mine), content.may_be(&mine))
+            }
+            (PinSubject::Digest(mine), _) => {
+                let moved = match (documents, pinned) {
+                    (Some(here), Pinned::CommitPin(theirs)) => {
+                        here.is_moved(mine, theirs, &content)
+                    }
+                    _ => Ok(false),
+                };
+                let mine = Digests::of(&mine.sha256);
+                (
+                    content.is(&mine) || moved == Ok(true),
+                    content.may_be(&mine).or(moved.err()),
+                )
+            }
+        };
+        if same {
+            return (
+                CheckStatus::Fail,
+                "declined",
+                "it declined a document the declaration cites".into(),
+            );
         }
-        (PinSubject::Commit(mine), _) => {
-            let mine = digests(mine);
-            unread = unread.take().or(mine.unread);
-            !mine.known.is_disjoint(&content)
+        if !superseded.contains(&citation.decision) {
+            unsure = unsure.or(may_be);
         }
-        (PinSubject::Digest(mine), _) => content.contains(&mine.sha256),
-    };
-    if cited.iter().any(is_declined) {
-        return (
-            CheckStatus::Fail,
-            "declined",
-            "it declined a document the declaration cites".into(),
-        );
     }
-    if documents.is_some() && content.is_empty() {
-        return (
-            CheckStatus::Unknown,
-            "subject_unreadable",
-            "what it declined cannot be read here, so it may be what the job rests on".into(),
-        );
-    }
-    if let Some(why) = unread {
-        return (
+    match unsure {
+        Some(why) => (
             CheckStatus::Unknown,
             "subject_unreadable",
             format!("whether it declined what the job rests on cannot be told here: {why}"),
-        );
+        ),
+        None => (
+            CheckStatus::NotApplicable,
+            "declined_other",
+            "it declined a document this declaration does not rest on".into(),
+        ),
     }
-    (
-        CheckStatus::NotApplicable,
-        "declined_other",
-        "it declined a document this declaration does not rest on".into(),
-    )
 }

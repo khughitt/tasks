@@ -119,14 +119,18 @@ with `worktree_changed` (`fail`) and `path_in_submodule` (`unknown`) on a declar
   `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
   it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
-  blocks whichever form, commit, path or label it pins them by. When the bytes read here do
-  not match, but some of those it declined or the file cites could not be read or compared, it
-  is `unknown`, until an approval that holds is accepted after it for the same document or
-  for the declaration itself. `superseded` means a later accepted approval
-  of the same document, named in `superseded_by`, is `direct` or `carried`; the same document
-  is the same path and repository label, and all revisions of a bound declaration are one.
-  Later is by acceptance, not by when it was asked. tasks cannot tell whether
-  the limits carried from that document are complete, nor read a condition in the answer.
+  blocks whichever form, commit, path or label it pins them by. It also blocks a renamed
+  copy, cited by digest, that Git would store as the file declined by commit. It is `unknown`
+  when the bytes may be the same: the declined file, or one cited by commit, cannot be read
+  or its commit is nowhere here, or Git cannot compare a copy whose bytes on disk are those
+  of the other side. A declined path that now holds nothing, a directory or a link to nothing
+  is not unreadable. An approval that holds, accepted after it for the same document or for
+  the declaration itself, settles an unknown one, and a superseded citation leaves none
+  unknown. `superseded` means a later accepted approval of the same document, named in
+  `superseded_by`, is `direct` or `carried`; the same document is the same path and
+  repository label, and all revisions of a bound declaration are one. Later is by acceptance,
+  not by when it was asked. tasks cannot tell whether the limits carried from that document
+  are complete, nor read a condition in the answer.
 - `input`: an input of an `alternative` carries its name in `alternative` and counts only once
   that alternative is chosen. Pretty `quiet` leaves it out of the lines that say what blocks.
 - `claim`: `held` carries the `holder`. tasks does not know who is asking, so a caller that
@@ -157,12 +161,13 @@ its repository's top, then at `cwd`. Where the same path exists in both code and
 for the approval by commit from the start: one accepted by digest is judged by the code copy,
 and a later approval by commit does not supersede it.
 
-For a commit, a copy also counts as unchanged when Git would store it as the approved file, so
-line endings and filters that a checkout applies do not matter. Asking runs a `clean` filter
-the checkout configures: a `required` one that cannot run makes the answer
-`subject_unreadable`, while Git skips an optional one and compares the raw bytes, which can
-read as `subject_changed`. A stored symbolic link is followed inside its repository, and one
-that leads out of it is `subject_unreadable`. A digest is always of the bytes on disk.
+For a commit, a copy also counts as unchanged when Git would store it as the approved file,
+so line endings and filters that a checkout applies do not matter. Where the bytes
+differ, Git runs the `clean` filter the file's attributes name. One that cannot run here, that has no configuration here
+or that configures no `clean` command makes the answer `subject_unreadable`, `required` or
+not. An exported tree is compared by the configuration of the repository that has the commit.
+A stored symbolic link is followed inside its repository, and one that leads out of it is
+`subject_unreadable`. A digest is always of the bytes on disk.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
 every check.
@@ -180,7 +185,7 @@ every check.
 
 Known gaps: no row judges whether carried limits are complete, a new untracked file does not
 change a `HEAD` pin, a document missing from the job's checkout is judged by the project's own
-copy, and an attachment moved to a blob store reads as `attachment_missing`. Three more concern
+copy, and an attachment moved to a blob store reads as `attachment_missing`. Four more concern
 cited documents:
 
 - A tree whose history was started again (an export given its own `git init`, an orphan branch)
@@ -193,6 +198,13 @@ cited documents:
 - An approval by digest that a namesake in code blocks stays blocked: an accepted approval
   cannot be withdrawn, and only one of the same path and label supersedes it. Renaming the
   file in code frees the job.
+- A decline can miss bytes that Git stores in another form, because of a filter or line endings:
+  the declaration itself, once the file declined by commit is gone from its path; a renamed copy
+  while the program is missing and another file has the declined path, or when that path was a
+  stored link; and a file declined by digest once no copy with those bytes is at the cited
+  path. Git does not record which names or checked-out bytes a stored file has had. The other
+  way, while the program is missing, a decline by commit of a file no longer here is `unknown`
+  for every document cited by digest.
 
 ## Compatibility
 

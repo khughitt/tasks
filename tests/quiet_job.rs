@@ -1426,6 +1426,234 @@ fn a_decline_git_cannot_compare_is_unknown_unless_known_bytes_match() {
     assert_eq!(fx.approvals_of(&fx.shareable()), other);
 }
 
+/// `text` with what `other` cites added.
+fn citing_also(fx: &Fixture, text: &str, other: &str) -> String {
+    format!("{text}{}", other.strip_prefix(&fx.shareable()).unwrap())
+}
+
+const OTHER: &str = "not_applicable/declined_other";
+const DECLINED: &str = "fail/declined";
+const UNREAD: &str = "unknown/subject_unreadable";
+const HOLDS: &str = "pass/carried";
+
+#[test]
+fn a_declined_path_that_holds_no_bytes_now_is_absent() {
+    type Replace = fn(&Path);
+    let directory: Replace = |path| std::fs::create_dir(path).unwrap();
+    let dangling: Replace = |path| std::os::unix::fs::symlink("nowhere", path).unwrap();
+    let judged = [directory, dangling].map(|replace| {
+        let fx = Fixture::new();
+        fx.approve_commit(OTHER_DECISION, "code", "small.txt", &fx.commit);
+        fx.answer(OTHER_DECISION, "--decline");
+        let path = fx.dir.join("small.txt");
+        std::fs::remove_file(&path).unwrap();
+        replace(&path);
+        fx.approvals_of(&FORMS[1](&fx))
+    });
+    assert_eq!(judged, [[OTHER, HOLDS]; 2]);
+}
+
+/// The filtered plan's fixture with `notes.md`, under the same filter, declined by commit.
+fn declining_notes() -> Fixture {
+    let mut fx = filtered();
+    fx.write(".gitattributes", "notes.md filter=upper\n");
+    fx.write("notes.md", FILTERED);
+    fx.write("plan.md", PLAN);
+    fx.git(&["add", "."]);
+    fx.git(&["commit", "-qm", "notes"]);
+    fx.commit = fx.git(&["rev-parse", "HEAD"]);
+    fx.approve_commit(OTHER_DECISION, "code", "notes.md", &fx.commit);
+    fx.answer(OTHER_DECISION, "--decline");
+    lose_filter(&fx);
+    fx
+}
+
+#[test]
+fn an_uncompared_decline_counts_only_where_its_bytes_are_the_jobs() {
+    // Whatever the filter would say, the plan does not have the declined file's bytes.
+    let judged = in_each_form(|form| {
+        let fx = declining_notes();
+        [fx.approvals_of(&form(&fx))]
+    });
+    assert_eq!(judged, [[[OTHER, HOLDS]]; 2]);
+    // The declined file's own bytes under another name.
+    let fx = declining_notes();
+    fx.write("plan.md", FILTERED);
+    fx.approve(DECISION, "plan.md", &sha256(FILTERED));
+    fx.answer(DECISION, "--accept");
+    let text = citing(&fx, DECISION, "plan.md", &sha256(FILTERED));
+    assert_eq!(fx.approvals_of(&text), [UNREAD, HOLDS]);
+    // Those bytes as the declaration itself.
+    let fx = declining_notes();
+    let text = fx.shareable();
+    fx.write("notes.md", &text);
+    assert_eq!(fx.approvals_of(&text), [UNREAD]);
+    // No bytes were read at all, so any could be the declined ones.
+    let fx = declining_notes();
+    let locked = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    std::fs::set_permissions(fx.dir.join("notes.md"), locked).unwrap();
+    assert_eq!(fx.approvals_of(&FORMS[0](&fx)), [UNREAD, HOLDS]);
+}
+
+#[test]
+fn a_citation_of_a_commit_that_is_nowhere_leaves_a_decline_unknown() {
+    let absent = "f".repeat(40);
+    let decline = |fx: &Fixture| {
+        fx.approve(OTHER_DECISION, "small.txt", &sha256("other text"));
+        fx.answer(OTHER_DECISION, "--decline");
+    };
+    let fx = Fixture::new();
+    fx.approve_commit(DECISION, "code", "plan.md", &absent);
+    fx.answer(DECISION, "--accept");
+    decline(&fx);
+    let text = citing_commit(&fx, "code", "plan.md", &absent);
+    assert_eq!(fx.approvals_of(&text), [UNREAD; 2]);
+}
+
+#[test]
+fn a_superseded_citation_leaves_no_decline_unknown() {
+    let other = |fx: &Fixture| {
+        fx.approve(OTHER_DECISION, "small.txt", &sha256("other text"));
+        fx.answer(OTHER_DECISION, "--decline");
+    };
+    // The earlier plan is in a commit that is nowhere here, or cannot be compared.
+    let judged = [true, false].map(|nowhere| {
+        let mut fx = filtered();
+        let earlier = if nowhere {
+            "f".repeat(40)
+        } else {
+            fx.commit.clone()
+        };
+        fx.approve_commit(DECISION, "code", "plan.md", &earlier);
+        fx.answer(DECISION, "--accept");
+        other(&fx);
+        fx.write("plan.md", "THE LATER PLAN");
+        fx.git(&["commit", "-qam", "later"]);
+        fx.commit = fx.git(&["rev-parse", "HEAD"]);
+        fx.approve_commit(THIRD_DECISION, "code", "plan.md", &fx.commit);
+        fx.answer(THIRD_DECISION, "--accept");
+        lose_filter(&fx);
+        let text = citing_commit(&fx, "code", "plan.md", &earlier);
+        let later = citing_commit(&fx, "code", "plan.md", &fx.commit);
+        let later = later.replace(DECISION, THIRD_DECISION);
+        fx.approvals_of(&citing_also(&fx, &text, &later))
+    });
+    assert_eq!(judged, [["not_applicable/superseded", OTHER, HOLDS]; 2]);
+}
+
+/// How a host comes to lack the program of a filter that is not `required`.
+const LOSE_OPTIONAL: [fn(&Fixture); 2] = [lose_filter, |fx| {
+    fx.git(&["config", "--remove-section", "filter.upper"]);
+}];
+
+#[test]
+fn an_optional_filter_git_cannot_run_hides_no_decline() {
+    for lose in LOSE_OPTIONAL {
+        let fx = filtered();
+        fx.git(&["config", "--unset", "filter.upper.required"]);
+        fx.approve(DECISION, "plan.md", &sha256(FILTERED));
+        fx.answer(DECISION, "--accept");
+        fx.approve_commit(OTHER_DECISION, "code", "plan.md", &fx.commit);
+        fx.answer(OTHER_DECISION, "--decline");
+        let text = citing(&fx, DECISION, "plan.md", &sha256(FILTERED));
+        assert_eq!(fx.approvals_of(&text), [HOLDS, DECLINED]);
+        lose(&fx);
+        assert_eq!(states(&fx.check(), "approval"), [HOLDS, UNREAD]);
+
+        let fx = filtered();
+        fx.git(&["config", "--unset", "filter.upper.required"]);
+        let text = FORMS[1](&fx);
+        assert_eq!(fx.approvals_of(&text), CARRIED);
+        fx.write("plan.md", "a later plan");
+        assert_eq!(states(&fx.check(), "approval"), CHANGED);
+        fx.write("plan.md", FILTERED);
+        lose(&fx);
+        assert_eq!(states(&fx.check(), "approval"), UNREADABLE);
+    }
+}
+
+#[test]
+fn a_tree_outside_git_is_compared_by_the_projects_filter() {
+    let fx = filtered();
+    let exported = fx.env.home.path().canonicalize().unwrap().join("exported");
+    std::fs::create_dir(&exported).unwrap();
+    for name in [".gitattributes", "plan.md"] {
+        std::fs::copy(fx.dir.join(name), exported.join(name)).unwrap();
+    }
+    let text = fx.in_directory(&FORMS[1](&fx), &exported);
+    assert_eq!(fx.approvals_of(&text), CARRIED);
+    std::fs::write(exported.join("plan.md"), "a later plan").unwrap();
+    assert_eq!(states(&fx.check(), "approval"), CHANGED);
+    lose_filter(&fx);
+    assert_eq!(states(&fx.check(), "approval"), UNREADABLE);
+}
+
+#[test]
+fn a_renamed_declined_file_is_known_by_what_git_would_store() {
+    type Prepare = fn() -> Fixture;
+    // Attributes that name the file, that cover every name, and line endings.
+    let prepared: [Prepare; 3] = [
+        filtered,
+        || {
+            let mut fx = filtered();
+            fx.write(".gitattributes", "*.md filter=upper\n");
+            fx.git(&["commit", "-qam", "every name"]);
+            fx.commit = fx.git(&["rev-parse", "HEAD"]);
+            fx
+        },
+        || {
+            let mut fx = Fixture::new();
+            STORED_OTHERWISE[0](&mut fx);
+            fx.git(&["commit", "-qm", "line endings"]);
+            fx.commit = fx.git(&["rev-parse", "HEAD"]);
+            fx
+        },
+    ];
+    // The renamed file, cited by digest; `edit` is written over it first.
+    let judge = |prepare: Prepare, edit: Option<&str>, stays: Option<&str>| {
+        let fx = prepare();
+        fx.approve_commit(OTHER_DECISION, "code", "plan.md", &fx.commit);
+        fx.answer(OTHER_DECISION, "--decline");
+        std::fs::rename(fx.dir.join("plan.md"), fx.dir.join("plan2.md")).unwrap();
+        if let Some(text) = stays {
+            fx.write("plan.md", text);
+        }
+        if let Some(text) = edit {
+            fx.write("plan2.md", text);
+        }
+        let digest = sha256(std::fs::read(fx.dir.join("plan2.md")).unwrap());
+        fx.approve(DECISION, "plan2.md", &digest);
+        fx.answer(DECISION, "--accept");
+        let row = fx.approvals_of(&citing(&fx, DECISION, "plan2.md", &digest));
+        (fx, row)
+    };
+    for prepare in prepared {
+        assert_eq!(judge(prepare, None, None).1, [DECLINED, HOLDS]);
+        // Another file took the name since.
+        assert_eq!(judge(prepare, None, Some("new")).1, [DECLINED, HOLDS]);
+        assert_eq!(judge(prepare, Some("new"), None).1, [OTHER, HOLDS]);
+    }
+    let (fx, _) = judge(filtered, None, None);
+    lose_filter(&fx);
+    assert_eq!(states(&fx.check(), "approval"), [UNREAD, HOLDS]);
+}
+
+#[test]
+fn a_question_of_several_lines_stays_on_one_in_the_list() {
+    let fx = Fixture::new();
+    let text = "Which cohort?\n- all patients\n- only the trial arm";
+    let open = ["decision", "open", &fx.id, "--id", DECISION];
+    let what = ["--kind", "question", "--origin", "workflow", "--text", text];
+    fx.json(&[&open[..], &what[..]].concat());
+    fx.park(&fx.shareable());
+    let row = rows(&fx.check(), "decision")[0].clone();
+    assert_eq!(row["text"], text);
+    assert!(!row["detail"].as_str().unwrap().contains('\n'), "{row}");
+    let table = fx.env.pretty(&fx.dir, &["quiet"]);
+    assert!(table.contains("all patients"), "{table}");
+    assert!(!table.lines().any(|line| line.starts_with("- ")), "{table}");
+}
+
 #[test]
 fn a_stored_link_is_judged_by_what_it_leads_to() {
     let mut fx = Fixture::new();
