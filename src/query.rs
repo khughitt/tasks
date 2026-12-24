@@ -200,12 +200,12 @@ pub(crate) fn render_graph(
 }
 
 /// An open `todo` or a recurrence that has come back around: the pool `ready` draws from
-/// before the deferral gate (periodic).
+/// before the deferral gate.
 pub fn is_candidate(task: &Task, now: OffsetDateTime) -> bool {
     task.status == Status::Todo || crate::periodic::is_due(task, now)
 }
 
-/// Eligible to be worked on now (defer): a candidate that no deferral is holding.
+/// Eligible to be worked on now: a candidate that no deferral is holding.
 pub fn is_actionable(task: &Task, now: OffsetDateTime) -> bool {
     is_candidate(task, now) && !crate::defer::is_deferred(task, now)
 }

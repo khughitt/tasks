@@ -224,7 +224,7 @@ pub(crate) fn open_registered_declared(
     Ok(Registered::Paired(project))
 }
 
-/// The first two docs/task-model.md: `prefix`'s `config_dir` exists and holds a
+/// The first two of three conditions for reading a project: `prefix`'s `config_dir` exists and holds a
 /// config. The third (a config that does not parse or disagrees with the key) surfaces
 /// from `open_registered`, which every reachable project then goes through.
 pub fn is_reachable(registry: &Registry, prefix: &str) -> Result<bool> {
@@ -332,7 +332,7 @@ impl Scope {
     }
 
     /// Every reachable registered project, retired ones included. Only an inventory that
-    /// must see history in projects that are over (`move`'s inbound dependents, spec
+    /// must see history in projects that are over (`move`'s inbound dependents, see
     /// docs/project-operations.md) reads this; wide reads use `open_all`.
     pub fn open_all_with_retired(registry: &Registry, cwd: &Path) -> Result<(Scope, Vec<String>)> {
         let members = registry.projects.keys().cloned().collect();

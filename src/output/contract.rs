@@ -79,7 +79,7 @@ pub struct WokenOut {
     pub shelves: Vec<String>,
 }
 
-/// `tasks migrate <list>`: docs/task-model.md `refusals` and `body_changes` appear on `--explain`.
+/// `tasks migrate <list>` (docs/task-model.md). `refusals` and `body_changes` appear on `--explain`.
 #[derive(Serialize)]
 pub struct MigrateOut {
     pub source: String,
@@ -1104,8 +1104,7 @@ pub struct ClaimRow {
 }
 
 /// `tasks claims`. No `warnings`: every store is read or the command fails, so there is
-/// nothing partial to warn about (docs/ownership.md)
-///.
+/// nothing partial to warn about (docs/ownership.md).
 #[derive(Serialize)]
 pub struct ClaimsOut {
     pub claims: Vec<ClaimRow>,
@@ -1761,7 +1760,7 @@ pub struct PeriodicSummary {
     pub in_days: Option<i64>,
 }
 
-/// The `prime` line for deferrals (defer): what is waiting, the soonest date, and
+/// The `prime` line for deferrals: what is waiting, the soonest date, and
 /// what has come due but still carries its date — the revisit queue.
 #[derive(Serialize, Default)]
 pub struct DeferredSummary {

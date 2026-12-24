@@ -655,7 +655,6 @@ fn ordinary_tombstone_retry_keeps_feedback_and_flag_words_as_payload() {
 
 #[test]
 fn cycle_through_a_tombstone_is_refused_and_reported() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -1176,7 +1175,7 @@ fn a_pending_journal_freezes_both_ids_in_every_writer() {
 
 #[test]
 fn a_pending_journal_freezes_both_projects_lifecycle() {
-    // docs/task-model.md , with the journal written by hand.
+    // The journal is written by hand.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -1426,7 +1425,6 @@ fn store(env: &TestEnv, prefix: &str) -> toml::Value {
 
 #[test]
 fn moving_a_task_with_an_inbound_dependency_and_an_attachment() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -1519,7 +1517,6 @@ fn moving_a_task_with_an_inbound_dependency_and_an_attachment() {
 
 #[test]
 fn parented_and_parent_tasks_refuse_before_any_write() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     env.init("wali");
@@ -1541,7 +1538,6 @@ fn parented_and_parent_tasks_refuse_before_any_write() {
 
 #[test]
 fn live_claims_refuse_and_a_park_travels_to_the_destination_checkout() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -1665,7 +1661,6 @@ fn a_foreign_claim_refuses_move_with_its_sessions_remedy() {
 
 #[test]
 fn an_earlier_refile_in_the_destination_refuses() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -1886,7 +1881,6 @@ fn a_journal_naming_an_outside_path_is_never_acted_on() {
 
 #[test]
 fn an_interrupted_move_resumes_with_the_same_id() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");
@@ -2038,7 +2032,6 @@ fn undo_from_the_journal_restores_the_original_park() {
 
 #[test]
 fn lost_attachment_bytes_block_recovery_until_restored() {
-    // docs/task-model.md.
     let mut env = TestEnv::new();
     let dots = env.init("dots");
     let wali = env.init("wali");

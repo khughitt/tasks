@@ -1,5 +1,5 @@
 //! `tasks goals`: the goals the user asked for, across projects, with progress, recent
-//! activity and attention flags (records spec docs/user-guide.md). Every fixture
+//! activity and attention flags (docs/user-guide.md). Every fixture
 //! runs under TestEnv's isolated environment.
 
 mod common;
@@ -260,7 +260,7 @@ fn moved_piece_leaves_goal_progress() {
     assert_eq!(row(&out, &g)["pieces"]["total"], 1);
 }
 
-// Open dependencies : reported apart from progress, never counted as pieces.
+// Open dependencies: reported apart from progress, never counted as pieces.
 
 #[test]
 fn dependencies_count_targets_outside_the_subtree_once() {
@@ -925,8 +925,6 @@ fn pretty_empty_says_why() {
          (tasks edit <id> --origin user)"
     );
 }
-
-// Final.
 
 #[test]
 fn doing_goal_waiting_on_user_park_is_not_stalled() {

@@ -1,7 +1,6 @@
 //! The terminal theme's colors: RGB values, OKLab mixing, and where they come from
-//! (`TASKS_PALETTE`, or a query to the terminal). Design:
-//! docs/configuration.md and
-//! docs/configuration.md
+//! (`TASKS_PALETTE`, or a query to the terminal). See
+//! docs/configuration.md.
 
 use crate::error::Error;
 use std::fmt;

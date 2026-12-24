@@ -48,7 +48,7 @@ and stays on the mandatory local path at every commit and push.
 `just docs` regenerates the identity regions of `README.md` and
 `AGENTS.md` from `identity.toml`; edit that file, never the regions. Leaf recipes run
 through the vendored timing wrapper `tools/tt`; compositions (`check`, `gate`,
-`test-full`) add no enclosing timer (ops docs/specs/2026-09-04-test-ci-audit-design.md).
+`test-full`) add no enclosing timer (ops docs/test-execution-policy.md).
 The `hook-pre-commit`, `hook-pre-push`, and `hook-pre-push-fast` timers cover mandatory
 hygiene only, then call `check-code` and the test recipe separately. These durations
 are incomparable with the earlier whole-hook timing series. Guide/task-only commits
@@ -91,14 +91,14 @@ so the tracker on `PATH` is not repointed at a worktree:
 - `justfile`, `tools/tt`, `.githooks/` — the test front door and its timing wrapper (see Gates).
 - `identity.toml`, `tools/ops-docs` — the project's declared identity and the vendored
   tool that renders it into both guides and checks their shape (ops
-  docs/specs/2026-09-22-project-guides-design.md).
+  docs/project-guides.md).
 - `tools/cli.toml` — the vendored CLI surface from ops (see `tools/README.md`): the shared
   vocabulary plus a row for every in-scope command and option. `src/surface.rs` builds the
   live parser surface, and its `parser_surface_equals_table` test asserts it matches the
   rows here.
 - `bin/sweep-signals` — the read-only drift-signal script behind `/curate-tasks --all`, run by other projects by explicit path; `tests/sweep_signals.rs` covers it.
 - `skills/tasks/SKILL.md` — the agent skill shipped to other projects; keep it in step with CLI changes.
-  Its entry (session protocol, rubrics, relation table) stays at 25 KB or less; its "Read on trigger" table routes to
+  Its entry (session protocol, rubrics, relation table) stays at 25,000 bytes or less, which `check-hygiene` enforces (`skill_entry_max_bytes` in the justfile); its "Read on trigger" table routes to
   sibling `.md` files read on their trigger: selection, claims, parking, decisions, workspace, commits, retention, operations, attachments, locations, renames, references, feedback; and `docs/intent.md` for `tasks intent`.
   `skills/curate-tasks/SKILL.md` routes sampled maintenance, light grouping (`organize.md`)
   and whole-project sweeps (`sweep.md`, for `--all` and `--resume`). Keep these in step with the CLI.

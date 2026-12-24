@@ -43,8 +43,8 @@ pub fn run(
 }
 
 /// Every open, unshelved lane in scope as a `LaneRow`. Dependencies are resolved only for
-/// `dependency_readers`, as `ready_tasks` resolves only its candidates' (docs/user-guide.md
-/// step 1), so a dependency that only closed, shelved, or paused work names can never
+/// `dependency_readers`, as `ready_tasks` resolves only its candidates'
+/// (docs/user-guide.md), so a dependency that only closed, shelved, or paused work names can never
 /// fail the view or `prime`. Holds are read as `ready` reads them. `deps` is
 /// `all`'s dependency view (docs/user-guide.md).
 #[allow(clippy::too_many_arguments)]

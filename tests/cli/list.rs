@@ -736,7 +736,7 @@ fn ready_and_next_hide_above_cutoff_and_unassessed_with_counts() {
     assert_eq!(warnings, vec!["max-complexity high: 1 unassessed hidden"]);
 
     // The selection runs before the cutoff, so the cutoff's counts cover only selected
-    // tasks (docs/user-guide.md, amending complexity):
+    // tasks (docs/user-guide.md):
     // only Low is size s, and Low is within the cutoff.
     env.json(&sci, &["edit", &low, "--size", "s", "--parallel"]);
     env.json(&sci, &["edit", &mid, "--size", "m"]);

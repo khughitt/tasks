@@ -1022,7 +1022,7 @@ fn an_acceptance_mode_change_continues_a_natively_held_claim() {
     // ordinary stale takeover and the test would pass with proof-based continuity broken.
     let mut env = TestEnv::new();
     let dir = env.init("sci");
-    // Lanes/needs : both tasks need the exclusive `quiet`. The first claim's hold is
+    // Both tasks need the exclusive `quiet`. The first claim's hold is
     // this session's only by proof once relay re-keys its identity, so the second start
     // passes the hold gate only if the gate uses the ownership rule, not session strings.
     hold_vocab(&dir);

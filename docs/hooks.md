@@ -5,7 +5,8 @@ Type: protocol; document types 1.
 `tasks hook claim-guard` and `tasks hook halt-notice` consume one strict UTF-8
 relay schema-2 SubscriberEnvelope on stdin. Python and Node are replay tools;
 the production commands are part of the Rust binary. Native reply encoding
-belongs to relay; the retained agy bridge belongs to hq.
+belongs to relay, which runs both commands for every harness that has a relay
+route for them, agy included. No separate bridge exists.
 
 ## Replies and entry
 
@@ -103,7 +104,5 @@ routes emit the halt notice. The nested-project cases still distinguish the
 routes.
 
 The frozen relay projection is fixture-tested. It is not a live-route qualification.
-The adapted agy bridge remains pending under hq-a83688; native route qualification
-and activation belong to relay-d487c1 and the relevant hq owner. Retain old hooks
-until those owners prove their routes. These commands do not register, activate,
-install or remove hooks. See [work ownership](ownership.md).
+Relay qualifies each harness route and hq installs it. These commands do not
+register, activate, install or remove hooks. See [work ownership](ownership.md).

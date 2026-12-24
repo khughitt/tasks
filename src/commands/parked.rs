@@ -314,9 +314,9 @@ fn resolve_recorded(
 }
 
 /// Opens the checkout a store entry recorded and reads `id` there, with that checkout's
-/// whole scan so the task's children, dependencies, and documents resolve there too (park
+/// whole scan so the task's children, dependencies, and documents resolve there too (see
 /// docs/ownership.md). A recorded code worktree of a linked or detached project holds no config;
-/// its project is the one its repository is paired or linked to (ops linked-checkouts
+/// its project is the one its repository is paired or linked to (see
 /// docs/project-operations.md). `None` when
 /// the checkout is gone, belongs to another prefix, or lacks the record.
 pub fn open_recorded(id: &TaskId, worktree: &Path) -> Result<Option<(Project, Task, Vec<Task>)>> {

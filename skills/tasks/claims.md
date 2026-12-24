@@ -1,11 +1,21 @@
 # tasks: claims, halts, needs and handoffs
 
-Part of the [tasks skill](SKILL.md). Read this file when `start`, `note`, `park` or `done` refuses (`stale_copy`, `task_not_found`, `need_held`, a halt), a session hook denies, you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller.
+Part of the [tasks skill](SKILL.md). Read this file when `start`, `note`, `park` or `done` refuses (`claimed`, `stale_copy`, `task_not_found`, `need_held`, a halt), a session hook denies, you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller.
 
 ## Claims and refusals
 
 A supervised writer using `--claim-fence-v1` follows the descriptor, source
 binding and publication contract in the project's `docs/ownership.md`.
+
+`tasks start --force <id>` deliberately takes over another session's claim and records it;
+do not treat it as an ordinary retry. When a harness continues your own conversation under
+a new native session id (a Claude Code `/background` hand-off or `--resume` copy, or Codex
+`/new`, `/resume` or `/fork` in one process), your earlier live claim reads as foreign (`park`
+and `done` refuse with `claimed`). Once you confirm the claim's session is the one your own
+conversation continued from, recover it explicitly with
+`tasks start --force <id> --reason "continued from session <old>"`, then park or continue.
+Treat `unverifiable` claims as held; use `tasks release <id> "<why>"` only when you know the
+holder is gone.
 
 Follow `stale_copy` and `task_not_found` recovery guidance for the recorded checkout;
 when neither a claim nor a park names a missing task, `show` and `doc` may name

@@ -25,7 +25,7 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
 | File | Read it when |
 | --- | --- |
 | [selection.md](selection.md) | you file a task (duplicate check), go beyond `ready`, `next` or `show`, use list filters (`--tag`, `--since`, `--until`, `--date-field`, `--parent none`, `--under`, `--needs-review`, `-n`), retrospective queries, `search`, a lane or cross-project goal, the pretty `work` column, `--headers`, or the `quiet`, `goals`, `blockers` or `lanes` reports |
-| [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
+| [claims.md](claims.md) | `start`, `note`, `park` or `done` refuses with `claimed`, `stale_copy`, `task_not_found`, `need_held` or a halt; a hook denies; you set `TASKS_SESSION`, declare a `--need`, use `--claim-fence-v1`, or hand work between a worker and its controller |
 | [parking.md](parking.md) | `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, write a quiet-run `run:` note, or take a user through several items or questions |
 | [decisions.md](decisions.md) | you open, answer, withdraw or list a named human decision (`tasks decision`, `list --pending`, `park --decision-kind`), read `show`'s `actions`, or record a wait on an event or approval instead of a `--defer` date (**Record gates as prerequisites**) |
 | [workspace.md](workspace.md) | you create, hydrate or resume a task worktree, or run its code live |
@@ -115,18 +115,11 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
 
    For `--claim-fence-v1`, see [claims.md](claims.md#claims-and-refusals).
 
-   `tasks start --force <id>` deliberately takes over another session's claim and records it;
-   do not treat it as an ordinary retry. When a harness continues your own conversation under
-   a new native session id (a Claude Code `/background` hand-off or `--resume` copy, or Codex
-   `/new`, `/resume` or `/fork` in one process), your earlier live claim reads as foreign (`park`
-   and `done` refuse with `claimed`); once you confirm the claim's session is the one your own
-   conversation continued from, recover it explicitly with
-   `tasks start --force <id> --reason "continued from session <old>"`, then park or continue.
-   Treat `unverifiable` claims as held; use `tasks release <id> "<why>"` only when you know the
-   holder is gone.
-
-   On `stale_copy`, `task_not_found`, a halt, a hook deny, `need_held` or a shared
-   terminal, read [claims.md](claims.md#claims-and-refusals) before retrying.
+   `tasks start --force <id>` takes over another session's claim; it is never an ordinary
+   retry. Treat `unverifiable` claims as held. On `claimed` (including your own claim after
+   the harness resumed or forked the conversation), `stale_copy`, `task_not_found`, a halt,
+   a hook deny, `need_held` or a shared terminal, read
+   [claims.md](claims.md#claims-and-refusals) before retrying.
 
 4. `tasks note <id> "<one line>"` whenever scope or understanding changes.
 
@@ -137,7 +130,9 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
    Use [Artifact placement and retention](retention.md#artifact-placement-and-retention) for
    bulky evidence and retention checkpoints; keep required audit and review notes.
 5. `tasks park <id> "<next step>" [--waiting-on user] [--reason <why>]` before ending a
-   turn that waits on the user, or whenever you set work down. When parking with
+   turn that waits on the user, or whenever you set work down. `shelve`, like `done` and
+   `drop`, already releases the claim and clears this host's park: do not park afterwards,
+   and never unshelve a dated shelf just to park it. When parking with
    `--waiting-on user --reason review|decision|approval`, link an existing open
    decision (`--decision <uuid>`) or open one inline (`--decision-kind <kind>
    --decision-origin <origin> --decision-text "<text>"`, adding the artifact pin flags
@@ -184,19 +179,11 @@ symlinks: resolve this directory (`readlink -f`) before opening a `../../docs/` 
    text and preserve acceptance and decision history. Otherwise, append a short note with `tasks note`.
    Complete [retention accounting](retention.md#artifact-placement-and-retention) before closing (`done` or
    `drop`): run `tasks retained state <id> --all-projects` and require exit 0, `complete: true`,
-   `incoming.scope == "all_projects"`, `incoming.complete: true`, no unsettled `kept` items in
-   `items` (any surviving `kept` item needs an open follow-up task owner other than `<id>`, an
-   agreed `"user"` handoff, or — for `done` only — `session:<stamped-identity>` within `done`'s
-   immediate same-turn integration window for items this session will merge and dispose of before
-   its turn ends, released or re-homed before `park` or the final report; a `kept` item still
-   naming `<id>`, a closed task, or an expired/other session, or using `session:...` on `drop`,
-   blocks closure), empty `incoming.items` (transfer or re-home incoming custody first),
-   and no unfinished `operations`. Bare `tasks retained state <id>` (`incoming.scope == "project"`)
-   is for local inspection and basis lookup only and never clears cross-project custody for
-   closure; if `tasks retained state <id> --all-projects` refuses (including an unrecognized
-   `--all-projects` option on a secondary host that synced `tasks` `main` before rebuilding),
-   treat custody as unresolved and rebuild the host's binary with `just install` in the `tasks`
-   main checkout before retrying.
+   `incoming.scope == "all_projects"`, `incoming.complete: true`, empty `incoming.items`
+   (re-home incoming custody first), no unfinished `operations`, and no unsettled `kept` item:
+   each needs an open owner other than `<id>`. For any `kept` item or a refusal, read
+   [the closure conditions](retention.md#retained-state-queries). The bare form without
+   `--all-projects` never clears closure.
    To reopen a done or dropped task (a correction handed back after close), run
    `tasks edit <id> --status todo`, then `tasks start <id>`; `start` alone refuses and names
    that edit.

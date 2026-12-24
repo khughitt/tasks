@@ -297,7 +297,7 @@ fn validate_repointing_retirement(
 /// a destination in a repository that a registered project declares as its checkout is
 /// refused, whichever of that repository's working trees it is in, because the
 /// repository's records already live in that project's root. A detached project's checkout
-/// is `records_moved`, naming the `init --records` that pairs it again (decision 6).
+/// is `records_moved`, naming the `init --records` that pairs it again.
 fn reject_linked_destination(root: &Path, registry: &Registry) -> Result<()> {
     let Some(tree) = crate::link::GitTree::of(root)? else {
         return Ok(());
@@ -305,7 +305,7 @@ fn reject_linked_destination(root: &Path, registry: &Registry) -> Result<()> {
     let Some(main) = tree.main_checkout() else {
         return Ok(());
     };
-    // A detached project's checkout: its records moved out (decision 6), and pairing the
+    // A detached project's checkout: its records moved out, and pairing the
     // checkout again is `init --records`. Read from the registry, not the scan, so a
     // records directory not on this host yet still refuses.
     for (other, other_root) in &registry.projects {

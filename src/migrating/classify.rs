@@ -1,4 +1,4 @@
-//! Recovery classification (docs/project-operations.md "Classification"), pure and closed as `move`'s, with
+//! Recovery classification (docs/project-operations.md), pure and closed as `move`'s, with
 //! two entry paths: `classify_with_journal` decides `Resume` or `Refuse` from a pending
 //! run's journal; `classify_without_journal` decides `Fresh`, `Complete` or `Refuse` from
 //! the records, the cleanup state and the commits alone (its snapshot is read by
@@ -204,7 +204,7 @@ pub fn closing_note(
     })
 }
 
-/// docs/project-operations.md without a journal: `Complete` only when every listed record shows its
+/// Without a journal (docs/project-operations.md): `Complete` only when every listed record shows its
 /// decision's end state with this list's sha256, every carried attachment the tombstone
 /// moved out is gone from the source while every note-archive segment it names is present
 /// with its descriptor's digest, no listed id has a park or escalation in the source store,

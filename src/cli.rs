@@ -1364,7 +1364,12 @@ pub enum Command {
     Done {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,
+        /// One line saying what landed. Attach multi-line evidence first, with
+        /// `tasks attach <id> - --name <file> --caption "..."`, and name the file here.
         message: Option<String>,
+        /// Close despite open dependencies or, on a goal, unmet closeout obligations, which
+        /// it lists as warnings. Say why in the message. A missing declared output, another
+        /// session's claim, a dependency cycle or a failed read still refuses.
         #[arg(long)]
         force: bool,
     },
@@ -1372,6 +1377,8 @@ pub enum Command {
     Drop {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,
+        /// One line saying why it was dropped. Attach multi-line evidence first, with
+        /// `tasks attach <id> - --name <file> --caption "..."`, and name the file here.
         message: Option<String>,
     },
     /// Release another session's claim that cannot be judged live, and record why.
@@ -1403,6 +1410,8 @@ pub enum Command {
         id: String,
     },
     /// Shelve open work with a required wake condition and review checkpoint, keeping it visible in lists.
+    ///
+    /// Releases your claim and clears this host's park and escalation; no `park` is needed.
     Shelve {
         #[arg(add = ArgValueCompleter::new(crate::complete::id_directed))]
         id: String,

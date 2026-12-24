@@ -43,10 +43,13 @@ following a printed retry.
 ## Stamps and recurrence
 
 For creation and completion stamps, see the [stamp contract](../../docs/task-model.md#origin-and-provenance)
-and `tasks add --help` / `tasks edit --help`. When `TASKS_AGENT` is unset, pass
-`--agent` on `add` only with the harness/model you know (`<harness>/<model>`, or
-the harness alone); when unsure, pass nothing — never guess. `feedback` has no
-flag: supply `TASKS_AGENT=<harness>/<model>` on that invocation when known.
+and `tasks add --help` / `tasks edit --help`. The value is
+`<harness>[/<model>[@<effort>]]`, the grammar in relay's `docs/adapters.md`
+(Model resolution): `codex/gpt-6.1-sol@high`, `agy/gemini-3.8-flash-tiered` when
+no effort is recorded, bare `agy` when the model is unverified. `tasks` stores it
+as given and checks nothing. When `TASKS_AGENT` is unset, pass `--agent` on `add`
+only with the parts you know; when unsure, pass nothing — never guess. `feedback`
+has no flag: set `TASKS_AGENT` on that invocation when known.
 Under Codex (`CODEX_THREAD_ID` set), inline `TASKS_AGENT`/`TASKS_MODEL` are
 ignored in favour of `relay model --harness codex` (unless `source.nearest`
 names another harness matching `TASKS_AGENT`'s prefix); `--agent` still overrides.
@@ -85,6 +88,9 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
 - Deliberate idea review: `/scope [<id>... | --tag <tag>] [--project <prefix>]`. The same
   skill re-scopes a `todo` or `blocked` task named by id: re-check its premises, then narrow it.
 - Not now, but kept: `tasks shelve <id> "<what would bring it back>" --defer 30d [--wake-on <id>]...`.
+  Shelving releases your claim and clears this host's park and escalation, so no park
+  follows it: `park` refuses a shelved task, and unshelving one just to park it loses the
+  dated shelf.
   The required future date is a review checkpoint; any named target currently done or
   dropped also admits the shelf to `list --needs-review`, even before the date and
   while unrelated execution dependencies remain open. `wake_on` is review evidence;
@@ -96,7 +102,7 @@ Outside every project it is `invalid_id`; use the full id there and for other pr
   is an intentional wait no task can stand for (notes never suppress the warning). A dropped target prompts a decision, not proof of
   delivery. For manual/external conditions use prose and a date, without inventing a target.
   Shelves remain open and discoverable in ordinary `list`/`search`; `ready`, `next`,
-  `sample` and `prime`'s roadmap/ready sections exclude them. Parks remain visible for cleanup.
+  `sample` and `prime`'s roadmap/ready sections exclude them. A park another host still holds stays in `list --parked` for cleanup.
   Reads never change status or write a wake note. Due dates or closed targets produce
   `woken`; no date or an unresolved target produces `stranded`, with repair warnings
   for missing targets. Closed/due evidence takes precedence over repair. Old undated
