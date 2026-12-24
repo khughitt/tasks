@@ -748,7 +748,7 @@ pub struct FieldArgs {
     /// message id. Never interpreted. On `edit` this replaces; see `--no-source`.
     #[arg(long)]
     pub source: Option<String>,
-    /// The harness and model filing the task, `<harness>/<model>` or the harness alone.
+    /// The agent filing the task, `<harness>[/<model>[@<effort>]]` with only the known parts.
     /// On `add` this overrides `TASKS_AGENT`; on `edit` it replaces the stamp. Never
     /// interpreted; see `--no-agent`.
     #[arg(long)]
@@ -1368,8 +1368,9 @@ pub enum Command {
         /// `tasks attach <id> - --name <file> --caption "..."`, and name the file here.
         message: Option<String>,
         /// Close despite open dependencies or, on a goal, unmet closeout obligations, which
-        /// it lists as warnings. Say why in the message. A missing declared output, another
-        /// session's claim, a dependency cycle or a failed read still refuses.
+        /// it lists as warnings. Say why in the message. A missing declared output or another
+        /// session's live claim still refuses; on a goal, so do a membership cycle and a
+        /// failed read.
         #[arg(long)]
         force: bool,
     },

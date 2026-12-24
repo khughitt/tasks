@@ -173,7 +173,8 @@ document lives:
   record-only `tasks commit <id>`.
 - **In-tree:** write the document and its spec, plan and step records in the task
   worktree, using records-relative paths, and merge them together. Never pass a
-  `.worktrees/<name>/…` path from the main checkout; it is refused.
+  `.worktrees/<name>/…` path from the main checkout: `--spec` and `--plan` refuse it,
+  and a `--ref` that takes it fails `check` with `ref_missing` once the worktree is gone.
 
 Use `tasks list --plan <stored reference> --status done` to find completed steps
 across parents; list/search compare the stored value exactly and never fetch.

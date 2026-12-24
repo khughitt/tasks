@@ -46,8 +46,8 @@ For creation and completion stamps, see the [stamp contract](../../docs/task-mod
 and `tasks add --help` / `tasks edit --help`. The value is
 `<harness>[/<model>[@<effort>]]`, the grammar in relay's `docs/adapters.md`
 (Model resolution): `codex/gpt-6.1-sol@high`, `agy/gemini-3.8-flash-tiered` when
-no effort is recorded, bare `agy` when the model is unverified. `tasks` stores it
-as given and checks nothing. When `TASKS_AGENT` is unset, pass `--agent` on `add`
+no effort is recorded, bare `agy` when the model is unverified. `tasks` stores any
+nonempty single line as given and does not check the grammar. When `TASKS_AGENT` is unset, pass `--agent` on `add`
 only with the parts you know; when unsure, pass nothing — never guess. `feedback`
 has no flag: set `TASKS_AGENT` on that invocation when known.
 Under Codex (`CODEX_THREAD_ID` set), inline `TASKS_AGENT`/`TASKS_MODEL` are

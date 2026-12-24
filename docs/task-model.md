@@ -511,7 +511,8 @@ A producer writes the agent value as `<harness>[/<model>[@<effort>]]`, the gramm
 relay defines in its `docs/adapters.md` (Model resolution):
 `codex/gpt-6.1-sol@high` with a recorded effort, `agy/gemini-3.8-flash-tiered`
 without one, and bare `agy` when the model could not be verified. This is a
-convention for producers; `tasks` keeps both values opaque and validates neither.
+convention for producers; `tasks` requires one nonempty line and never interprets
+either value.
 
 Inside a Codex tool call (`CODEX_THREAD_ID` set and nonempty, with no explicit
 `--agent`), `tasks` asks `relay model --harness codex --json` once per process

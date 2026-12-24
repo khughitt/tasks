@@ -168,7 +168,7 @@ pub struct Project {
     /// Effective tag definitions and the project's check mode.
     pub(crate) tags: crate::tags::Dictionary,
     /// The `[feedback]` table's scope: declares the shared tooling the project owns for
-    /// feedback routing. See ops docs/operations.md, Feedback and ownership.
+    /// feedback routing. See docs/configuration.md.
     pub feedback: Option<String>,
     /// The need vocabulary from the config's `[needs]` tables: name -> meaning and
     /// exclusivity. Empty when the project declares none. See

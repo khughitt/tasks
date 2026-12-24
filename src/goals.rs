@@ -1,5 +1,5 @@
 //! `tasks goals`: which goals the user asked for, their progress, recent activity and the
-//! work in them that needs attention (records spec docs/user-guide.md). Reads members
+//! work in them that needs attention (docs/user-guide.md). Reads members
 //! across projects through `Membership` and uses this host's claim snapshot.
 
 use crate::claims::{ClaimSnapshot, Reason, WaitingOn};

@@ -2412,6 +2412,8 @@ fn explain_of_a_refused_pending_run_assigns_no_ids() {
     let resume = env.json(&p.forge, &["migrate", l, "--explain"]);
     assert_eq!(resume["recovery"], "resume");
     assert!(carried_row(&resume, &p.a)["id"].is_string(), "{resume}");
+    let shown = env.pretty(&p.forge, &["migrate", l, "--explain"]);
+    assert!(shown.contains("affected paths:"), "{shown}");
     let original = std::fs::read(&p.list).unwrap();
     std::fs::write(&p.list, [original.as_slice(), b"\n# edited\n"].concat()).unwrap();
     let refused = env.json(&p.forge, &["migrate", l, "--explain"]);
@@ -2419,6 +2421,9 @@ fn explain_of_a_refused_pending_run_assigns_no_ids() {
     assert!(carried_row(&refused, &p.a).get("id").is_none(), "{refused}");
     assert_eq!(setting(&refused, "pending_operation").len(), 1, "{refused}");
     assert!(setting(&refused, "pending_operation")[0].1.contains("list"));
+    // The review withholds the paths too: they would name the ids it leaves out.
+    let shown = env.pretty(&p.forge, &["migrate", l, "--explain"]);
+    assert!(!shown.contains("affected paths:"), "{shown}");
     std::fs::write(&p.list, &original).unwrap();
     assert_eq!(env.json(&p.forge, &["migrate", l])["recovery"], "resumed");
 }

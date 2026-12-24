@@ -712,7 +712,7 @@ ordinary task commits with `retired_project`:
 
 1. Let the migration complete. Its report's `paths` maps each records directory to
    the files the run owns there; `--pretty` shows them under `affected paths`.
-   A fresh `--explain` has no such list yet.
+   `--explain` lists them only for a run it can resume or one already complete.
 2. Inspect those paths in both records directories. With `[git] commit` enabled in a
    project the run commits that project's paths itself; if that commit fails, the
    migration stays pending, so clear the cause and rerun the same list. Where it is

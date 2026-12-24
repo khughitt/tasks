@@ -79,7 +79,7 @@ pub struct WokenOut {
     pub shelves: Vec<String>,
 }
 
-/// `tasks migrate <list>` (docs/task-model.md). `refusals` and `body_changes` appear on `--explain`.
+/// `tasks migrate <list>` (docs/project-operations.md). `refusals` and `body_changes` appear on `--explain`.
 #[derive(Serialize)]
 pub struct MigrateOut {
     pub source: String,

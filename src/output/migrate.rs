@@ -162,7 +162,8 @@ pub(super) fn render(o: &MigrateOut) -> String {
             ));
         }
     }
-    if !o.paths.is_empty() {
+    // A refused run cannot proceed, and its paths would name the new ids it withholds.
+    if o.recovery != "refuse" && !o.paths.is_empty() {
         text.push_str("\n\naffected paths:");
         for (records, paths) in &o.paths {
             text.push_str(&format!("\n  {records}:"));

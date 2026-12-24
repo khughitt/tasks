@@ -20,7 +20,7 @@ or one per catalogued prefix with `--all`.
 | `status` | `resolved`, `unregistered`, `ambiguous` or `invalid`. No row fails another; registry errors fail the command. |
 | `id`, `prefix`, `alias` | Canonical id and prefix, and the retired prefix the input used. |
 | `root`, `records` | Registered root and records directory; set together. |
-| `checkout`, `missing`, `routed` | Prefix inputs only: where the code is, `true` when the registered root does not exist, and `{prefix, records_host}` for records on another host. [Resolving a prefix](project-operations.md#resolving-a-prefix-to-its-checkout) gives the cases. |
+| `checkout`, `missing`, `routed` | Prefixes given as inputs, not `--all` rows: where the code is, `true` when the registered root does not exist, and `{prefix, records_host}` for records on another host. [Resolving a prefix](project-operations.md#resolving-a-prefix-to-its-checkout) gives the cases. |
 | `entry` | The project's [records entry](#records-entry), when readable. |
 | `entry_error` | Why the entry is unreadable, malformed or unusable. |
 | `records_store` | Path inputs only: root of the known records store that holds the path. |
@@ -28,7 +28,7 @@ or one per catalogued prefix with `--all`.
 | `via`, `location` | Resolved paths: what matched (`root`, `storage`, `checkout`, `records`, `former_root`, `former_storage`, `git`) and the matching location. |
 | `worktree`, `relpath` | Resolved paths: the linked worktree, if any, and the path relative to the location. |
 | `candidates` | Ambiguous paths: `{prefix, via, location}` for each match. |
-| `detail` | Why the row is not resolved. |
+| `detail` | `invalid` rows only: what is wrong with the input. |
 
 Discovered-only prefixes stay `unregistered` and still carry `entry`. A `resolved` id
 does not prove that the task exists.
@@ -51,7 +51,8 @@ does not prove that the task exists.
 
 `freshness` is `current` when the committed identity blob matches, or when a seeded
 snapshot still has no committed identity; `behind` when the committed identity differs;
-and `unknown` without a snapshot or accessible root, or when git fails.
+and `unknown` without a snapshot or accessible root, when git fails, or when HEAD no
+longer has the `identity.toml` the snapshot was read from.
 
 ### Identity snapshot
 
