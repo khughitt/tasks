@@ -138,7 +138,7 @@ fn completion_offers_the_fixed_value_sets_and_registry_prefixes() {
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--sort", ""]),
-        ["priority", "updated", "created"]
+        ["priority", "updated", "created", "focus"]
     );
     assert_eq!(
         env.complete(&sci, "bash", 3, &["tasks", "list", "--color", ""]),
