@@ -48,6 +48,12 @@ readers' trees are bounded separately at 4,096 entries and 32 MiB for each repos
 directory logs and the first-parent chain of each repository's HEAD are held for the
 invocation.
 
+A history proof follows each published phase to its exact earlier snapshot. When that
+snapshot's notes are an exact prefix of a history of the same task already proven in the
+same walk, its checks have already run and are not repeated. A snapshot holding a
+`reconcile_ready` phase is always proven on its own, because its manifests are checked
+against that snapshot's attachment ledger.
+
 The cache is discarded on return, including errors. The lineage check admits up to
 4,096 entries and 32 MiB of accounted payload and keys without eviction. It reserves
 the last quarter of each budget for path history and ancestry queries. Reads beyond
