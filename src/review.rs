@@ -1,6 +1,5 @@
 //! Review state: the stored `reviewed` flag on ideas and the derived `needs_review` mark
-//! with its `review_reason`. See docs/user-guide.md and
-//! docs/user-guide.md
+//! with its `review_reason`. See docs/user-guide.md.
 
 use crate::dependency::Verdict;
 use crate::error::{Error, Result};
@@ -101,7 +100,7 @@ impl Deps {
     }
 }
 
-/// The derived review state (docs/user-guide.md ; todos docs/user-guide.md).
+/// The derived review state (docs/user-guide.md).
 pub fn state(
     task: &Task,
     child_count: usize,
@@ -228,7 +227,7 @@ fn validation_error(id: &TaskId, issue: MetadataIssue) -> Error {
     }
 }
 
-/// The write-time rule (docs/user-guide.md docs/user-guide.md). Never called
+/// The write-time rule (docs/user-guide.md). Never called
 /// from parsing: `parse_physical` must accept a hand-edited record so `check` can report it
 /// and an editor save can transition it.
 pub(crate) fn validate(task: &Task) -> Result<()> {
@@ -352,7 +351,7 @@ pub fn apply(
     Ok(())
 }
 
-/// The editor's half docs/user-guide.md: `reviewed_at` follows a save's change to
+/// The editor's half (docs/user-guide.md): `reviewed_at` follows a save's change to
 /// `reviewed`. `check_invariants` has already refused a direct change to the stamp.
 pub fn stamp_edited(original: &Task, edited: &mut Task) {
     match (original.reviewed, edited.reviewed) {
@@ -486,7 +485,7 @@ mod tests {
         );
         let marked = format!("{REVIEWED}awaiting_user: true\n");
         assert_eq!(state(&idea(&marked, ""), 0, &none, now), None);
-        // Todos keep review-state.
+        // Todos keep their own review state.
         let todo = |extra: &str| {
             crate::history::fixture(
                 &format!(

@@ -1,6 +1,6 @@
 //! The freeze while a migration is pending on this host, the restoring writes it admits,
 //! and the resume's revalidation of the preflight inputs outside the journaled records
-//! (docs/project-operations.md "Resume revalidation", "Restoring writes", "Freeze"; "Other hosts").
+//! (docs/project-operations.md).
 //!
 //! Restoring writes are judged per item, before the project-wide refusal, so a repair
 //! inside the frozen successor is admitted. Two kinds of item exist:
@@ -444,7 +444,7 @@ fn refusal(id: &str, rule: &str, settle: String) -> RefusalOut {
     }
 }
 
-/// docs/project-operations.md resume revalidation: the preflight checks whose inputs lie outside the
+/// Resume revalidation (docs/project-operations.md): the preflight checks whose inputs lie outside the
 /// journaled records, each difference with the one command that restores it. Parent
 /// targets are judged while the destination records are still to be written (resuming at
 /// or before `destination`), releases while the closures are (at or before `closures`):

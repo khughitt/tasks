@@ -2128,6 +2128,45 @@ fn an_undeclared_multipart_attachment_is_listed_once_by_its_logical_name() {
 }
 
 #[test]
+fn a_declared_or_detached_multipart_attachment_keeps_one_inventory_row() {
+    let mut env = TestEnv::new();
+    let dir = env.init("mp");
+    let id = id_of(env.json(&dir, &["add", "Multipart rows"]));
+    common::multipart::seed(&env, &dir, &id, "mid.md");
+    for name in ["zeta.txt", "alpha.txt"] {
+        let source = env.home.path().join(name);
+        std::fs::write(&source, "plain\n").unwrap();
+        env.json(&dir, &["attach", &id, source.to_str().unwrap()]);
+    }
+    let references = |env: &TestEnv| -> Vec<String> {
+        env.json(&dir, &["show", &id])["inventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["reference"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // Undeclared rows sort by logical name, multipart and plain together.
+    assert_eq!(
+        references(&env),
+        ["files:alpha.txt", "files:mid.md", "files:zeta.txt"]
+    );
+    // A declared ref takes the row over; the attachment adds no second one.
+    env.json(
+        &dir,
+        &["edit", &id, "--ref", "report (output): files:mid.md"],
+    );
+    assert_eq!(
+        references(&env),
+        ["files:mid.md", "files:alpha.txt", "files:zeta.txt"]
+    );
+    // A detached multipart attachment adds no row.
+    env.json(&dir, &["edit", &id, "--rm-ref", "report"]);
+    env.json(&dir, &["detach", &id, "mid.md", "superseded"]);
+    assert_eq!(references(&env), ["files:alpha.txt", "files:zeta.txt"]);
+}
+
+#[test]
 fn add_and_edit_warn_on_unconfigured_external_ref_schemes_only_when_new_or_changed() {
     let mut env = TestEnv::new();
     let dir = env.init("rf");

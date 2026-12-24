@@ -143,7 +143,7 @@ pub enum Writer<'a> {
     },
 }
 
-/// The record-home  check for `task` as loaded (`raw` is the bytes it was read from).
+/// The record-home check for `task` as loaded (`raw` is the bytes it was read from).
 /// Its warnings are added once, however many times one command checks.
 pub fn refuse_stale_copy(ctx: &mut Ctx, task: &Task, raw: &str, writer: Writer<'_>) -> Result<()> {
     let (newer, warnings) = crate::stale::compare(&ctx.project, &task.id, &task.updated, raw);
@@ -196,7 +196,7 @@ struct Occupants {
     unknown: Option<Error>,
 }
 
-/// docs/task-model.md rule 1: every task that a session other than the caller holds
+/// Every task that a session other than the caller holds
 /// non-stale (`Live` or `Unverifiable`) in `root`. Claims are compared by `ownership`.
 /// A parked record is not an active occupant. `gone` is `(released_id, session)` for a
 /// `release`: the released task's non-live claim occupies nothing, and for a non-`sid:<pid>`

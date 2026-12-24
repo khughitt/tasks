@@ -1,5 +1,5 @@
 //! `tasks goals`: which goals the user asked for, their progress, recent activity and the
-//! work in them that needs attention (records spec docs/user-guide.md). Reads members
+//! work in them that needs attention (docs/user-guide.md). Reads members
 //! across projects through `Membership` and uses this host's claim snapshot.
 
 use crate::claims::{ClaimSnapshot, Reason, WaitingOn};
@@ -124,7 +124,7 @@ pub struct GoalRow {
     pub priority: u8,
     pub lane: bool,
     /// The project's identity color, filled by `Output::paint_projects`; serialized as
-    /// `color` , unlike task rows.
+    /// `color`, unlike task rows.
     #[serde(rename = "color", skip_serializing_if = "Option::is_none")]
     pub project_color: Option<Rgb>,
     /// The truecolor shade for task IDs, present exactly when color is present.
@@ -226,7 +226,7 @@ pub fn closed_at(goal: &Task) -> &str {
         .unwrap_or(&goal.updated)
 }
 
-/// A record's effective timestamp : its park's `at` when parked on this host; for an
+/// A record's effective timestamp: its park's `at` when parked on this host; for an
 /// idea awaiting the user, `reviewed_at`, else `updated`; otherwise `updated`.
 pub fn effective_at<'a>(task: &'a Task, claims: &'a ClaimSnapshot) -> &'a str {
     if let Some(park) = claims.park(&task.id) {

@@ -1,5 +1,5 @@
 //! Host-local JSONL timing log for record writes and staged checks
-//! (`docs/project-operations.md`).
+//! (`docs/project-reports.md`).
 //!
 //! Lives under `$XDG_STATE_HOME/tasks/timing/record-writes.jsonl` (beside `claims/` and
 //! `staged-checks/`). Every record-write entry is appended only after the repository's

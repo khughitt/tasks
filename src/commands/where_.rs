@@ -6,11 +6,11 @@ use crate::repo::{CONFIG_REL, Kind, Project};
 use std::path::{Path, PathBuf};
 
 /// Project and stage policy at `path`, without crossing a git boundary
-/// (ops linked-checkouts decision 4): the walk for `tasks/.config.toml` stops at the
+/// (docs/project-operations.md): the walk for `tasks/.config.toml` stops at the
 /// repository's top level, and a hit is `records_moved` as in `locate`; on a miss the
 /// pairing and link steps match its main checkout. An older in-tree worktree without
 /// a config can still report the registered stage. `where` reads the registry only inside
-/// git (decision 4), so outside git it can open a copied historical config that `locate`,
+/// git, so outside git it can open a copied historical config that `locate`,
 /// which reads the registry on every walk hit, would refuse.
 pub fn run(path: Option<PathBuf>, dir: Option<&Path>) -> Result<Output> {
     let start = super::start_dir(dir)?;

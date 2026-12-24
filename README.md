@@ -152,6 +152,7 @@ Color is opt-in for pretty output (prefixes, `show`/`next`, and multi-task views
 | Which settings apply? | [Configuration](docs/configuration.md) |
 | Who holds a task, and how is it released? | [Ownership](docs/ownership.md) |
 | How do I adopt, move, rename or recover projects? | [Project operations](docs/project-operations.md) |
+| What do the project commands and the timing log report? | [Project report formats](docs/project-reports.md) |
 | How do I publish committed records? | [Records synchronization](docs/records-sync.md) |
 | Why can show find a task that a foreign dependency cannot? | [Publish registered records](docs/project-operations.md#publish-records-for-cross-project-dependencies) |
 | How do document links and providers resolve? | [Documents](docs/documents.md) |

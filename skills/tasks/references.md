@@ -157,6 +157,25 @@ For detached projects, local document reads try `records`, then the invoking cod
 worktree, then the code main checkout, so retained reference documents still resolve.
 Use `tasks doc <id> plan` or `spec` to read the selected body through the same
 resolver, including linked projects and worktree/main-checkout fallback.
+
+**Publish before linking.** The hook on an automatic record commit resolves links in the
+staged records, then code main, never in your code worktree. A `--spec`, `--plan`,
+`--step` or `input`/`context` `--ref` that resolves for you can therefore still be refused
+there as `doc_missing`, `step_missing` or `ref_missing`. Order the work by where the
+document lives:
+
+- **Detached, new working document:** write it in records and commit it together with
+  every new record the link involves: `tasks commit <id> <parent-id> <doc-path> -m "<msg>"`.
+  A new child committed without its new parent fails `dangling_parent`.
+- **Detached, document tracked in the code repository:** when a code branch adds or
+  changes the document or a plan heading, merge that into code main before linking it.
+  If the link is already written, finish its refused commit after the merge with a
+  record-only `tasks commit <id>`.
+- **In-tree:** write the document and its spec, plan and step records in the task
+  worktree, using records-relative paths, and merge them together. Never pass a
+  `.worktrees/<name>/…` path from the main checkout: `--spec` and `--plan` refuse it,
+  and a `--ref` that takes it fails `check` with `ref_missing` once the worktree is gone.
+
 Use `tasks list --plan <stored reference> --status done` to find completed steps
 across parents; list/search compare the stored value exactly and never fetch.
 `tasks docs [--kind <kind>]... [--search "<phrase>"]` lists records paths with

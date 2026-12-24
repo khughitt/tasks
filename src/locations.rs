@@ -26,7 +26,7 @@ pub struct CheckoutScan {
 }
 
 impl CheckoutScan {
-    /// The linked projects, or the first failure, naming its project (: errors stay
+    /// The linked projects, or the first failure, naming its project (errors stay
     /// errors for every caller that opens a project).
     pub fn strict(self) -> crate::error::Result<Vec<Linked>> {
         match self.failed.into_iter().next() {
@@ -167,7 +167,7 @@ impl Locations {
             .sort_by(|a, b| (&a.until, &a.root).cmp(&(&b.until, &b.root)));
     }
 
-    /// The adoption merge : the union of both `former` lists. The storage record
+    /// The adoption merge: the union of both `former` lists. The storage record
     /// starts empty: neither table's record describes the checkout's root, and
     /// `Registry::note_root_change` refreshes it from the live link. The displaced
     /// table's record travels separately, in `Displaced`.
@@ -179,7 +179,7 @@ impl Locations {
         self
     }
 
-    /// What load validation refuses , or `None`.
+    /// What load validation refuses, or `None`.
     pub fn problem(&self) -> Option<String> {
         let absolute = |what: &str, path: &std::path::Path| {
             (!path.is_absolute())
@@ -499,7 +499,7 @@ pub enum Answer {
     Unregistered,
 }
 
-/// Every registered project's locations on this host , built once per call.
+/// Every registered project's locations on this host, built once per call.
 pub struct Index {
     locations: Vec<Location>,
     colors: BTreeMap<String, crate::palette::Rgb>,
@@ -665,7 +665,7 @@ impl Index {
         })
     }
 
-    ///  step 5: map an existing path into its main checkout, keeping its offset in
+    /// Map an existing path into its main checkout, keeping its offset in
     /// the worktree, and match again.
     fn through_git(&self, path: &Path, warnings: &mut Vec<String>) -> Option<Answer> {
         let dir = if path.is_dir() { path } else { path.parent()? };

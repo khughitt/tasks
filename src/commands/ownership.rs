@@ -152,7 +152,7 @@ pub(crate) fn format_foreign_claim(
 }
 
 impl Ctx {
-    /// Resolve identity, keeping a relay-level failure carryable so  can defer it. A
+    /// Resolve identity, keeping a relay-level failure carryable so the claim check can defer it. A
     /// failure with relay off is raised here, exactly where `identity` raised it before,
     /// which is what holds the relay-off guarantee at every call site rather than at some.
     pub(crate) fn resolve_for_guard(&mut self) -> Result<crate::claims::Resolution> {
@@ -300,7 +300,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// docs/user-guide.md "Atomic across projects": the host-wide holds lock, after
+    /// The host-wide holds lock, atomic across projects (docs/user-guide.md), taken after
     /// the project lock and never before. Kept on `Ctx` until the command ends, so it
     /// spans the hold check, `save`'s publish of the claim, the record write, and the
     /// restore of the previous claim when that write fails.
@@ -428,7 +428,7 @@ impl Ctx {
         let mine = ownership != Ownership::Foreign;
 
         // The identity to record, decided *before* any refusal. A held resolution error
-        // must be raised as itself the moment ownership fails ; letting a
+        // must be raised as itself the moment ownership fails; letting a
         // `Claimed` refusal return first would hide why identity could not resolve.
         let me = match (&existing, ownership) {
             // Ownership by identity means resolution succeeded, so `require` cannot fail.
@@ -552,7 +552,7 @@ pub(crate) fn is_unix_session(session: &str) -> bool {
         .is_some()
 }
 
-/// docs/task-model.md steps 2 and 3. Which of the two established the caller's right to act
+/// A resolved identity, else process proof (docs/ownership.md). Which of the two established the caller's right to act
 /// matters: only proof-only ownership records the claim's own identity, because only
 /// then is there no resolved identity that already agrees.
 pub(crate) fn ownership(
@@ -567,7 +567,7 @@ pub(crate) fn ownership(
     }
     // Proof is a relay-mode fallback, and it never overrides the explicit pair: agents
     // sharing one process are distinguished by TASKS_SESSION and by nothing else, so an
-    // explicit mismatch is foreign however the ancestry looks. Spec constraint.
+    // explicit mismatch is foreign however the ancestry looks.
     let explicit = std::env::var_os("TASKS_SESSION").is_some_and(|value| !value.is_empty());
     if explicit || !host.relay_identity {
         return Ownership::Foreign;
@@ -582,7 +582,7 @@ pub(crate) fn ownership(
     }
 }
 
-/// docs/user-guide.md "Blocks other sessions only": the live holding claims in
+/// A hold blocks other sessions only (docs/user-guide.md): the live holding claims in
 /// `snapshot` that are the caller's own, by the rule every claim check uses (`ownership`:
 /// the resolved identity, else the claim's process proof). A session that moved from
 /// native to relay identity therefore keeps its holds as it keeps its claims.
@@ -647,8 +647,8 @@ pub(crate) fn follow_holder(
     };
     let identity = match ownership(&claim, me, &ctx.host) {
         Ownership::Foreign => return,
-        // Proof-only ownership records the claim's own identity (docs/task-model.md of the relay
-        // design), whose pid this write did not supply, so its evidence is kept.
+        // Proof-only ownership records the claim's own identity (docs/ownership.md),
+        // whose pid this write did not supply, so its evidence is kept.
         Ownership::ByProof => crate::claims::continuation_identity(&claim),
         Ownership::ByIdentity => me
             .identity()

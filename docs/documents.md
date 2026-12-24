@@ -65,6 +65,10 @@ warnings; open work still requires its linked local plan.
 
 Resolution checks records first, then a records main checkout when applicable,
 then (for detached projects) the invoking code worktree and code main checkout.
+The records repository's commit hook has no invoking worktree: it judges the staged
+records index, then code main. A document or plan heading that exists only on a code
+branch therefore resolves for a command run in that worktree but fails the automatic
+record commit, until the branch reaches code main.
 The first existing candidate wins. A detached code reference is an intentional
 public-code location and does not produce `ref_in_main_checkout`; an ordinary
 main-checkout fallback is reported. Present unreadable files fail instead of
@@ -166,8 +170,9 @@ storage; logical multipart reads reconstruct verified text and individual
 members cannot be used to bypass the logical declaration.
 
 `show.inventory` orders spec, plan, explicit refs, source, then unreferenced
-attachments by name. A live multipart attachment is one row under its logical name
-(`files:<name>`); its catalog and part members get no row of their own. Rows contain origin/location/status and entry metadata.
+attachments by name. A live multipart attachment is one row under its
+logical name (`files:<name>`); its catalog and part members get no row of their own.
+Rows contain origin/location/status and entry metadata.
 Refs resolving to the same spec/plan merge into that row; attachment refs replace
 standalone rows. Spec and plan are always required, then refs marked required.
 Missing outputs are pending; inventory never fetches external refs. Full Task

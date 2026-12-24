@@ -223,7 +223,7 @@ default = "30d"
 user = "45d"
 ```
 
-`[blob_stores.<store-id>]` binds a project's `[attachments] store = "<store-id>"` (matching `[a-z][a-z0-9-]*`) on this host. `cache_dir` must be an absolute path without `..` components outside the project's records and code checkouts. `remote` is the rclone crypt destination; `quota_remote` is the backing Drive remote whose `rclone about <quota_remote>: --json` free bytes gate uploads; `reserve_bytes` must be a positive integer when uploading (optional on read-only hosts). Store bindings are resolved only when an operation needs that store, so metadata reads and historical store IDs remain readable without a binding.
+`[blob_stores.<store-id>]` binds a project's `[attachments] store = "<store-id>"` (matching `[a-z][a-z0-9-]*`) on this host. `cache_dir` must be an absolute path without `..` components outside the project's records and code checkouts. `remote` is the rclone crypt destination, whose directory must already exist (`rclone mkdir <remote>`, once per store; see [attachments](attachments.md#staging-upload-admission-and-cache-retries)); `quota_remote` is the backing Drive remote whose `rclone about <quota_remote>: --json` free bytes gate uploads; `reserve_bytes` must be a positive integer when uploading (optional on read-only hosts). Store bindings are resolved only when an operation needs that store, so metadata reads and historical store IDs remain readable without a binding.
 
 `identity.relay` defaults false. Enabling it changes claim identity resolution
 to run `relay whoami --json` after an explicit session override; a relay that is

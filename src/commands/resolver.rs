@@ -180,7 +180,7 @@ fn entry_row(project: &Project, with_freshness: bool, warnings: &mut Vec<String>
     }
 }
 
-/// : path, then id, then prefix; never the bare-hex shorthand.
+/// Path, then id, then prefix; never the bare-hex shorthand.
 fn row(
     registry: &Registry,
     index: &Index,

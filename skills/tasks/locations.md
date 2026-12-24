@@ -35,7 +35,7 @@ Project identity colors are assigned by an optional top-level `color = "#RRGGBB"
 invalid values fail with a typed config error. Change the value to recolor or remove the
 key to restore existing styling. Init/reinitialization and prefix rename preserve it.
 Pretty output paints a project's name in that RGB: prefixes in
-`projects`, `groups` and `where`; task ids and titles in table views (including `goals`), and in `show`/`next`
+`projects`, `groups`, `where`, `prime` and `resolve`; task ids and titles in table views (including `goals`), and in `show`/`next`
 (the overview line included) by the project each id belongs to. IDs use a fixed shade
 mixed 30% toward white from the project color (with bold added on goal IDs in `prime`
 and `tree` pretty views, or bold alone without a project color; tree guide segments step

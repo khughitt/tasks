@@ -555,23 +555,59 @@ fn project_colors_paint_prefixes_and_titles_and_reach_only_projects_json() {
 fn pretty_prime_and_resolve_paint_the_project_prefix() {
     let mut env = TestEnv::new();
     let root = env.init("fixture");
+    let colored_other = env.init("other");
+    env.init("plain");
+    env.json(
+        &root,
+        &["group", "set", "trio", "fixture", "other", "plain"],
+    );
+    let fixture = "\x1b[38;2;18;52;86mfixture\x1b[0m";
+    let other = "\x1b[38;2;171;205;239mother\x1b[0m";
+    // a project without a colour keeps the dim chrome of the text around it
+    let plain = "\x1b[2mplain\x1b[0m";
+    let commands: [(&[&str], &[&str]); 4] = [
+        (&["prime"], &[fixture]),
+        (&["prime", "--group", "trio"], &[fixture, other, plain]),
+        (&["prime", "--all-projects"], &[fixture, other, plain]),
+        (
+            &["resolve", "fixture", "other", "plain"],
+            &[fixture, other, plain],
+        ),
+    ];
+    // `resolve` reports the colour itself, which is the one key a colour may add
+    let without_colors = |args: &[&str]| {
+        let mut json = env.json(&root, args);
+        if let Some(rows) = json["results"].as_array_mut() {
+            for row in rows {
+                for key in ["color", "color_256", "id_color"] {
+                    row.as_object_mut().unwrap().remove(key);
+                    row["entry"].as_object_mut().unwrap().remove(key);
+                }
+            }
+        }
+        json
+    };
+    let before: Vec<_> = commands
+        .iter()
+        .map(|(args, _)| without_colors(args))
+        .collect();
     write_project_color(&root, "fixture", "#123456");
-    for args in [&["prime"][..], &["resolve", "fixture"][..]] {
+    write_project_color(&colored_other, "other", "#abcdef");
+    for ((args, painted), before) in commands.iter().zip(before) {
         let out = env
             .cmd(&root)
             .env("TASKS_FORMAT", "pretty")
             .arg("--color=always")
-            .args(args)
+            .args(*args)
             .output()
             .unwrap();
         assert!(out.status.success(), "{:?}", out.stderr);
         let colored = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            colored.contains("\x1b[38;2;18;52;86mfixture\x1b[0m"),
-            "{colored}"
-        );
+        for prefix in *painted {
+            assert!(colored.contains(prefix), "{args:?}: {colored:?}");
+        }
         assert_eq!(strip_ansi(&colored), env.pretty(&root, args));
-        assert!(!env.json(&root, args).to_string().contains("\x1b"));
+        assert_eq!(without_colors(args), before, "{args:?}");
     }
 }
 

@@ -818,7 +818,7 @@ fn rendered_bytes(ctx: &MigrateCtx, task: &Task) -> Result<String> {
     Ok(text)
 }
 
-/// A dropped or closed entry, rendered (docs/project-operations.md "Dropped and closed tasks").
+/// A dropped or closed entry, rendered (docs/project-operations.md).
 pub struct Closed {
     pub id: TaskId,
     pub decision: Decision,
@@ -946,8 +946,8 @@ fn list_ids(ids: &[TaskId]) -> String {
     }
 }
 
-/// Renders every dropped and closed entry of a list that passed `check_list`, with the
-/// docs/project-operations.md names: `release_mismatch`, `close_status`, `close_outputs`, and
+/// Renders every dropped and closed entry of a list that passed `check_list`, with these
+/// refusals (docs/project-operations.md): `release_mismatch`, `close_status`, `close_outputs`, and
 /// `closed_invalid` for a record `drop`/`done` would not write. `done`'s refusals over open
 /// descendants and open dependencies are not applied (docs/project-operations.md). Writes nothing.
 fn project_closed_in(

@@ -168,7 +168,7 @@ pub struct Project {
     /// Effective tag definitions and the project's check mode.
     pub(crate) tags: crate::tags::Dictionary,
     /// The `[feedback]` table's scope: declares the shared tooling the project owns for
-    /// feedback routing. See ops docs/specs/2026-09-26-ecosystem-feedback-design.md.
+    /// feedback routing. See docs/configuration.md.
     pub feedback: Option<String>,
     /// The need vocabulary from the config's `[needs]` tables: name -> meaning and
     /// exclusivity. Empty when the project declares none. See
@@ -187,12 +187,12 @@ pub struct Project {
     pub predecessor: Option<Predecessor>,
     /// The code checkout sessions run in: the config's `[checkout] path`, absolute and
     /// normalized, for a linked or detached project; the root for an in-tree one. It need
-    /// not exist: `check` reports a missing one, and a missing one never matches (ops
-    /// linked-checkouts).
+    /// not exist: `check` reports a missing one, and a missing one never matches (see
+    /// docs/project-operations.md).
     pub checkout: PathBuf,
     /// The code working tree this command runs in, when `locate` found the project through
-    /// its `[checkout]` link; `None` otherwise. Claims and parks record it (ops
-    /// linked-checkouts , "record location and resume location are separate").
+    /// its `[checkout]` link; `None` otherwise. Claims and parks record it, since
+    /// where a record lives and where its work resumes are separate.
     pub worktree: Option<PathBuf>,
     /// Where records content (task files, archives, attachments, records documents) is
     /// read from when it is not `records`: a private copy of the staged tree during
@@ -814,7 +814,7 @@ impl Project {
     }
 
     /// The config a detached project's pairing writes, computed without writing anything
-    /// (docs/project-operations.md docs/project-operations.md). `records` is the records
+    /// (docs/project-operations.md). `records` is the records
     /// directory, canonical or under the canonical records root when it does not exist
     /// yet; `checkout` is the validated code checkout. A new config gets `prefix`,
     /// `[git] commit = true` and `[checkout]` with the path relative to `records` and

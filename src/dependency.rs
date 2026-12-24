@@ -1,7 +1,7 @@
 //! What a stored dependency means once resolved, shared by every caller that judges one:
 //! the move-aware lookup and the single satisfaction rule. Each caller supplies its own
 //! lookup, so which copy of a record answers stays the caller's policy. See
-//! docs/task-model.md (existing contracts).
+//! docs/task-model.md.
 
 use crate::error::{Error, Result};
 use crate::model::{Task, TaskId};

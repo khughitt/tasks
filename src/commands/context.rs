@@ -39,7 +39,7 @@ pub struct Ctx {
     /// task record may keep. Host, pid, and worktree stay in the warning and the claim
     /// store, which never reach git.
     pub takeover: Option<String>,
-    /// `start --reason` / `edit --reason`: what lets `--force` past a held need (lanes/needs
+    /// `start --reason` / `edit --reason`: what lets `--force` past a held need (see
     /// docs/task-model.md). Set by the command before the hold guard runs.
     pub(super) need_reason: Option<String>,
     /// The held needs this command acquires past, with their holders: recorded by the hold
@@ -738,8 +738,8 @@ pub fn open_read_ctx(
     })
 }
 
-/// Commits what this write command wrote, while its locks are still held (record-commit
-/// docs/task-model.md), and returns the absolute paths committed. Idempotent: the journal is
+/// Commits what this write command wrote, while its locks are still held
+/// (docs/project-operations.md), and returns the absolute paths committed. Idempotent: the journal is
 /// drained, so a second call commits nothing.
 pub fn finish(ctx: &mut Ctx) -> std::collections::BTreeSet<std::path::PathBuf> {
     crate::record_commit::commit_written_result(&mut ctx.warnings, ctx.commit_lock.take()).1

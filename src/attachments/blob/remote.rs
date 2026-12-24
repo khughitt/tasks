@@ -54,6 +54,8 @@ pub enum RemoteError {
     Availability(String),
     Integrity(String),
     NotFound(String),
+    /// The configured remote's own directory does not exist; holds that remote.
+    StoreDirectoryNotFound(String),
     Cancelled,
     Cache(String),
     Local(String),
@@ -82,6 +84,11 @@ impl std::fmt::Display for RemoteError {
             Self::Availability(d) => write!(f, "remote unavailable: {d}"),
             Self::Integrity(d) => write!(f, "remote integrity failure: {d}"),
             Self::NotFound(d) => write!(f, "remote object not found: {d}"),
+            Self::StoreDirectoryNotFound(remote) => write!(
+                f,
+                "remote store directory not found: {remote}; check the configured remote, then create it once with `rclone mkdir {}`",
+                crate::stale::quote(remote)
+            ),
             Self::Cancelled => write!(f, "remote operation cancelled"),
             Self::Cache(d) => write!(f, "local cache error: {d}"),
             Self::Local(d) => write!(f, "local error: {d}"),
@@ -189,6 +196,9 @@ pub(crate) fn check_encrypted_quota_admission(
     }
     Ok(enc_bytes)
 }
+
+/// rclone's exit status for "directory not found".
+const RCLONE_DIRECTORY_NOT_FOUND: i32 = 3;
 
 const AUTH_MARKERS: [&str; 7] = [
     "401",
@@ -593,7 +603,16 @@ impl RcloneClient {
             .map_err(|e| RemoteError::Availability(format!("failed to run rclone lsjson: {e}")))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(classify_rclone_failure("lsjson", output.status, &stderr));
+            return Err(
+                match classify_rclone_failure("lsjson", output.status, &stderr) {
+                    RemoteError::Availability(_)
+                        if output.status.code() == Some(RCLONE_DIRECTORY_NOT_FOUND) =>
+                    {
+                        RemoteError::StoreDirectoryNotFound(remote.to_owned())
+                    }
+                    other => other,
+                },
+            );
         }
         let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|e| {
             RemoteError::Availability(format!("incomplete or invalid rclone lsjson output: {e}"))
