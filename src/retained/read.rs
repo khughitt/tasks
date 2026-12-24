@@ -486,17 +486,17 @@ pub(crate) fn start_lineage_check(project: &Project) -> Result<Project> {
 /// A pinned session for one task's history, whose object, tree and ancestry reads share
 /// long-lived Git readers. Live views of it still run Git for every ref read.
 pub(crate) fn start_batched(project: &Project) -> Result<Project> {
-    Ok(batched(start(project)?, batch::PathLogs::File))
+    Ok(batched(start(project)?, batch::Workload::Query))
 }
 pub(crate) fn start_lineage_audit(project: &Project) -> Result<Project> {
     Ok(batched(
         start_lineage_check(project)?,
-        batch::PathLogs::Directory,
+        batch::Workload::Audit,
     ))
 }
-fn batched(mut project: Project, logs: batch::PathLogs) -> Project {
+fn batched(mut project: Project, workload: batch::Workload) -> Project {
     if let Some(session) = &mut project.retention_reads {
-        session.3 = Some(Arc::new(Mutex::new(batch::BatchPool::new(logs))));
+        session.3 = Some(Arc::new(Mutex::new(batch::BatchPool::new(workload))));
     }
     project
 }

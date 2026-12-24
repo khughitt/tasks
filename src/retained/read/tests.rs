@@ -344,7 +344,7 @@ fn validation_read_ancestry_resolves_pinned_refs() {
         assert!(ancestor(&batched, &first, "HEAD").unwrap());
         assert!(!ancestor(&batched, "refs/heads/main", &first).unwrap());
     }
-    assert_eq!(starts("merge-base") - before, 0);
+    assert_eq!(starts("merge-base") - before, 2, "the tip needs no read");
 
     for p in [&plain, &batched] {
         assert!(matches!(
@@ -1796,6 +1796,126 @@ fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
         starts("log") - log_before,
         6,
         "1 batched dir log + 5 raw comparison logs"
+    );
+}
+
+#[test]
+fn validation_read_batched_state_defers_the_history_walk() {
+    if isolated("retained::read::tests::validation_read_batched_state_defers_the_history_walk") {
+        return;
+    }
+    let (dir, p) = fixture();
+    let mut commits = vec![git(dir.path(), &["rev-parse", "HEAD"])];
+    for n in 0..8 {
+        commit_file(dir.path(), "f", &n.to_string());
+        commits.push(git(dir.path(), &["rev-parse", "HEAD"]));
+    }
+    let tip = commits.pop().unwrap();
+    let p = start_batched(&p).unwrap();
+    let (lists, bases) = (starts("rev-list"), starts("merge-base"));
+    // A few questions, however often repeated, cost less than walking a long history.
+    for _ in 0..3 {
+        for older in &commits[..3] {
+            assert!(ancestor(&p, older, &tip).unwrap());
+        }
+    }
+    assert_eq!(starts("rev-list") - lists, 0);
+    assert_eq!(starts("merge-base") - bases, 3);
+    // Past that, one walk answers every question.
+    for older in &commits {
+        assert!(ancestor(&p, older, &tip).unwrap());
+        assert!(!ancestor(&p, &tip, older).unwrap());
+    }
+    assert_eq!(starts("rev-list") - lists, 1);
+    assert_eq!(starts("merge-base") - bases, 3);
+}
+
+#[test]
+fn validation_read_batched_trees_match_plain_git_on_unusual_entries() {
+    if isolated(
+        "retained::read::tests::validation_read_batched_trees_match_plain_git_on_unusual_entries",
+    ) {
+        return;
+    }
+    use std::io::Write;
+    let (dir, p) = fixture();
+    let object = |kind: &str, bytes: &[u8]| {
+        let mut child = crate::git::at(dir.path())
+            .args(["hash-object", "-w", "--literally", "-t", kind, "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let tree = |entries: &[(&str, &str, &str)]| {
+        let mut bytes = Vec::new();
+        for (mode, name, oid) in entries {
+            bytes.extend(format!("{mode} {name}\0").into_bytes());
+            bytes.extend(
+                (0..oid.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&oid[i..i + 2], 16).unwrap()),
+            );
+        }
+        object("tree", &bytes)
+    };
+    let (one, two) = (object("blob", b"one"), object("blob", b"two"));
+    let inner = tree(&[("100644", "file", &one)]);
+    let other = tree(&[("100644", "file", &two)]);
+    let root = tree(&[
+        ("100644", "copy", &one),
+        ("100644", "copy", &two),
+        ("40000", "dir", &inner),
+        ("40000", "dir", &other),
+    ]);
+    let modes = tree(&[
+        ("100664", "group", &one),
+        ("100775", "group-exec", &one),
+        ("120777", "link", &one),
+        ("40755", "sub", &inner),
+    ]);
+    let commit = |tree: &str| git(dir.path(), &["commit-tree", tree, "-m", "unusual"]);
+    let (duplicates, modes) = (commit(&root), commit(&modes));
+
+    let plain = start(&p).unwrap();
+    let batched = start_batched(&p).unwrap();
+    for (commit, path) in [
+        (&duplicates, "copy"),
+        (&duplicates, "dir/file"),
+        (&modes, "group"),
+        (&modes, "group-exec"),
+        (&modes, "link"),
+        (&modes, "sub/file"),
+        (&modes, "sub"),
+    ] {
+        let blob = format!("{commit}:{path}");
+        for args in [
+            vec!["ls-tree", "-z", commit, "--", path],
+            vec!["cat-file", "-s", &blob],
+            vec!["cat-file", "blob", &blob],
+        ] {
+            let expected = run(&plain, &args).unwrap().output;
+            let got = run(&batched, &args).unwrap().output;
+            assert_eq!(got.status.code(), expected.status.code(), "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&got.stdout),
+                String::from_utf8_lossy(&expected.stdout),
+                "{args:?}"
+            );
+        }
+    }
+    let context = at(&batched, &batched.records).unwrap();
+    assert!(
+        basis::blob(&context, &duplicates, "copy", None, &mut 0).is_err(),
+        "an ambiguous record is refused"
+    );
+    assert_eq!(
+        basis::blob(&context, &modes, "group", None, &mut 0).unwrap(),
+        b"one"
     );
 }
 

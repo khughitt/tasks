@@ -3,7 +3,7 @@
 use super::{ReadOutput, RepoKey, Snapshot, invalid, oid_is_full, reply};
 use crate::error::{Error, Result};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Stdio},
@@ -13,10 +13,12 @@ use std::{
 /// Bounds raw binary Git tree bytes cached in memory per repository.
 const MAX_TREE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TREE_CACHE_ENTRIES: usize = 4096;
+/// Distinct ancestry questions a query leaves to plain Git before walking HEAD's chain.
+const MAX_PLAIN_ANCESTRY: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TreeEntry {
-    mode: String,
+    mode: &'static str,
     kind: &'static str,
     oid: String,
 }
@@ -189,6 +191,17 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// The mode and kind Git reports for a tree entry, whatever permission bits it stored.
+fn canonical_mode(raw: u32) -> (&'static str, &'static str) {
+    match raw & 0o170000 {
+        0o100000 if raw & 0o100 != 0 => ("100755", "blob"),
+        0o100000 => ("100644", "blob"),
+        0o120000 => ("120000", "blob"),
+        0o040000 => ("040000", "tree"),
+        _ => ("160000", "commit"),
+    }
+}
+
 fn parse_raw_tree(bytes: &[u8], oid_hex_len: usize) -> Result<TreeEntries> {
     if !matches!(oid_hex_len, 40 | 64) {
         return Err(invalid(format!(
@@ -225,13 +238,16 @@ fn parse_raw_tree(bytes: &[u8], oid_hex_len: usize) -> Result<TreeEntries> {
         let oid = hex_encode(&bytes[pos..pos + oid_bytes]);
         pos += oid_bytes;
 
-        let mode = format!("{mode_raw:0>6}");
-        let kind = match mode.as_str() {
-            "040000" => "tree",
-            "160000" => "commit",
-            _ => "blob",
-        };
-        entries.insert(name, TreeEntry { mode, kind, oid });
+        let raw_mode = u32::from_str_radix(mode_raw, 8)
+            .map_err(|_| invalid(format!("invalid mode {mode_raw:?} in raw tree")))?;
+        let (mode, kind) = canonical_mode(raw_mode);
+        // Git lists both copies of a repeated name, which readers refuse as ambiguous.
+        if entries
+            .insert(name, TreeEntry { mode, kind, oid })
+            .is_some()
+        {
+            return Err(invalid("duplicate entry name in raw tree"));
+        }
     }
     Ok(entries)
 }
@@ -300,6 +316,8 @@ struct RepoBatch {
     trees: HashMap<String, Arc<TreeEntries>>,
     tree_bytes: usize,
     first_parent_chains: HashMap<String, HashMap<String, u32>>,
+    /// Ancestry questions left to plain Git before the chain of HEAD was loaded.
+    plain_ancestry: BTreeSet<(String, String)>,
     dir_logs: HashMap<(String, String), HashMap<String, Vec<String>>>,
 }
 
@@ -313,6 +331,7 @@ impl RepoBatch {
             trees: HashMap::new(),
             tree_bytes: 0,
             first_parent_chains: HashMap::new(),
+            plain_ancestry: BTreeSet::new(),
             dir_logs: HashMap::new(),
         }
     }
@@ -494,16 +513,30 @@ impl RepoBatch {
         }
     }
 
-    fn ancestor(&mut self, head: &str, older: &str, newer: &str) -> Result<Option<bool>> {
+    fn ancestor(
+        &mut self,
+        workload: Workload,
+        head: &str,
+        older: &str,
+        newer: &str,
+    ) -> Result<Option<bool>> {
         if !oid_is_full(head) || !oid_is_full(older) || !oid_is_full(newer) {
             return Ok(None);
         }
         if !self.first_parent_chains.contains_key(head) {
-            // HEAD heads its own chain, so a walk could show only that HEAD reaches itself,
-            // which the snapshot already verified. Whether another tip reaches HEAD is one
-            // plain query, cheaper than the walk.
-            if older == head {
-                return Ok((newer == head).then_some(true));
+            // The snapshot already verified its own HEAD.
+            if older == head && newer == head {
+                return Ok(Some(true));
+            }
+            if workload == Workload::Query {
+                let question = (older.to_string(), newer.to_string());
+                if self.plain_ancestry.contains(&question) {
+                    return Ok(None);
+                }
+                if self.plain_ancestry.len() < MAX_PLAIN_ANCESTRY {
+                    self.plain_ancestry.insert(question);
+                    return Ok(None);
+                }
             }
             let output = super::raw(&self.root, &["rev-list", "--first-parent", head])?;
             if !output.status.success() {
@@ -587,27 +620,28 @@ fn answered(read: Result<Option<ReadOutput>>) -> Option<ReadOutput> {
     read.unwrap_or(None)
 }
 
-/// How a session reads the first-parent history of a task file.
+/// How much history a session is expected to read, which decides when a read that covers
+/// a whole directory or branch beats plain Git reads memoized by the session.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PathLogs {
-    /// One plain log for each file, memoized by the session: a query about one task names
-    /// few files, and a busy directory's log costs several times one file's.
-    File,
-    /// One log of the parent directory, answering for every file in it: an audit names
-    /// many files in one directory.
-    Directory,
+pub(super) enum Workload {
+    /// One task's history. It names few files, and a busy directory's log costs several
+    /// times one file's, so each file has its own log. The chain of HEAD is walked only
+    /// after a few ancestry questions.
+    Query,
+    /// Every task of a project: one log for each directory, and the chain at once.
+    Audit,
 }
 
 pub(super) struct BatchPool {
     repos: HashMap<RepoKey, RepoBatch>,
-    logs: PathLogs,
+    workload: Workload,
 }
 
 impl BatchPool {
-    pub(super) fn new(logs: PathLogs) -> Self {
+    pub(super) fn new(workload: Workload) -> Self {
         Self {
             repos: HashMap::new(),
-            logs,
+            workload,
         }
     }
 
@@ -644,8 +678,9 @@ impl BatchPool {
         older: &str,
         newer: &str,
     ) -> Result<Option<bool>> {
+        let workload = self.workload;
         self.repo_mut(snapshot)
-            .ancestor(&snapshot.head, older, newer)
+            .ancestor(workload, &snapshot.head, older, newer)
     }
 
     pub(super) fn first_parent_log(
@@ -654,9 +689,9 @@ impl BatchPool {
         tip: &str,
         path: &str,
     ) -> Result<Option<ReadOutput>> {
-        match self.logs {
-            PathLogs::File => Ok(None),
-            PathLogs::Directory => self.repo_mut(snapshot).first_parent_log(tip, path),
+        match self.workload {
+            Workload::Query => Ok(None),
+            Workload::Audit => self.repo_mut(snapshot).first_parent_log(tip, path),
         }
     }
 }
