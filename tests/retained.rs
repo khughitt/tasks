@@ -2263,6 +2263,7 @@ fn retained_state_starts_object_reader_only_to_read() {
         assert!(out.status.success(), "{out:?}");
         let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(state["complete"], true, "{state}");
+        assert_eq!(state["incoming"]["complete"], true, "{state}");
         events
             .iter()
             .filter(|event| event["event"] == "git_start")
@@ -2277,7 +2278,7 @@ fn retained_state_starts_object_reader_only_to_read() {
     let peer = f.records.join("tasks/sci-abcdef.md");
     std::fs::write(
         &peer,
-        "---\nid: sci-abcdef\ntitle: Peer\nstatus: todo\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n",
+        "---\nid: sci-abcdef\ntitle: Peer\nstatus: todo\npriority: 2\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\ndepends: []\ntags: []\n---\n",
     )
     .unwrap();
     assert_eq!(readers("untracked.sock"), 0, "a peer Git has no object for");
