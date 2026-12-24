@@ -33,6 +33,14 @@ pub(super) struct Copy {
     pub unchanged: bool,
 }
 
+/// The digests a commit pin's bytes go by here.
+#[derive(Default)]
+pub(super) struct Digests {
+    pub known: BTreeSet<String>,
+    /// Why there may be others, when something could not be read or compared.
+    pub unread: Option<Unread>,
+}
+
 impl Documents<'_> {
     /// The copy the job would read, compared with the one approved.
     pub(super) fn copy(&self, pin: &PinSubject) -> Result<Copy, Unread> {
@@ -53,15 +61,23 @@ impl Documents<'_> {
 
     /// Every digest the bytes a commit pin names go by here: as Git stores them, and as it
     /// checked them out where the job reads them. Empty when no place has them.
-    pub(super) fn digests(&self, pin: &CommitPinSubject) -> BTreeSet<String> {
-        let places = self.commit_places(&pin.repo).unwrap_or_default();
-        let stored = places.iter().find_map(|top| committed_in(top, pin));
-        let copy = self.commit_copy(pin).ok().filter(|copy| copy.unchanged);
-        let stored = stored.map(|stored| stored.sha256);
-        stored
-            .into_iter()
-            .chain(copy.map(|copy| copy.sha256))
-            .collect()
+    pub(super) fn digests(&self, pin: &CommitPinSubject) -> Digests {
+        let mut digests = Digests::default();
+        let compared = self.commit_places(&pin.repo).and_then(|places| {
+            let Some((holder, approved)) = committed(&places, pin) else {
+                return Ok(None);
+            };
+            digests.known.insert(approved.sha256.clone());
+            compared_copy(&places, holder, &approved, pin)
+        });
+        match compared {
+            Ok(copy) => {
+                let unchanged = copy.filter(|copy| copy.unchanged);
+                digests.known.extend(unchanged.map(|copy| copy.sha256));
+            }
+            Err(why) => digests.unread = Some(why),
+        }
+        digests
     }
 
     fn digest_copy(&self, pin: &DigestPinSubject) -> Result<Copy, Unread> {
@@ -115,25 +131,10 @@ impl Documents<'_> {
     /// not. Its path starts at the repository's top.
     fn commit_copy(&self, pin: &CommitPinSubject) -> Result<Copy, Unread> {
         let places = self.commit_places(&pin.repo)?;
-        let (holder, approved) = places
-            .iter()
-            .find_map(|top| Some((top, committed_in(top, pin)?)))
-            .ok_or("no repository here has it at that commit")?;
-        for top in &places {
-            let copy = copy_in(top, &pin.path);
-            if matches!(copy, Ok(None)) || unrelated(top, holder, &pin.commit) {
-                continue;
-            }
-            let sha256 = copy?.ok_or("no place has it")?;
-            let unchanged =
-                sha256 == approved.sha256 || stored_as(top, &pin.path, &approved.object)?;
-            return Ok(Copy {
-                base: top.clone(),
-                sha256,
-                unchanged,
-            });
-        }
-        Err("no place has it".into())
+        let (holder, approved) =
+            committed(&places, pin).ok_or("no repository here has it at that commit")?;
+        let copy = compared_copy(&places, holder, &approved, pin)?;
+        copy.ok_or_else(|| "no place has it".into())
     }
 
     fn commit_places(&self, label: &str) -> Result<Vec<PathBuf>, Unread> {
@@ -191,6 +192,39 @@ impl Documents<'_> {
         let depth = inside.map_or(usize::MAX, |inside| inside.components().count() + 1);
         Ok(cwd.ancestors().take(depth).map(Path::to_path_buf).collect())
     }
+}
+
+/// The first of `places` that has the file a commit pin names at that commit.
+fn committed<'a>(places: &'a [PathBuf], pin: &CommitPinSubject) -> Option<(&'a Path, Stored)> {
+    places
+        .iter()
+        .find_map(|top| Some((top.as_path(), committed_in(top, pin)?)))
+}
+
+/// The copy in the first of `places` that has one, compared with the `approved` one that
+/// `holder` stores; `None` when no place has one.
+fn compared_copy(
+    places: &[PathBuf],
+    holder: &Path,
+    approved: &Stored,
+    pin: &CommitPinSubject,
+) -> Result<Option<Copy>, Unread> {
+    for top in places {
+        let Some(sha256) = copy_in(top, &pin.path).transpose() else {
+            continue;
+        };
+        if unrelated(top, holder, &pin.commit) {
+            continue;
+        }
+        let sha256 = sha256?;
+        let unchanged = sha256 == approved.sha256 || stored_as(top, &pin.path, &approved.object)?;
+        return Ok(Some(Copy {
+            base: top.clone(),
+            sha256,
+            unchanged,
+        }));
+    }
+    Ok(None)
 }
 
 /// The checkouts a job reads its project's files from: those of the project at `own`, then
@@ -270,8 +304,7 @@ fn stored_as(top: &Path, path: &str, object: &str) -> Result<bool, Unread> {
     let output = command.arg(attributes).arg("--").arg(&copy).output();
     let output = output.map_err(|error| unread(error.to_string()))?;
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        return Err(unread(said.trim_end().to_string()));
+        return Err(unread(on_one_line(&output.stderr)));
     }
     Ok(output.stdout.trim_ascii_end() == object.as_bytes())
 }
@@ -312,12 +345,19 @@ fn toplevel(dir: &Path) -> Result<Option<PathBuf>, Unread> {
         return Ok(Some(PathBuf::from(text.trim_end_matches('\n'))));
     }
     // A broken link to a repository says "not a git repository: <path>" instead.
-    let said = String::from_utf8_lossy(&output.stderr);
+    let said = on_one_line(&output.stderr);
     if said.contains("not a git repository (or any") {
         Ok(None)
     } else {
-        Err(unread(said.trim_end().to_string()))
+        Err(unread(said))
     }
+}
+
+/// What Git said, as a row's `detail` takes it: a list prints each on a line of its own.
+fn on_one_line(stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.collect::<Vec<_>>().join("; ")
 }
 
 /// What Git printed, when it succeeded.

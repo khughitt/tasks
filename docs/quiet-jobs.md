@@ -119,9 +119,10 @@ with `worktree_changed` (`fail`) and `path_in_submodule` (`unknown`) on a declar
   `text`, `answer`, and whether it is `direct` or `cited`. `direct` means it pins the bound
   declaration's sha256, so a new declaration loses the match. `carried` means the file cites
   it, repeats its subject, and the subject's bytes are unchanged. A decline of the same bytes
-  blocks whichever form, commit, path or label it pins them by. One whose commit cannot be
-  read here is `unknown`, until an approval that holds is accepted after it for the same
-  document or for the declaration itself. `superseded` means a later accepted approval
+  blocks whichever form, commit, path or label it pins them by. When the bytes read here do
+  not match, but some of those it declined or the file cites could not be read or compared, it
+  is `unknown`, until an approval that holds is accepted after it for the same document or
+  for the declaration itself. `superseded` means a later accepted approval
   of the same document, named in `superseded_by`, is `direct` or `carried`; the same document
   is the same path and repository label, and all revisions of a bound declaration are one.
   Later is by acceptance, not by when it was asked. tasks cannot tell whether
@@ -157,9 +158,11 @@ for the approval by commit from the start: one accepted by digest is judged by t
 and a later approval by commit does not supersede it.
 
 For a commit, a copy also counts as unchanged when Git would store it as the approved file, so
-line endings and filters that a checkout applies do not matter; asking runs a `clean` filter
-the checkout configures, and one that cannot run makes the answer `subject_unreadable`. A stored symbolic link is followed inside its repository, and one that
-leads out of it is `subject_unreadable`. A digest is always of the bytes on disk.
+line endings and filters that a checkout applies do not matter. Asking runs a `clean` filter
+the checkout configures: a `required` one that cannot run makes the answer
+`subject_unreadable`, while Git skips an optional one and compares the raw bytes, which can
+read as `subject_changed`. A stored symbolic link is followed inside its repository, and one
+that leads out of it is `subject_unreadable`. A digest is always of the bytes on disk.
 
 The task's own `status` is beside the rows, and no row judges it: a closed task can pass
 every check.

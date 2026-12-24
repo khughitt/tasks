@@ -1335,19 +1335,95 @@ fn a_file_git_stores_with_other_bytes_is_unchanged_until_edited() {
     assert_eq!(judged, [[CARRIED, CHANGED]; 2]);
 }
 
-#[test]
-fn a_filter_git_cannot_run_leaves_the_answer_unknown() {
+/// The filtered plan as the fixture has it on disk, and as Git stores it.
+const FILTERED: &str = "the filtered plan";
+const STORED: &str = "THE FILTERED PLAN";
+
+/// The plan under a `clean` filter Git must run, committed while its program is there.
+fn filtered() -> Fixture {
     let mut fx = Fixture::new();
     fx.write(".gitattributes", "plan.md filter=upper\n");
     fx.git(&["config", "filter.upper.required", "true"]);
     fx.git(&["config", "filter.upper.clean", "tr a-z A-Z"]);
-    fx.write("plan.md", "the filtered plan");
+    fx.write("plan.md", FILTERED);
     fx.git(&["add", ".gitattributes", "plan.md"]);
     fx.git(&["commit", "-qm", "filtered"]);
     fx.commit = fx.git(&["rev-parse", "HEAD"]);
-    assert_eq!(fx.approvals_of(&FORMS[1](&fx)), CARRIED);
+    fx
+}
+
+fn lose_filter(fx: &Fixture) {
     fx.git(&["config", "filter.upper.clean", "no-such-program"]);
+}
+
+#[test]
+fn a_filter_git_cannot_run_leaves_the_answer_unknown() {
+    let fx = filtered();
+    assert_eq!(fx.approvals_of(&FORMS[1](&fx)), CARRIED);
+    lose_filter(&fx);
     assert_eq!(states(&fx.check(), "approval"), UNREADABLE);
+}
+
+#[test]
+fn a_reason_git_gives_in_several_lines_stays_on_one() {
+    let fx = filtered();
+    fx.park(&FORMS[1](&fx));
+    lose_filter(&fx);
+    let detail = rows(&fx.check(), "approval")[0]["detail"].clone();
+    let detail = detail.as_str().unwrap();
+    assert!(!detail.contains('\n'), "{detail:?}");
+    // The first line Git prints says why, and the last names the file.
+    for said in ["no-such-program", "clean filter 'upper' failed"] {
+        assert!(detail.contains(said), "{detail:?}");
+    }
+    let table = fx.env.pretty(&fx.dir, &["quiet"]);
+    let loose = |line: &str| line.starts_with("error:") || line.starts_with("fatal:");
+    assert!(!table.lines().any(loose), "{table}");
+}
+
+#[test]
+fn a_decline_git_cannot_compare_is_unknown_unless_known_bytes_match() {
+    // Accepted by its bytes on disk, declined by commit; then the other way round.
+    let on_disk = filtered();
+    on_disk.approve(DECISION, "plan.md", &sha256(FILTERED));
+    on_disk.answer(DECISION, "--accept");
+    on_disk.approve_commit(OTHER_DECISION, "code", "plan.md", &on_disk.commit);
+    on_disk.answer(OTHER_DECISION, "--decline");
+    on_disk.park(&citing(&on_disk, DECISION, "plan.md", &sha256(FILTERED)));
+    let by_commit = filtered();
+    let text = FORMS[1](&by_commit);
+    by_commit.approve(OTHER_DECISION, "plan.md", &sha256(FILTERED));
+    by_commit.answer(OTHER_DECISION, "--decline");
+    by_commit.park(&text);
+    let judged = [on_disk, by_commit].map(|fx| {
+        let before = states(&fx.check(), "approval");
+        lose_filter(&fx);
+        [before, states(&fx.check(), "approval")]
+    });
+    let both = ["pass/carried", "fail/declined"];
+    let unread = "unknown/subject_unreadable";
+    assert_eq!(judged[0], [both, ["pass/carried", unread]]);
+    assert_eq!(judged[1], [both, [unread, unread]]);
+
+    // Git holds the declined bytes, so a citation of those needs no filter to match.
+    let fx = filtered();
+    fx.approve(DECISION, "copy.md", &sha256(STORED));
+    fx.answer(DECISION, "--accept");
+    fx.approve_commit(OTHER_DECISION, "code", "plan.md", &fx.commit);
+    fx.answer(OTHER_DECISION, "--decline");
+    fx.write("copy.md", STORED);
+    lose_filter(&fx);
+    let text = citing(&fx, DECISION, "copy.md", &sha256(STORED));
+    assert_eq!(fx.approvals_of(&text), both);
+
+    // A declined file that no place still has leaves nothing to compare.
+    let fx = filtered();
+    fx.approve_commit(OTHER_DECISION, "code", "plan.md", &fx.commit);
+    fx.answer(OTHER_DECISION, "--decline");
+    std::fs::remove_file(fx.dir.join("plan.md")).unwrap();
+    lose_filter(&fx);
+    let other = ["not_applicable/declined_other"];
+    assert_eq!(fx.approvals_of(&fx.shareable()), other);
 }
 
 #[test]

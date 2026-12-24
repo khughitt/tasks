@@ -4,7 +4,7 @@
 
 use super::checks::{CheckKind, CheckRow, CheckStatus, Observed, Subject};
 use super::declaration::{Approval, Declaration, PinSubject};
-use super::documents::Documents;
+use super::documents::{Digests, Documents};
 use crate::decisions::find_resolution;
 use crate::entries::{CommitPinSubject, DecisionKind, Entry, ResolutionOutcome, Subject as Pinned};
 use crate::model::Task;
@@ -346,11 +346,17 @@ fn declined(
     cited: &[Approval],
 ) -> Verdict {
     let digests =
-        |pin: &CommitPinSubject| documents.map_or_else(BTreeSet::new, |here| here.digests(pin));
-    let content = match pinned {
-        Pinned::DigestPin(pin) => BTreeSet::from([pin.sha256.clone()]),
+        |pin: &CommitPinSubject| documents.map_or_else(Digests::default, |here| here.digests(pin));
+    let Digests {
+        known: content,
+        mut unread,
+    } = match pinned {
+        Pinned::DigestPin(pin) => Digests {
+            known: BTreeSet::from([pin.sha256.clone()]),
+            unread: None,
+        },
         Pinned::CommitPin(pin) => digests(pin),
-        _ => BTreeSet::new(),
+        _ => Digests::default(),
     };
     if content.contains(sha256) {
         return (
@@ -365,7 +371,11 @@ fn declined(
         {
             true
         }
-        (PinSubject::Commit(mine), _) => !digests(mine).is_disjoint(&content),
+        (PinSubject::Commit(mine), _) => {
+            let mine = digests(mine);
+            unread = unread.take().or(mine.unread);
+            !mine.known.is_disjoint(&content)
+        }
         (PinSubject::Digest(mine), _) => content.contains(&mine.sha256),
     };
     if cited.iter().any(is_declined) {
@@ -380,6 +390,13 @@ fn declined(
             CheckStatus::Unknown,
             "subject_unreadable",
             "what it declined cannot be read here, so it may be what the job rests on".into(),
+        );
+    }
+    if let Some(why) = unread {
+        return (
+            CheckStatus::Unknown,
+            "subject_unreadable",
+            format!("whether it declined what the job rests on cannot be told here: {why}"),
         );
     }
     (
