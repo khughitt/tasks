@@ -3,7 +3,8 @@
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
 use super::select::{
-    SelectionFields, SelectionOrder, rank_and_limit, resolve_dependency, review_deps, select_tasks,
+    LinkFilter, SelectedRow, SelectionFields, SelectionOrder, rank_and_limit, resolve_dependency,
+    review_deps, select_tasks,
 };
 use crate::claims::WaitingOn;
 use crate::cli::ListArgs;
@@ -11,7 +12,7 @@ use crate::error::Result;
 use crate::filter::{Fields, TaskFilter, TextQuery, check_parent};
 use crate::model::{Task, TaskId};
 use crate::output::{
-    DateColumn, ListOut, Output, ParkedOut, ParkedRow, ProjectSection, TaskSummary,
+    DateColumn, ListOut, Output, ParkedOut, ParkedRow, ProjectSection, RankEvidence, SearchMatch,
 };
 use crate::query::SortKey;
 use crate::registry::Registry;
@@ -120,20 +121,12 @@ fn list_at(
         TimeMode::List
     };
     let pool_override = filter.validate_time_mode(mode)?;
+    let links = LinkFilter { plan, reference };
     let narrowed = top_projects
         .map(|n| narrow_top_projects(&mut ctx, n, now))
         .transpose()?;
     if pending {
-        return list_pending(
-            ctx,
-            filter,
-            text.as_ref(),
-            plan,
-            reference,
-            limit,
-            narrowed,
-            now,
-        );
+        return list_pending(ctx, filter, text.as_ref(), links, limit, narrowed, now);
     }
     if parked {
         let waiting_on = waiting_on.as_deref().map(WaitingOn::parse).transpose()?;
@@ -142,8 +135,7 @@ fn list_at(
             filter,
             waiting_on,
             text.as_ref(),
-            plan,
-            reference,
+            links,
             limit,
             actions,
             by_project,
@@ -153,12 +145,7 @@ fn list_at(
     }
     let (all, claims, top_projects_report) = match narrowed {
         Some(narrowed) => {
-            for future in narrowed.unsupported {
-                let warning = future.warning();
-                if !ctx.warnings.contains(&warning) {
-                    ctx.warnings.push(warning);
-                }
-            }
+            crate::entries::warn_unsupported(&mut ctx.warnings, &narrowed.unsupported);
             let claims = ctx.finish_scan_with_claims_at(&narrowed.tasks, now, ranked.is_none())?;
             (narrowed.tasks, claims, Some(narrowed.report))
         }
@@ -183,12 +170,7 @@ fn list_at(
                 task.status,
                 !filter.statuses().is_empty() || periodic || task.status.is_open(),
             )
-            && plan
-                .as_deref()
-                .is_none_or(|wanted| task.plan.as_deref() == Some(wanted))
-            && reference
-                .as_deref()
-                .is_none_or(|r| task.refs.iter().any(|e| e.reference == r))
+            && links.matches(task)
     });
     let activity = crate::activity::Scan::new(&all, &ctx.registry, now);
     let mut membership =
@@ -227,22 +209,25 @@ fn list_at(
         }
         Ok(())
     };
-    let tasks: Vec<_> = if let Some(query) = ranked {
-        let eligible: Vec<_> = pool.filter(|task| scan.matches(task, &filter)).collect();
-        let documents = eligible.iter().copied().map(crate::ranking::Document::from);
+    let selected = if let Some(query) = ranked {
+        // Every filtered task is in the corpus; only a returned hit reports dependencies.
+        let corpus = select_tasks(&scan, pool, &filter, None, |_| Ok(()))?;
+        let documents = corpus
+            .iter()
+            .map(|row| crate::ranking::Document::from(row.task));
         let hits = crate::ranking::rank(&query, &query, documents);
         let mut rows = Vec::new();
         for hit in hits.into_iter().take(limit.unwrap_or(5)) {
-            let task = eligible[hit.index];
+            let SelectedRow { task, deps, .. } = corpus[hit.index];
             warn(task)?;
-            rows.push((
+            rows.push(SelectedRow {
                 task,
-                Some(crate::output::SearchMatch {
+                deps,
+                evidence: Some(RankEvidence::Search(SearchMatch {
                     score: hit.score,
                     matched_fields: hit.matched_fields,
-                }),
-                None,
-            ));
+                })),
+            });
         }
         rows
     } else {
@@ -256,9 +241,7 @@ fn list_at(
             &ctx.registry,
             now,
         )?;
-        rows.into_iter()
-            .map(|row| (row.task, None, row.focus))
-            .collect()
+        rows
     };
     ctx.warnings.extend(warnings);
     if let Some(mut membership) = membership {
@@ -284,7 +267,7 @@ fn list_at(
     let colors = ctx.project_colors();
     let sections = by_project.then(|| {
         project_sections(
-            tasks.iter().map(|(task, _, _)| task.id.to_string()),
+            selected.iter().map(|row| row.task.id.to_string()),
             &ctx.registry,
             &colors,
         )
@@ -292,17 +275,14 @@ fn list_at(
     let mut out = Output::List(ListOut {
         top_projects: top_projects_report,
         sample: None,
-        tasks: tasks
-            .into_iter()
-            .map(|(task, ranking, score)| {
-                let mut row =
-                    TaskSummary::of(task, &hierarchy, &deps, Some(&claims), &ctx.registry, now);
-                row.ranking = ranking;
-                row.focus = score;
+        tasks: selected
+            .iter()
+            .map(|row| {
+                let mut summary = row.summary(&hierarchy, Some(&claims), &ctx.registry, now);
                 if let Some(projection) = &mut projection {
-                    row.actions = Some(projection.explain(task, row.review_reason));
+                    summary.actions = Some(projection.explain(row.task, summary.review_reason));
                 }
-                row
+                summary
             })
             .collect(),
         halts: vec![],
@@ -329,8 +309,7 @@ fn list_pending(
     mut ctx: ReadCtx,
     mut filter: TaskFilter,
     text: Option<&TextQuery>,
-    plan: Option<String>,
-    reference: Option<String>,
+    links: LinkFilter,
     limit: Option<usize>,
     narrowed: Option<NarrowedScan>,
     now: OffsetDateTime,
@@ -344,14 +323,11 @@ fn list_pending(
     };
     let mut unavailable_set: BTreeSet<String> =
         ctx.scope.unavailable_members().into_iter().collect();
-    for future in unsupported {
-        let prefix = ctx.registry.canonical_prefix(&future.id.prefix).to_string();
-        unavailable_set.insert(prefix);
-        let warning = future.warning();
-        if !ctx.warnings.contains(&warning) {
-            ctx.warnings.push(warning);
-        }
-    }
+    unavailable_set.extend(unsupported.iter().map(|future| {
+        let prefix = ctx.registry.canonical_prefix(&future.id.prefix);
+        prefix.to_string()
+    }));
+    crate::entries::warn_unsupported(&mut ctx.warnings, &unsupported);
     let observed_at = crate::time::format(now);
     let prefixes = ctx.scope.prefixes();
     let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
@@ -362,25 +338,17 @@ fn list_pending(
     filter.resolve_under(&hierarchy, &ctx.registry)?;
     let deps = review_deps(&mut ctx, &all)?;
 
+    let fields = SelectionFields {
+        hierarchy: &hierarchy,
+        deps: &deps,
+        claims: &claims,
+        registry: &ctx.registry,
+        now,
+    };
     let matched: Vec<&Task> = all
         .iter()
         .filter(|task| {
-            task.status.is_open()
-                && plan
-                    .as_deref()
-                    .is_none_or(|wanted| task.plan.as_deref() == Some(wanted))
-                && reference
-                    .as_deref()
-                    .is_none_or(|r| task.refs.iter().any(|e| e.reference == r))
-                && filter.matches(&Fields::of_task(
-                    task,
-                    &hierarchy,
-                    &deps,
-                    &claims,
-                    &ctx.registry,
-                    now,
-                ))
-                && text.as_ref().is_none_or(|text| text.matches(task))
+            task.status.is_open() && links.matches(task) && fields.matches_text(task, &filter, text)
         })
         .collect();
 
@@ -541,8 +509,7 @@ fn list_parked(
     mut filter: TaskFilter,
     waiting_on: Option<WaitingOn>,
     text: Option<&TextQuery>,
-    plan: Option<String>,
-    reference: Option<String>,
+    links: LinkFilter,
     limit: Option<usize>,
     actions: bool,
     by_project: bool,
@@ -551,12 +518,7 @@ fn list_parked(
 ) -> Result<Output> {
     let (all, claims, top_projects_report) = match narrowed {
         Some(narrowed) => {
-            for future in narrowed.unsupported {
-                let warning = future.warning();
-                if !ctx.warnings.contains(&warning) {
-                    ctx.warnings.push(warning);
-                }
-            }
+            crate::entries::warn_unsupported(&mut ctx.warnings, &narrowed.unsupported);
             let claims = ctx.finish_scan_with_claims_at(&narrowed.tasks, now, true)?;
             (narrowed.tasks, claims, Some(narrowed.report))
         }
@@ -584,16 +546,7 @@ fn list_parked(
     let mut tasks: Vec<ParkedRow> = rows
         .into_iter()
         .filter(|(_, task)| {
-            plan.as_deref().is_none_or(|wanted| {
-                task.as_ref()
-                    .is_some_and(|task| task.plan.as_deref() == Some(wanted))
-            })
-        })
-        .filter(|(_, task)| {
-            reference.as_deref().is_none_or(|r| {
-                task.as_ref()
-                    .is_some_and(|task| task.refs.iter().any(|e| e.reference == r))
-            })
+            links.is_empty() || task.as_ref().is_some_and(|task| links.matches(task))
         })
         .filter(|(_, task)| match (text, task) {
             // The text matches the copy the row shows; an unresolved park has none.
@@ -777,6 +730,124 @@ mod tests {
                 };
                 assert_eq!(ids, expected, "{name} {flag} {bound}");
             }
+        }
+    }
+
+    /// Score evidence is a prefix on the otherwise unchanged row, in every read that ranks.
+    #[test]
+    fn scored_rows_prefix_the_plain_row_at_a_fixed_clock() {
+        use crate::cli::Command;
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = format!("y{:07}", std::process::id() % 10_000_000);
+        assert!(
+            !crate::claims::ClaimStore::path_for(&prefix)
+                .unwrap()
+                .exists()
+        );
+        let project = Project::init(dir.path(), &prefix, None).unwrap();
+        for (suffix, title, session) in [
+            ("000001", "Parser parser", "codex:one"),
+            ("000002", "Parser notes", "codex:two"),
+        ] {
+            let id = format!("{prefix}-{suffix}");
+            std::fs::write(
+                project.tasks_dir().join(format!("{id}.md")),
+                format!("---\nid: {id}\ntitle: {title}\nstatus: todo\npriority: 2\nprocess: direct\ncomplexity: low\ncreated: 2026-12-03T12:00:00Z\nupdated: 2026-12-08T12:00:00Z\ndepends: []\ntags: [cli]\n---\n\n## Notes\n\n- 2026-12-03T12:00:00Z (main): started\n  provenance: {{\"harness_session\":\"{session}\",\"harness_session_source\":\"CODEX_THREAD_ID\"}}\n"),
+            )
+            .unwrap();
+        }
+        let now = crate::time::parse("2026-12-08T12:00:00Z").unwrap();
+        let read = |args: &[&str], search: Option<Search>| -> Vec<String> {
+            let mut registry = Registry::default();
+            registry.register(&prefix, &project.root).unwrap();
+            let ctx = ReadCtx {
+                host: std::sync::Arc::new(crate::config::HostConfig::default()),
+                scope: Scope::Local(Box::new(project.clone())),
+                registry,
+                warnings: vec![],
+                shorthand: crate::shorthand::Shorthand::new(dir.path().to_path_buf()),
+            };
+            let command = crate::cli::Cli::try_parse_from([&["tasks"], args].concat())
+                .unwrap()
+                .command;
+            let output = match command {
+                Command::List { list } => list_at(ctx, list, search, false, now),
+                Command::Ready { filter, .. } => super::super::ready::ready_at(
+                    ctx,
+                    filter,
+                    None,
+                    Some("high".into()),
+                    vec![],
+                    false,
+                    now,
+                ),
+                Command::Tree { selection, .. } => super::super::tree::tree_at(
+                    ctx,
+                    None,
+                    false,
+                    crate::output::Format::Json,
+                    FilterArgs::default(),
+                    selection,
+                    now,
+                ),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            let raw = |row: serde_json::Result<String>| row.unwrap();
+            let mut rows: Vec<String> = match &output {
+                Output::List(out) => out
+                    .tasks
+                    .iter()
+                    .map(serde_json::to_string)
+                    .map(raw)
+                    .collect(),
+                Output::Tree(out) => out
+                    .nodes
+                    .iter()
+                    .map(serde_json::to_string)
+                    .map(raw)
+                    .collect(),
+                _ => unreachable!(),
+            };
+            // Order is checked elsewhere; here each row is compared with its plain form.
+            rows.sort_by_key(|row| row.contains("-000002\""));
+            rows
+        };
+
+        let plain = read(&["list"], None);
+        assert_eq!(plain.len(), 2);
+        for row in &plain {
+            assert!(row.starts_with(&format!("{{\"id\":\"{prefix}-")), "{row}");
+            assert!(!row.contains("\"score\":"), "{row}");
+        }
+        assert_eq!(read(&["ready"], None), plain);
+        assert_eq!(read(&["tree", "-n", "2"], None), plain);
+
+        let scored = |evidence: [&str; 2]| -> Vec<String> {
+            plain
+                .iter()
+                .zip(evidence)
+                .map(|(row, evidence)| format!("{{{evidence},{}", &row[1..]))
+                .collect()
+        };
+        let focus = scored(
+            [r#""score":0.5584962500721156,"sessions":1,"unstamped":0,"unresolved_pieces":0,"visits":0.5,"spread":0.0,"effort":0.5849625007211562"#;
+                2],
+        );
+        assert_eq!(read(&["list", "--sort", "focus"], None), focus);
+        assert_eq!(read(&["tree", "--sort", "focus"], None), focus);
+        let ranked = scored([
+            r#""score":0.36464311358790924,"matched_fields":["title"]"#,
+            r#""score":0.25525017951153645,"matched_fields":["title"]"#,
+        ]);
+        assert_eq!(
+            read(&["list"], Some(Search::Ranked("parser".into()))),
+            ranked
+        );
+        for row in focus.iter().chain(&ranked) {
+            assert_eq!(row.matches("\"score\":").count(), 1, "{row}");
         }
     }
 }

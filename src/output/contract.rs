@@ -981,12 +981,20 @@ pub(crate) struct SearchMatch {
     pub matched_fields: Vec<&'static str>,
 }
 
+/// Why a ranked read placed a row where it did. A row has one `score` at most, so the
+/// two kinds are alternatives; JSON carries the payload's keys and no tag.
+#[derive(Serialize, Clone)]
+#[serde(untagged)]
+pub(crate) enum RankEvidence {
+    Focus(crate::activity::focus::Score),
+    Search(SearchMatch),
+}
+
 #[derive(Serialize, Clone)]
 pub struct TaskSummary {
+    /// `None` on every row of a read that does not rank.
     #[serde(flatten)]
-    pub(crate) ranking: Option<SearchMatch>,
-    #[serde(flatten)]
-    pub(crate) focus: Option<crate::activity::focus::Score>,
+    pub(crate) evidence: Option<RankEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub id: String,

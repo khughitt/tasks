@@ -10,7 +10,7 @@ use crate::halt::{self, HaltSnapshot};
 use crate::membership::Membership;
 use crate::model::{Status, Task, TaskId};
 use crate::needs::{Vocabularies, Without};
-use crate::output::HaltRow;
+use crate::output::{HaltRow, RankEvidence, TaskSummary};
 use crate::pin::{ParkValidity, ValidityStatus};
 use crate::query::{
     Picked, Readiness, SortKey, is_candidate, list_sort_order, paused_omissions, periodic_order,
@@ -108,7 +108,45 @@ pub(super) enum SelectionOrder<'a, 'r> {
 pub(super) struct SelectedRow<'a> {
     pub(super) task: &'a Task,
     pub(super) deps: &'a crate::review::Deps,
-    pub(super) focus: Option<focus::Score>,
+    pub(super) evidence: Option<RankEvidence>,
+}
+
+impl SelectedRow<'_> {
+    /// The row as listed, with its score. The caller adds what only it knows: actions,
+    /// goal work and colours.
+    pub(super) fn summary(
+        &self,
+        hierarchy: &crate::hierarchy::HierarchyView<'_>,
+        claims: Option<&ClaimSnapshot>,
+        registry: &Registry,
+        now: OffsetDateTime,
+    ) -> TaskSummary {
+        let mut summary = TaskSummary::of(self.task, hierarchy, self.deps, claims, registry, now);
+        summary.evidence = self.evidence.clone();
+        summary
+    }
+}
+
+/// The exact `--plan` and `--ref` tests, read from the record's own links.
+pub(super) struct LinkFilter {
+    pub(super) plan: Option<String>,
+    pub(super) reference: Option<String>,
+}
+
+impl LinkFilter {
+    pub(super) fn matches(&self, task: &Task) -> bool {
+        self.plan
+            .as_deref()
+            .is_none_or(|plan| task.plan.as_deref() == Some(plan))
+            && self
+                .reference
+                .as_deref()
+                .is_none_or(|wanted| task.refs.iter().any(|entry| entry.reference == wanted))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.plan.is_none() && self.reference.is_none()
+    }
 }
 
 pub(super) struct SelectionFields<'s, 'records> {
@@ -130,6 +168,16 @@ impl SelectionFields<'_, '_> {
             self.now,
         ))
     }
+
+    /// `matches`, narrowed by a literal phrase when there is one.
+    pub(super) fn matches_text(
+        &self,
+        task: &Task,
+        filter: &TaskFilter,
+        text: Option<&TextQuery>,
+    ) -> bool {
+        self.matches(task, filter) && text.is_none_or(|query| query.matches(task))
+    }
 }
 
 pub(super) fn select_tasks<'a>(
@@ -141,12 +189,12 @@ pub(super) fn select_tasks<'a>(
 ) -> Result<Vec<SelectedRow<'a>>> {
     let mut selected = Vec::new();
     for task in pool {
-        if scan.matches(task, filter) && text.is_none_or(|query| query.matches(task)) {
+        if scan.matches_text(task, filter, text) {
             on_match(task)?;
             selected.push(SelectedRow {
                 task,
                 deps: scan.deps,
-                focus: None,
+                evidence: None,
             });
         }
     }
@@ -168,14 +216,14 @@ pub(super) fn rank_and_limit(
     match order {
         SelectionOrder::Focus(membership) => {
             let index = focus::Index::new(activity);
-            for row in rows.iter_mut() {
-                row.focus = Some(index.score(row.task, membership)?);
+            let mut scored = Vec::with_capacity(rows.len());
+            for row in rows.drain(..) {
+                scored.push((index.score(row.task, membership)?, row));
             }
-            rows.sort_by(|a, b| {
-                b.focus
-                    .unwrap()
+            scored.sort_by(|(a_score, a), (b_score, b)| {
+                b_score
                     .score
-                    .total_cmp(&a.focus.unwrap().score)
+                    .total_cmp(&a_score.score)
                     .then_with(|| a.task.priority.cmp(&b.task.priority))
                     .then_with(|| {
                         registry
@@ -183,6 +231,10 @@ pub(super) fn rank_and_limit(
                             .cmp(&registry.canonical_id(&b.task.id))
                     })
             });
+            rows.extend(scored.into_iter().map(|(score, row)| SelectedRow {
+                evidence: Some(RankEvidence::Focus(score)),
+                ..row
+            }));
         }
         SelectionOrder::Tree => rows.sort_by(|a, b| projected_tree_order(a.task, b.task, registry)),
         SelectionOrder::List(key) => rows.sort_by(|a, b| list_sort_order(a.task, b.task, key)),
@@ -276,19 +328,16 @@ pub(crate) fn ready_tasks(
     let mut local_wait: Option<crate::park_wait::WaitEvaluator> = None;
     let mut warnings = Vec::new();
     let mut closed: HashMap<TaskId, Option<bool>> = HashMap::new();
+    let fields = SelectionFields {
+        hierarchy,
+        deps,
+        claims,
+        registry: &ctx.registry,
+        now,
+    };
     let selected: Vec<&Task> = all
         .iter()
-        .filter(|task| {
-            is_candidate(task, now)
-                && filter.matches(&Fields::of_task(
-                    task,
-                    hierarchy,
-                    deps,
-                    claims,
-                    &ctx.registry,
-                    now,
-                ))
-        })
+        .filter(|task| is_candidate(task, now) && fields.matches(task, filter))
         .collect();
     for task in &selected {
         for dependency in &task.depends {

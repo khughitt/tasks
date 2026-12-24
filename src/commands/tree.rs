@@ -255,12 +255,7 @@ pub(super) fn tree_at(
     let mut opened = Vec::new();
     let mut projects = Vec::new();
     let (per_project, unsupported) = ctx.scope.scan_each_mixed()?;
-    for future in unsupported {
-        let warning = future.warning();
-        if !ctx.warnings.contains(&warning) {
-            ctx.warnings.push(warning);
-        }
-    }
+    crate::entries::warn_unsupported(&mut ctx.warnings, &unsupported);
     for (project, tasks) in per_project {
         let start = captured.len();
         opened.push(project.prefix.clone());
@@ -412,11 +407,10 @@ fn filtered_nodes(
     let keys = parent_keys(rows.iter().map(|row| row.task), registry)?;
     let forest = exact_forest(&keys);
     let mut summarize = |rank: usize| -> Result<TaskSummary> {
-        let SelectedRow { task, deps, focus } = rows[rank];
-        let mut summary = TaskSummary::of(task, hierarchy, deps, None, registry, now);
-        summary.focus = focus;
+        let row = &rows[rank];
+        let mut summary = row.summary(hierarchy, None, registry, now);
         if let Some(membership) = &mut membership {
-            summary.goal_work = GoalWork::of(task, summary.child_count, membership)?;
+            summary.goal_work = GoalWork::of(row.task, summary.child_count, membership)?;
         }
         Ok(summary)
     };

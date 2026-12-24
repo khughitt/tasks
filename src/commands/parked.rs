@@ -2,9 +2,10 @@
 
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
+use super::select::SelectionFields;
 use crate::claims::{ClaimSnapshot, Park, Reason, WaitingOn};
 use crate::error::Result;
-use crate::filter::{Fields, TaskFilter};
+use crate::filter::TaskFilter;
 use crate::model::{Phase, Task, TaskId};
 use crate::output::{ParkedRow, TaskSummary};
 use crate::park_wait::WaitEvaluator;
@@ -383,14 +384,15 @@ pub fn candidates(
     let mut deferred = Vec::new();
     let mut paused = Vec::new();
     for task in all {
-        if !filter.matches(&Fields::of_task(
-            task,
+        // Rebuilt per task: the registry borrow ends before `ctx` collects warnings.
+        let fields = SelectionFields {
             hierarchy,
             deps,
             claims,
-            &ctx.registry,
+            registry: &ctx.registry,
             now,
-        )) {
+        };
+        if !fields.matches(task, filter) {
             continue;
         }
         let Some(park) = claims.park(&task.id) else {

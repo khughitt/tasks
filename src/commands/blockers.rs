@@ -52,12 +52,7 @@ pub fn run(mut ctx: ReadCtx, args: BlockersArgs) -> Result<Output> {
     let (all, unsupported) = ctx.scope.scan_mixed()?;
     if !unsupported.is_empty() {
         coverage.complete = false;
-        for future in unsupported {
-            let warning = future.warning();
-            if !ctx.warnings.contains(&warning) {
-                ctx.warnings.push(warning);
-            }
-        }
+        crate::entries::warn_unsupported(&mut ctx.warnings, &unsupported);
     }
     let analysis = crate::blockers::build(&all, &ctx.registry, coverage, |id| {
         super::select::scan_lookup(&ctx, &all, id)

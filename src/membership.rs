@@ -286,12 +286,7 @@ impl<'r> Membership<'r> {
         let mixed = project
             .scan_mixed()
             .map_err(|error| error.in_project(&project.prefix))?;
-        for future in mixed.unsupported {
-            let warning = future.warning();
-            if !self.warnings.contains(&warning) {
-                self.warnings.push(warning);
-            }
-        }
+        crate::entries::warn_unsupported(&mut self.warnings, &mixed.unsupported);
         Ok(Some(ProjectScan::new(
             mixed.tasks,
             self.registry,

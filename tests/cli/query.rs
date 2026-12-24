@@ -2244,3 +2244,130 @@ fn top_projects_refuses_single_project_and_explicit_project_list_scopes() {
         );
     }
 }
+
+/// `--plan` and `--ref` intersect with the text and field filters in each pool, and a
+/// pending limit counts decisions rather than the tasks that own them.
+#[test]
+fn query_filters_combine_links_text_and_fields_in_every_list_pool() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let (tag, plan) = ("tags: [cli]\n", "plan: docs/plans/a.md\n");
+    let brief = "\n## References\n\n- brief (input): docs/notes/a.md — brief\n";
+    for (id, title, priority, fields, refs) in [
+        ("sci-000001", "Widget one", 1, [tag, plan].concat(), brief),
+        ("sci-000002", "Widget two", 2, [tag, plan].concat(), brief),
+        ("sci-000003", "Widget no plan", 0, tag.into(), brief),
+        ("sci-000004", "Widget no ref", 0, [tag, plan].concat(), ""),
+        ("sci-000005", "Widget no tag", 0, plan.into(), brief),
+        ("sci-000006", "Other", 0, [tag, plan].concat(), brief),
+    ] {
+        let day = ("2026-12-08", "2026-12-08");
+        query_record(&dir, id, title, "todo", priority, day, &fields);
+        let path = dir.join(format!("tasks/{id}.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text + refs).unwrap();
+        env.json(
+            &dir,
+            &[
+                "decision", "open", id, "--kind", "question", "--origin", "workflow", "--text",
+                "Which?",
+            ],
+        );
+        write_park(&env, "sci", id, "agent-a", "agent", dir.to_str().unwrap());
+    }
+    env.json(
+        &dir,
+        &[
+            "decision",
+            "open",
+            "sci-000001",
+            "--kind",
+            "question",
+            "--origin",
+            "workflow",
+            "--text",
+            "And then?",
+        ],
+    );
+    write_park(
+        &env,
+        "sci",
+        "sci-ffffff",
+        "agent-a",
+        "agent",
+        dir.to_str().unwrap(),
+    );
+
+    let links = ["--plan", "docs/plans/a.md", "--ref", "docs/notes/a.md"];
+    let combined = [&["search", "widget", "--tag", "cli"][..], &links].concat();
+    let matching = ["sci-000001", "sci-000002"];
+    assert_eq!(list_ids(&env.json(&dir, &combined)), matching);
+    let mut parked = list_ids(&env.json(&dir, &[&combined[..], &["--parked"]].concat()));
+    parked.sort();
+    assert_eq!(parked, matching);
+    let owners = |extra: &[&str]| -> Vec<String> {
+        env.json(&dir, &[&combined[..], &["--pending"], extra].concat())["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["task"]["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut all = owners(&[]);
+    assert_eq!(owners(&["-n", "2"]), all[..2]);
+    all.sort();
+    assert_eq!(all, ["sci-000001", "sci-000001", "sci-000002"]);
+
+    // A park without a record survives only where nothing asks about the record.
+    let unresolved = |args: &[&str]| {
+        list_ids(&env.json(&dir, &[&["list", "--parked"], args].concat()))
+            .contains(&"sci-ffffff".to_string())
+    };
+    assert!(unresolved(&[]));
+    assert!(!unresolved(&links[..2]));
+    assert!(!unresolved(&links[2..]));
+    assert!(!unresolved(&["--tag", "cli"]));
+}
+
+/// The pickers apply the field filter before they look at dependencies or parks, so a
+/// filtered-out task neither appears nor explains why it would not.
+#[test]
+fn query_filters_reach_pickers_before_their_omission_warnings() {
+    let mut env = TestEnv::new();
+    let dir = env.init("sci");
+    let day = ("2026-12-08", "2026-12-08");
+    for (id, fields) in [
+        ("sci-000001", "tags: [cli]\n"),
+        ("sci-000002", "tags: [cli]\n"),
+        ("sci-000003", "tags: [cli]\ndepends: [gone-000001]\n"),
+        ("sci-000004", "depends: [gone-000002]\n"),
+        ("sci-000005", "parent: sci-000007\n"),
+        ("sci-000006", "tags: [cli]\n"),
+        ("sci-000007", ""),
+    ] {
+        query_record(&dir, id, id, "todo", 2, day, fields);
+    }
+    let worktree = dir.to_str().unwrap();
+    for (id, party) in [
+        ("sci-000002", "agent"),
+        ("sci-000005", "agent"),
+        ("sci-000006", "user"),
+    ] {
+        write_park(&env, "sci", id, "agent-a", party, worktree);
+    }
+
+    let ready = env.json(&dir, &["ready", "--tag", "cli"]);
+    assert_eq!(list_ids(&ready), ["sci-000001", "sci-000002"]);
+    let warnings = warnings_of(&ready);
+    let names = |id: &str| warnings.iter().any(|warning| warning.contains(id));
+    assert!(names("gone-000001") && names("sci-000006"), "{warnings:?}");
+    assert!(
+        !names("gone-000002") && !names("sci-000005"),
+        "{warnings:?}"
+    );
+
+    let next = env.json(&dir, &["next"]);
+    assert_eq!(next["next"]["task"]["id"], "sci-000002", "{next}");
+    let under = env.json(&dir, &["next", "--under", "sci-000007"]);
+    assert_eq!(under["next"]["task"]["id"], "sci-000005", "{under}");
+}

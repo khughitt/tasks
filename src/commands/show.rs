@@ -89,12 +89,7 @@ fn widen(
         let mixed = other
             .scan_mixed()
             .map_err(|error| error.in_project(&other.prefix))?;
-        for future in mixed.unsupported {
-            let warning = future.warning();
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
-        }
+        crate::entries::warn_unsupported(warnings, &mixed.unsupported);
         all.extend(mixed.tasks);
     }
     Ok(())
@@ -108,12 +103,7 @@ pub(super) fn read_record(
     let found = match ctx.project.read_task(id) {
         Ok(task) => {
             let mixed = ctx.project.scan_mixed()?;
-            for future in mixed.unsupported {
-                let warning = future.warning();
-                if !ctx.warnings.contains(&warning) {
-                    ctx.warnings.push(warning);
-                }
-            }
+            crate::entries::warn_unsupported(&mut ctx.warnings, &mixed.unsupported);
             (None, task, mixed.tasks)
         }
         Err(Error::TaskNotFound(_)) => {

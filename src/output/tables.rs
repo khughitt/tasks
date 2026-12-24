@@ -6,7 +6,8 @@ use crate::present;
 use crate::style::{Painter, Role, Style};
 
 use super::contract::{
-    DateColumn, GoalWork, HaltRow, ProjectSection, TaskSummary, TreeLayout, TreeNode, TreeOut,
+    DateColumn, GoalWork, HaltRow, ProjectSection, RankEvidence, TaskSummary, TreeLayout, TreeNode,
+    TreeOut,
 };
 
 pub(super) fn collect_tree_goal_work<'a>(nodes: &'a [TreeNode], out: &mut Vec<&'a GoalWork>) {
@@ -792,7 +793,9 @@ pub(super) fn task_table(
     // Leave room for a wrapping title beside the id and date. Marks::of
     // always places optional columns between the id and date.
     let compact = layout.width.is_some_and(|width| width <= 100)
-        && rows.first().is_some_and(|row| row.ranking.is_some());
+        && rows
+            .first()
+            .is_some_and(|row| matches!(row.evidence, Some(RankEvidence::Search(_))));
     let metadata = 1..columns.len() - 2;
     let labels = if compact {
         columns
@@ -804,7 +807,7 @@ pub(super) fn task_table(
     };
     let build = |row: &TaskSummary| {
         let mut rendered = task_row(row, date, painter, marks, false, "");
-        if let Some(ranking) = &row.ranking {
+        if let Some(RankEvidence::Search(found)) = &row.evidence {
             if compact {
                 let values = rendered
                     .cells
@@ -822,10 +825,10 @@ pub(super) fn task_table(
             }
             rendered
                 .details
-                .push(("score", Detail::Wrap(format!("{:.3}", ranking.score))));
+                .push(("score", Detail::Wrap(format!("{:.3}", found.score))));
             rendered.details.push((
                 "matched_fields",
-                Detail::Wrap(ranking.matched_fields.join(", ")),
+                Detail::Wrap(found.matched_fields.join(", ")),
             ));
         }
         rendered
@@ -853,8 +856,7 @@ pub(super) mod tests {
 
     pub(in super::super) fn row(id: &str, parallel: bool) -> TaskSummary {
         TaskSummary {
-            ranking: None,
-            focus: None,
+            evidence: None,
             actions: None,
             id: id.into(),
             title: format!("title {id}"),
@@ -1596,6 +1598,57 @@ pub(super) mod tests {
                 )],
             ),
         ]
+    }
+
+    /// Only search evidence shows in the table: it folds the metadata columns up to width
+    /// 100, while a focus score leaves the ordinary row alone at any width.
+    #[test]
+    fn task_table_shows_search_evidence_and_leaves_focus_rows_plain() {
+        use crate::output::SearchMatch;
+
+        let table = |evidence: Option<RankEvidence>, width: usize| {
+            let mut found = row("sci-000001", false);
+            found.evidence = evidence;
+            task_table(
+                &[found],
+                None,
+                DateColumn::Updated,
+                &Painter::new(ColorMode::Never, Format::Pretty, false),
+                &crate::table::Layout {
+                    width: Some(width),
+                    headers: false,
+                },
+            )
+        };
+        let search = || {
+            Some(RankEvidence::Search(SearchMatch {
+                score: 1.23456,
+                matched_fields: vec!["title", "notes"],
+            }))
+        };
+        for width in [100, 101] {
+            let found = table(search(), width);
+            assert_eq!(found.contains("details"), width == 100, "{found}");
+            assert!(found.contains("1.235"), "{found}");
+            assert!(found.contains("title, notes"), "{found}");
+
+            let tasks = [crate::hierarchy::tests::task(
+                "sci-000001",
+                None,
+                Status::Todo,
+            )];
+            let registry = crate::registry::Registry::default();
+            let now = crate::time::parse("2026-12-08T12:00:00Z").unwrap();
+            let scan = crate::activity::Scan::new(&tasks, &registry, now);
+            let mut membership = crate::membership::Membership::new(&registry, &[], &tasks);
+            let score = crate::activity::focus::Index::new(&scan)
+                .score(&tasks[0], &mut membership)
+                .unwrap();
+            assert_eq!(
+                table(Some(RankEvidence::Focus(score)), width),
+                table(None, width)
+            );
+        }
     }
 
     fn tree_text(nodes: Vec<TreeNode>, painter: &Painter, width: Option<usize>) -> String {

@@ -119,12 +119,7 @@ fn run_at(
                 let mixed = project
                     .scan_mixed()
                     .map_err(|error| error.in_project(prefix))?;
-                for future in mixed.unsupported {
-                    let warning = future.warning();
-                    if !warnings.contains(&warning) {
-                        warnings.push(warning);
-                    }
-                }
+                crate::entries::warn_unsupported(&mut warnings, &mixed.unsupported);
                 let tasks = mixed.tasks;
                 // Timestamps are fixed-width UTC with no fractional part, so the lexical max
                 // is the chronological one.

@@ -908,3 +908,90 @@ fn mixed_version_allows_projects_show_next_start_edit_parked_and_marks_blockers_
         "{list_parked}"
     );
 }
+
+/// Every read that skips newer records names each once, in scan order, whatever else it
+/// reports, and the commands that qualify their coverage still do so.
+#[test]
+fn skipped_newer_records_warn_once_in_scan_order_from_every_caller() {
+    let mut env = TestEnv::new();
+    let dir = env.init("mv");
+    let other = env.init("ot");
+    write_f1(&dir, "mv-000001", "todo", "process: direct\n", "");
+    write_f1(
+        &dir,
+        "mv-000002",
+        "todo",
+        "process: direct\npieces: [ot-000001]\n",
+        "",
+    );
+    write_f1(&other, "ot-000001", "todo", "process: direct\n", "");
+    for id in ["mv-000008", "mv-000009"] {
+        write_f3(&dir, id);
+    }
+    for id in ["ot-000008", "ot-000009"] {
+        write_f3(&other, id);
+    }
+    let own = ["mv-000008", "mv-000009"];
+    let foreign = ["ot-000008", "ot-000009"];
+    let both = ["mv-000008", "mv-000009", "ot-000008", "ot-000009"];
+    let skipped = |value: &Value| -> Vec<String> {
+        value["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning.as_str().unwrap())
+            .filter(|warning| warning.contains("unsupported_record_version"))
+            .map(|warning| warning.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    for (args, expected) in [
+        (&["list"][..], &own[..]),
+        (&["list", "--parked"], &own),
+        (&["list", "--pending"], &own),
+        (&["search", "Task"], &own),
+        (&["search", "--ranked", "Task"], &own),
+        (&["ready"], &own),
+        (&["tree"], &own),
+        (&["blockers"], &own),
+        (&["show", "mv-000001"], &own),
+        (&["show", "mv-000001", "--all-projects"], &both),
+        (&["projects"], &both),
+        (&["list", "--all-projects"], &both),
+        (&["tree", "--all-projects"], &both),
+        (&["blockers", "--all-projects"], &both),
+        (&["list", "--all-projects", "--top-projects", "2"], &both),
+        (
+            &["list", "--all-projects", "--top-projects", "2", "--parked"],
+            &both,
+        ),
+        (
+            &["list", "--all-projects", "--top-projects", "2", "--pending"],
+            &both,
+        ),
+        // The goal's piece opens the other project after the command's own scan.
+        (&["list", "--sort", "focus"], &both),
+    ] {
+        let value = env.json(&dir, args);
+        assert_eq!(skipped(&value), expected, "{args:?}: {value}");
+        if args[0] == "blockers" {
+            assert_eq!(value["coverage"]["complete"], false, "{value}");
+        }
+        if args.contains(&"--pending") {
+            let mut projects: Vec<_> = expected.iter().map(|id| &id[..2]).collect();
+            projects.dedup();
+            assert_eq!(
+                value["coverage"]["unavailable_projects"],
+                serde_json::json!(projects),
+                "{value}"
+            );
+        }
+    }
+    // Losing the focus cut is not the same as being unavailable.
+    let narrowed = env.json(
+        &dir,
+        &["list", "--all-projects", "--top-projects", "1", "--pending"],
+    );
+    assert_eq!(skipped(&narrowed), both, "{narrowed}");
+    assert_eq!(skipped(&env.json(&dir, &["start", "mv-000001"])), own);
+    assert_eq!(skipped(&env.json(&other, &["list"])), foreign);
+}

@@ -36,6 +36,17 @@ impl FutureRecord {
     }
 }
 
+/// Append each skipped record's warning in encounter order, once per `warnings` buffer.
+/// Callers that qualify their coverage do so from the records, not from what is appended.
+pub(crate) fn warn_unsupported(warnings: &mut Vec<String>, unsupported: &[FutureRecord]) {
+    for future in unsupported {
+        let warning = future.warning();
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+}
+
 /// Result of inspecting a task file's physical envelope before semantic parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordEnvelope {
@@ -973,6 +984,26 @@ mod tests {
     const R2: &str = "8a3c4d5e-6f70-4812-a345-6789abcdef02";
     const HASH: &str = "ff13e9569c2bc118b1f6e76f89b964557b3eae8d66ff8ad3174849517704145f";
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn unsupported_warnings_append_once_in_encounter_order() {
+        let future = |id: &str| FutureRecord {
+            id: TaskId::parse(id).unwrap(),
+            path: format!("tasks/{id}.md"),
+            format: 9,
+            raw: String::new(),
+        };
+        let [first, second] = [future("tst-000009"), future("tst-000001")];
+        let mut warnings = vec!["earlier".to_string(), second.warning()];
+        warn_unsupported(
+            &mut warnings,
+            &[first.clone(), second.clone(), first.clone()],
+        );
+        assert_eq!(
+            warnings,
+            ["earlier".to_string(), second.warning(), first.warning()]
+        );
+    }
 
     #[test]
     fn envelope_dispatches_format_1_format_2_future_and_rejects_malformed() {

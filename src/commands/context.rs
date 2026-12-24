@@ -616,12 +616,7 @@ impl ReadCtx {
     /// Every supported task in scope; records intact future-format warnings on `self`.
     pub fn scan_mixed(&mut self) -> Result<Vec<Task>> {
         let (all, unsupported) = self.scope.scan_mixed()?;
-        for future in unsupported {
-            let warning = future.warning();
-            if !self.warnings.contains(&warning) {
-                self.warnings.push(warning);
-            }
-        }
+        crate::entries::warn_unsupported(&mut self.warnings, &unsupported);
         Ok(all)
     }
 

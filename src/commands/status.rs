@@ -53,12 +53,7 @@ pub fn start(
         crate::format::validate_line("reason", reason)?;
     }
     let mixed = ctx.project.scan_mixed()?;
-    for future in mixed.unsupported {
-        let warning = future.warning();
-        if !ctx.warnings.contains(&warning) {
-            ctx.warnings.push(warning);
-        }
-    }
+    crate::entries::warn_unsupported(&mut ctx.warnings, &mixed.unsupported);
     let local = mixed.tasks;
     let snapshot = crate::halt::snapshot(&ctx.project, &ctx.registry, &local)?;
     if force
