@@ -40,6 +40,13 @@ pub(crate) struct Route {
     projects: BTreeMap<String, ProjectRoute>,
 }
 
+/// A project whose records are on another host: its code checkout here, and that host.
+pub(crate) struct Moved<'a> {
+    pub(crate) prefix: &'a str,
+    pub(crate) checkout: &'a Path,
+    pub(crate) records_host: &'a str,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Receipt {
     version: u8,
@@ -53,6 +60,19 @@ fn normalize(path: &Path) -> Result<PathBuf> {
         std::env::current_dir()?
     };
     crate::locations::normalize(path, &base).map_err(Error::Config)
+}
+
+/// `path` normalized, or `None` when it, or a symlink on its way, enters a retired root.
+fn fenced(retired_roots: &[PathBuf], path: &Path) -> Result<Option<PathBuf>> {
+    let base = if path.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        std::env::current_dir()?
+    };
+    crate::locations::normalize_guarded(path, &base, |candidate| {
+        !retired_roots.iter().any(|root| candidate.starts_with(root))
+    })
+    .map_err(Error::Config)
 }
 
 fn normalize_config_path(path: &mut PathBuf) -> Result<()> {
@@ -176,6 +196,14 @@ impl Route {
                     )));
                 }
             }
+            if entry.checkout.is_absolute()
+                && fenced(&route.retired_roots, &entry.checkout)?.is_none()
+            {
+                return Err(Error::Config(format!(
+                    "records route project {prefix:?} has its checkout {} in a retired root",
+                    entry.checkout.display()
+                )));
+            }
             normalize_config_path(&mut entry.checkout)?;
             normalize_config_path(&mut entry.common_git_dir)?;
             if !checkouts.insert(entry.checkout.clone())
@@ -193,32 +221,32 @@ impl Route {
         self.host != self.authority_host
     }
 
-    fn retired(&self, path: &Path) -> bool {
-        self.retired_roots.iter().any(|root| path.starts_with(root))
+    fn require_path(&self, path: &Path) -> Result<PathBuf> {
+        fenced(&self.retired_roots, path)?.ok_or(Error::RecordsOnTitan)
     }
 
-    fn require_path(&self, path: &Path) -> Result<PathBuf> {
-        let base = if path.is_absolute() {
-            PathBuf::from("/")
-        } else {
-            std::env::current_dir()?
-        };
-        crate::locations::normalize_guarded(path, &base, |candidate| !self.retired(candidate))
-            .map_err(Error::Config)?
-            .ok_or(Error::RecordsOnTitan)
+    /// The project `name` is a prefix or an alias of, when its records are on another host.
+    fn moved(&self, name: &str) -> Option<Moved<'_>> {
+        if !self.remote_authority() {
+            return None;
+        }
+        self.projects
+            .iter()
+            .find(|(prefix, entry)| {
+                *prefix == name || entry.aliases.iter().any(|alias| alias == name)
+            })
+            .map(|(prefix, entry)| Moved {
+                prefix,
+                checkout: &entry.checkout,
+                records_host: &self.authority_host,
+            })
     }
 
     fn require_prefix(&self, prefix: &str) -> Result<()> {
-        if self.remote_authority()
-            && (self.projects.contains_key(prefix)
-                || self
-                    .projects
-                    .values()
-                    .any(|entry| entry.aliases.iter().any(|alias| alias == prefix)))
-        {
-            return Err(Error::RecordsOnTitan);
+        match self.moved(prefix) {
+            Some(_) => Err(Error::RecordsOnTitan),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn require_checkout(&self, path: &Path) -> Result<()> {
@@ -295,6 +323,22 @@ pub(crate) fn check_path(path: &Path) -> Result<()> {
         route.require_path(path)?;
     }
     Ok(())
+}
+
+/// Refuses a checkout in, or through, a retired root, naming the path as declared.
+pub(crate) fn check_checkout_storage(checkout: &Path) -> Result<()> {
+    match check_path(checkout) {
+        Err(Error::RecordsOnTitan) => Err(Error::Config(format!(
+            "checkout {} is in a retired records root",
+            checkout.display()
+        ))),
+        other => other,
+    }
+}
+
+/// Where the project named `name` went, when this host's route sends it to another host.
+pub(crate) fn moved(name: &str) -> Result<Option<Moved<'static>>> {
+    Ok(installed()?.and_then(|route| route.moved(name)))
 }
 
 pub(crate) fn check_prefix(prefix: &str) -> Result<()> {

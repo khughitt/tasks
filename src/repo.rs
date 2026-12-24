@@ -936,15 +936,39 @@ impl Project {
         })
     }
 
-    /// Opens the project whose `tasks/.config.toml` is under `dir`, the records directory.
+    /// Opens the project whose `tasks/.config.toml` is under `dir`, the records directory,
+    /// to work on its records: finishes an attachment write a stopped command left behind.
     pub fn open(dir: &Path) -> Result<Project> {
+        let project = Self::read(dir)?;
+        crate::attachments::transaction::recover(&project)?;
+        Ok(project)
+    }
+
+    /// The same project for a caller that only needs its config: writes nothing and takes
+    /// no lock.
+    pub(crate) fn read(dir: &Path) -> Result<Project> {
+        Ok(Self::read_with_config(dir)?.0)
+    }
+
+    /// `read` for a caller that hands out the project's checkout: refuses one declared in,
+    /// or through, a retired records root.
+    pub(crate) fn read_fenced(dir: &Path) -> Result<Project> {
+        let (project, text) = Self::read_with_config(dir)?;
+        let config: Config = toml::from_str(&text)
+            .map_err(|error| Error::Config(format!("{CONFIG_REL}: {error}")))?;
+        if let Some(table) = config.checkout {
+            crate::records_sync::route::check_checkout_storage(&project.records.join(table.path))?;
+        }
+        Ok(project)
+    }
+
+    fn read_with_config(dir: &Path) -> Result<(Project, String)> {
         crate::records_sync::route::check_path(dir)?;
         let records = dir.canonicalize()?;
         let text = std::fs::read_to_string(records.join(CONFIG_REL))?;
         let project = Self::from_config(records, &text)?;
         crate::records_sync::route::check_prefix(&project.prefix)?;
-        crate::attachments::transaction::recover(&project)?;
-        Ok(project)
+        Ok((project, text))
     }
 
     /// Historical config metadata must not resolve a checkout path that may have moved.

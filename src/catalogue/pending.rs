@@ -187,7 +187,7 @@ fn reopened(registry: &Registry, catalogue: &Catalogue) -> Vec<Project> {
             matches!(state, EntryState::Error(_)) && registry.projects.contains_key(*prefix)
         })
         .filter_map(|(prefix, _)| crate::scope::config_dir(registry, prefix))
-        .filter_map(|dir| Project::open(&dir).ok())
+        .filter_map(|dir| Project::read(&dir).ok())
         .collect()
 }
 

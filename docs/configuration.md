@@ -297,13 +297,17 @@ The optional aliases cover former prefixes as well as the canonical name. Keep
 the old root in the descriptor even when it is absent. Name it directly if a
 parent alias is a dangling symlink, since the descriptor rejects that spelling.
 A distinct checkout on the same host remains accessible if its records are
-independent of the move.
+independent of the move. A checkout in a retired root, or reached through one by a
+symlink, makes the descriptor invalid.
 
 Install or restore the descriptor and marker together under the writer freeze.
 Only absence of both leaves the host unenrolled. Missing, invalid or misbound
 configuration refuses before any records access. On a client host a moved-route
-refusal has kind `records_on_titan`, including through `tasks where`. On the
-authority the descriptor fences retired roots.
+refusal has kind `records_on_titan`, including through `tasks where`. `tasks resolve
+<prefix>` is the exception: it
+[answers with the moved project's checkout](project-operations.md#resolving-a-prefix-to-its-checkout)
+and the authority host, from any directory. On the authority the descriptor fences
+retired roots.
 
 To qualify a candidate before installing it, run
 `tasks -C <checkout> records route --config <candidate> --operation session`.

@@ -341,6 +341,86 @@ fn attach_transaction_eligibility_recovers_before_reading_paths() {
     assert_eq!(std::fs::read(dir.join(path)).unwrap(), b"report");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn attach_transaction_resolve_leaves_a_pending_attachment_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    fn tree(dir: &Path, found: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                tree(&path, found);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let other = env.init("other");
+    let id = id_of(env.json(&dir, &["add", "T"]));
+    write(&dir.join("report.md"), b"report");
+    env.cmd(&dir)
+        .env("TASKS_ATTACH_STOP_AFTER", "saved")
+        .args(["attach", &id, "report.md"])
+        .assert()
+        .code(86);
+    let journals = env.home.path().join(".local/state/tasks/attach");
+    let snapshot = || {
+        let mut found = std::collections::BTreeMap::new();
+        tree(&dir, &mut found);
+        tree(&journals, &mut found);
+        found
+    };
+    let before = snapshot();
+    assert!(before.keys().any(|path| path.starts_with(&journals)));
+
+    // A read of the record would fail and show as the row's entry_error.
+    let record = dir.join(format!("tasks/{id}.md"));
+    let mode = std::fs::metadata(&record).unwrap().permissions();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let answers = [
+        env.json(&other, &["resolve", "dot", "other"]),
+        env.json(&other, &["resolve", "--all"]),
+        serde_json::from_slice(
+            &env.cmd(&other)
+                .args(["resolve", "--stdin"])
+                .write_stdin("other\ndot\n")
+                .assert()
+                .success()
+                .get_output()
+                .stdout,
+        )
+        .unwrap(),
+    ];
+    std::fs::set_permissions(&record, mode).unwrap();
+    for answer in answers {
+        assert_eq!(answer["warnings"], serde_json::json!([]), "{answer}");
+        for row in answer["results"].as_array().unwrap() {
+            assert!(row["entry"].is_object(), "{row}");
+        }
+    }
+    assert_eq!(snapshot(), before);
+
+    // `notices` rereads the config behind a registration that no longer matches it.
+    let registry = env.home.path().join(".config/tasks/projects.toml");
+    let registered = std::fs::read_to_string(&registry).unwrap();
+    let renamed = registered.replace("dot = ", "dox = ");
+    assert_ne!(renamed, registered);
+    std::fs::write(&registry, renamed).unwrap();
+    env.json(&other, &["notices"]);
+    assert_eq!(snapshot(), before);
+    std::fs::write(&registry, registered).unwrap();
+
+    let shown = env.json(&dir, &["show", &id]);
+    assert_eq!(shown["files"][0]["name"], "report.md", "{shown}");
+    assert_eq!(
+        std::fs::read(dir.join(format!("tasks/files/{id}/report.md"))).unwrap(),
+        b"report"
+    );
+    assert!(!snapshot().keys().any(|path| path.starts_with(&journals)));
+}
+
 #[test]
 fn attach_snapshot_in_flight_show_keeps_its_ledger_and_files_together() {
     let mut env = TestEnv::new();
