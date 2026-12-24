@@ -1,5 +1,6 @@
 mod common;
 use common::git;
+use common::observer::{Running, collect, listener};
 use common::retained::move_retained_records;
 use common::retained::{
     RetainedEnv, checkpoint, checkpoint_fixture, checkpoint_request, cross_receiver, declaration,
@@ -2238,6 +2239,52 @@ fn retained_state_git_starts_do_not_grow_with_checkpoints() {
     let (many, state) = measure("many.jsonl");
     assert_eq!(state["checkpoints"].as_array().unwrap().len(), 5);
     assert_eq!(few, many);
+}
+
+/// An unused reader is killed at once, so Git's own trace shows it only sometimes. The
+/// observer reports each start before the process exists.
+#[test]
+fn retained_state_starts_object_reader_only_to_read() {
+    let f = checkpoint_fixture();
+    checkpoint(&f, &checkpoint_request(&f, 1, json!([])));
+    let readers = |name: &str| {
+        let socket = f.env.home.path().join(name);
+        let listener = listener(&socket);
+        let child = Running(Some(
+            f.env
+                .raw(&f.dir)
+                .env("TASKS_SESSION", "retained-fixture")
+                .env("TASKS_RETAINED_TEST_SOCKET", &socket)
+                .args(["retained", "state", &f.id])
+                .spawn()
+                .unwrap(),
+        ));
+        let (out, events) = collect(&listener, child);
+        assert!(out.status.success(), "{out:?}");
+        let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(state["complete"], true, "{state}");
+        events
+            .iter()
+            .filter(|event| event["event"] == "git_start")
+            .map(|event| {
+                serde_json::from_str::<serde_json::Value>(event["phase"].as_str().unwrap()).unwrap()
+            })
+            .filter(|start| start["source"] == "stream" && start["argv"][0] == "cat-file")
+            .count()
+    };
+    assert_eq!(readers("alone.sock"), 0, "only the queried task");
+
+    let peer = f.records.join("tasks/sci-abcdef.md");
+    std::fs::write(
+        &peer,
+        "---\nid: sci-abcdef\ntitle: Peer\nstatus: todo\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n",
+    )
+    .unwrap();
+    assert_eq!(readers("untracked.sock"), 0, "a peer Git has no object for");
+
+    git(&f.records, &["add", "tasks/sci-abcdef.md"]);
+    git(&f.records, &["commit", "-qm", "peer"]);
+    assert_eq!(readers("committed.sock"), 1, "a committed peer");
 }
 
 #[test]

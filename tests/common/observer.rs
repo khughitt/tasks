@@ -89,19 +89,32 @@ pub fn event_until(
         }
     }
 }
-pub fn drain(listener: &UnixListener, mut child: Running) -> Output {
+pub fn drain(listener: &UnixListener, child: Running) -> Output {
+    collect(listener, child).0
+}
+/// Runs the child to its end, resuming every barrier, and returns the events it reported.
+pub fn collect(listener: &UnixListener, mut child: Running) -> (Output, Vec<Value>) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !child.finished() {
+    let mut events = Vec::new();
+    loop {
+        // Checked before accepting, so events queued by an exited child are still read.
+        let finished = child.finished();
         match listener.accept() {
-            Ok((stream, _)) => read(stream).resume(),
+            Ok((stream, _)) => {
+                let observation = read(stream);
+                events.push(observation.value.clone());
+                observation.resume();
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if finished {
+                    return (child.output(), events);
+                }
                 assert!(Instant::now() < deadline, "the child did not finish");
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => panic!("observer accept: {e}"),
         }
     }
-    child.output()
 }
 pub fn finish(listener: &UnixListener, child: Running) -> Output {
     let out = drain(listener, child);

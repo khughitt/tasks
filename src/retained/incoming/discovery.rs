@@ -1,6 +1,7 @@
 //! Snapshot-bound Git and non-Git candidate discovery for incoming retained custody.
 
 use super::super::model::{decode_record, strict};
+use super::super::read::ReadContext;
 use super::IncomingDiagnostic;
 use crate::error::{Error, Result};
 use crate::model::{Note, TaskId};
@@ -137,23 +138,55 @@ impl TreeCandidates {
     }
 }
 
+/// Reads blobs through one `git cat-file --batch`, started by the first read. Scans prepare
+/// a reader before they know whether any candidate has an object to read.
 pub(crate) struct BatchReader {
+    context: ReadContext,
+    view: ObjectView,
+    process: Option<BatchProcess>,
+}
+
+impl BatchReader {
+    pub(super) fn new(project: &Project, view: ObjectView) -> Result<Self> {
+        Ok(Self {
+            context: super::super::read::at(project, &project.records)?,
+            view,
+            process: None,
+        })
+    }
+
+    pub(crate) fn read_blob(
+        &mut self,
+        oid: &str,
+        max_bytes: Option<u64>,
+        path_label: &str,
+    ) -> Result<Vec<u8>> {
+        let process = match &mut self.process {
+            Some(process) => process,
+            None => self
+                .process
+                .insert(BatchProcess::start(&self.context, self.view)?),
+        };
+        process.read_blob(oid, max_bytes, path_label)
+    }
+}
+
+struct BatchProcess {
     child: Child,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
 }
 
-impl Drop for BatchReader {
+impl Drop for BatchProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-impl BatchReader {
-    pub(super) fn spawn(project: &Project, view: ObjectView) -> Result<Self> {
-        let ctx = super::super::read::at(project, &project.records)?;
-        let mut cmd = ctx.command(&view.args(&["cat-file", "--batch"]))?;
+impl BatchProcess {
+    fn start(context: &ReadContext, view: ObjectView) -> Result<Self> {
+        let mut cmd = context.command(&view.args(&["cat-file", "--batch"]))?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -177,7 +210,7 @@ impl BatchReader {
         })
     }
 
-    pub(crate) fn read_blob(
+    fn read_blob(
         &mut self,
         oid: &str,
         max_bytes: Option<u64>,
@@ -581,7 +614,7 @@ fn scan_pinned_tree(
     }
 
     if !batch_readers.contains_key(git_root) {
-        match BatchReader::spawn(project, view) {
+        match BatchReader::new(project, view) {
             Ok(reader) => {
                 batch_readers.insert(git_root.to_path_buf(), reader);
             }

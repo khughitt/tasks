@@ -529,7 +529,7 @@ fn scan_commit_edges(
                 }
 
                 if reader.is_none() {
-                    match BatchReader::spawn(live_p, ObjectView::Repository) {
+                    match BatchReader::new(live_p, ObjectView::Repository) {
                         Ok(r) => reader = Some(r),
                         Err(err) => {
                             if tp.is_focal_project {
@@ -546,7 +546,7 @@ fn scan_commit_edges(
                         }
                     }
                 }
-                let batch = reader.as_mut().expect("batch reader spawned");
+                let batch = reader.as_mut().expect("batch reader prepared");
                 let tid_canon = registry.canonical_id(&tid).to_string();
                 let bad_parent = check_task_at_commit(
                     &tp.project,
@@ -937,7 +937,7 @@ fn scan_project_status_paths(
             } else {
                 ObjectView::Repository
             };
-            match BatchReader::spawn(live_p, view) {
+            match BatchReader::new(live_p, view) {
                 Ok(r) => *reader = Some(r),
                 Err(err) => {
                     if tp.is_focal_project {
@@ -950,7 +950,7 @@ fn scan_project_status_paths(
                 }
             }
         }
-        let batch = reader.as_mut().expect("batch reader spawned");
+        let batch = reader.as_mut().expect("batch reader prepared");
         let tid_canon = registry.canonical_id(&tid).to_string();
         let committed_match = if let Some(head) = head.as_deref_mut() {
             match head.notes.entry(tid.clone()) {
