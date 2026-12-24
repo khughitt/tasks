@@ -56,7 +56,7 @@ fn evaluate_with_scan(
     let at_commit = at
         .map(|revision| basis::resolve(project, revision))
         .transpose()?;
-    let project = super::read::start(project)?;
+    let project = super::read::start_batched(project)?;
     let pinned = basis::read(&project, id, at_commit.as_deref())?;
     super::proof::validate_history(&project, &pinned, host)?;
     super::reconcile::validate_terminal_history(&project, &pinned)?;
