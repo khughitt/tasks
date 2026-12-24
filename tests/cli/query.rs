@@ -1403,7 +1403,8 @@ fn focus_global_cut_preserves_exact_forests_and_defaults() {
     ] {
         query_record(dir, id, "Widget", "todo", p, (day, day), fields);
     }
-    let args = ["--all-projects", "--exclude-tag", "hide", "--sort", "focus"];
+    let scope = ["--all-projects", "--exclude-tag", "hide"];
+    let args = [&scope[..], &["--sort", "focus"]].concat();
     let read = |cmd: &[&str], opts: &[&str]| env.json(&aa, &[cmd, &args, opts].concat());
     for (n, expected) in [
         ("1", vec![child]),
@@ -1441,10 +1442,17 @@ fn focus_global_cut_preserves_exact_forests_and_defaults() {
         assert_eq!(read(cmd, &[])["focus"]["omitted"], 0);
         let plain = env.json(&aa, cmd);
         assert!(plain.get("focus").is_none() && plain[field][0].get("score").is_none());
+        assert!(v["focus"]["coverage"].is_string());
+        // The scores tie here, so both orders select the same child.
         let pretty = env.pretty(&aa, &[cmd, &args, &["-n", "1"]].concat());
+        assert_eq!(
+            pretty,
+            env.pretty(&aa, &[cmd, &scope, &["-n", "1"]].concat())
+        );
+        let full = env.pretty(&aa, &[cmd, &args].concat());
         assert!(
-            pretty.contains("score") && pretty.contains("2 omitted") && pretty.contains("sessions"),
-            "{pretty}"
+            !full.contains("score:") && !full.contains("omitted"),
+            "{full}"
         );
     }
     assert_eq!(
@@ -1458,9 +1466,76 @@ fn focus_global_cut_preserves_exact_forests_and_defaults() {
     assert_eq!(read(&["tree"], &["-n", "0"])["focus"]["omitted"], 3);
 }
 
+fn append_visits(dir: &std::path::Path, id: &str, day: &str, count: usize) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(format!("tasks/{id}.md")))
+        .unwrap();
+    writeln!(f, "\n## Notes\n\n- {day}T00:00:00Z (main): started").unwrap();
+    for i in 0..count {
+        let stamp = serde_json::json!({
+            "harness_session": format!("codex:00000000-0000-4000-8000-{i:012x}"),
+            "harness_session_source": "CODEX_THREAD_ID",
+        });
+        writeln!(
+            f,
+            "- {day}T00:00:00Z (main): resumed\n  provenance: {stamp}"
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn focus_tree_orders_siblings_at_every_level() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let day = "2026-01-01";
+    let ids = [
+        "aa-000001",
+        "aa-000002",
+        "aa-000003",
+        "aa-000004",
+        "aa-000005",
+        "aa-000006",
+    ];
+    let [quiet, root, idle, branch, cold, hot] = ids;
+    for (pair, parent) in [
+        ([quiet, root], None),
+        ([idle, branch], Some(root)),
+        ([cold, hot], Some(branch)),
+    ] {
+        let fields = parent.map_or_else(String::new, |p| format!("parent: {p}\n"));
+        for (id, priority) in [(pair[0], 0), (pair[1], 4)] {
+            query_record(&dir, id, "Widget", "todo", priority, (day, day), &fields);
+        }
+    }
+    // Only a grandchild has visits. Its branch and root must both outrank P0 siblings.
+    append_visits(&dir, hot, day, 2);
+    for (options, expected) in [
+        (&[][..], [root, branch, hot, cold, idle, quiet]),
+        (&["--reverse"][..], [quiet, root, idle, branch, cold, hot]),
+    ] {
+        let args = [&["tree", "--sort", "focus"][..], options].concat();
+        let tree = env.json(&dir, &args);
+        assert_eq!(tree_ids(&tree["nodes"]), expected);
+        let pretty = env.pretty(&dir, &args);
+        let shown: Vec<_> = pretty
+            .split_whitespace()
+            .filter(|s| ids.contains(s))
+            .collect();
+        assert_eq!(shown, expected, "{pretty}");
+    }
+    append_visits(&dir, quiet, day, 3);
+    let pretty = env.pretty(&dir, &["tree", "--sort", "focus"]);
+    assert!(
+        pretty.find(quiet).unwrap() < pretty.find(root).unwrap(),
+        "{pretty}"
+    );
+}
+
 #[test]
 fn focus_stamped_sessions_beat_priority_after_literal_filtering() {
-    use std::io::Write;
     let mut env = TestEnv::new();
     let dir = env.init("aa");
     let day = "2026-01-01";
@@ -1470,14 +1545,7 @@ fn focus_stamped_sessions_beat_priority_after_literal_filtering() {
         ("aa-000003", "Other", 0, 2),
     ] {
         query_record(&dir, id, title, "todo", p, (day, day), "");
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join(format!("tasks/{id}.md")))
-            .unwrap();
-        writeln!(f, "\n## Notes\n\n- {day}T00:00:00Z (main): started").unwrap();
-        for i in 0..count {
-            writeln!(f,"- {day}T00:00:00Z (main): resumed\n  provenance: {{\"harness_session\":\"codex:00000000-0000-4000-8000-00000000000{i}\",\"harness_session_source\":\"CODEX_THREAD_ID\"}}").unwrap();
-        }
+        append_visits(&dir, id, day, count);
     }
     let result = env.json(&dir, &["search", "widget", "--sort", "focus", "-n", "1"]);
     assert_eq!(list_ids(&result), ["aa-000002"]);
@@ -1492,6 +1560,10 @@ fn focus_stamped_sessions_beat_priority_after_literal_filtering() {
     );
     assert!(
         grouped.contains("aa-000003") && !grouped.contains("aa-000002"),
+        "{grouped}"
+    );
+    assert!(
+        !grouped.contains("score:") && !grouped.contains("omitted"),
         "{grouped}"
     );
 }

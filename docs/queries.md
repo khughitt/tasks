@@ -111,6 +111,11 @@ Zero returns no rows. Grouping and nesting happen after the cut, so a tree
 can display a lower-scoring parent above its selected child. If the direct
 parent misses the cut the child becomes a root.
 
+Within each project, `tree --sort focus` orders roots together and siblings
+at every depth by the same focus ranking. A visit to a grandchild counts
+once toward each ancestor's score, even if the session visited several
+children. `--reverse` reverses the sibling order at every level.
+
 Ordinary `tree` also accepts `-n` and `--reverse` without a sort key. They use
 the filtered tree order (priority, size, creation time, canonical id)
 before splitting into project sections. Its only explicit sort key is
@@ -145,8 +150,9 @@ unweighted count), `unstamped` (otherwise qualifying events missing a session)
 and `unresolved_pieces` (distinct missing declared pieces) to each JSON row.
 The response adds `focus.omitted` for the number of matches cut by the limit
 and `focus.coverage` explaining attribution limits. Check scan warnings too.
-Pretty rows round the score to three decimals. Session counts describe
-recorded activity and miss conversations with only ordinary notes.
+`--pretty` keeps the usual task rows. Use JSON for scores, session counts,
+coverage and the omitted count. Conversations with only ordinary notes
+do not contribute visits.
 
 ## Goal order
 

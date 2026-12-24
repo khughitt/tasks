@@ -170,8 +170,9 @@ tasks tree --sort focus -n 10
 ```
 
 Omit `-n` to keep all matches. A limit applies once across projects, before
-the tree nests selected children. The footer reports how many matches were
-left out. Focus leaves picker order unchanged.
+the tree nests selected children. Use `--pretty` for the compact table and
+`--json` for scores and the number of matches left out (`focus.omitted`).
+Focus leaves picker order unchanged.
 
 Narrow a read with filters. Repeated values of one filter generally widen the
 selection and different filters narrow it, except that repeated `--tag` and

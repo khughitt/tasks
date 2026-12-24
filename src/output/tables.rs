@@ -429,20 +429,7 @@ pub(super) fn task_row(
     }
     cells.push(date);
     cells.push(title_cell(row, painter, true));
-    let mut rendered = crate::table::Row::new(cells);
-    if let Some(focus) = row.focus {
-        let mut detail = format!(
-            "{:.3} · sessions {} · unstamped {}",
-            focus.score, focus.sessions, focus.unstamped
-        );
-        if focus.unresolved_pieces > 0 {
-            detail.push_str(&format!(" · unresolved pieces {}", focus.unresolved_pieces));
-        }
-        rendered
-            .details
-            .push(("score", crate::table::Detail::Wrap(detail)));
-    }
-    rendered
+    crate::table::Row::new(cells)
 }
 
 /// The title and the suffixes that ride with it: tags, a due cadence, a deferral, a quiet
@@ -701,7 +688,8 @@ pub(super) fn tree(o: &TreeOut, painter: &Painter, layout: &crate::table::Layout
     for node in &o.nodes {
         let grouped = match o.layout {
             TreeLayout::Ordinary => is_grouped_root(node),
-            TreeLayout::Filtered => node.summary.goal || node.summary.lane,
+            // Focus ranks standalone roots alongside goals, just like siblings below them.
+            TreeLayout::Filtered => o.focus.is_some() || node.summary.goal || node.summary.lane,
         };
         let section = if grouped { &mut rows } else { &mut ungrouped };
         tree_rows(
