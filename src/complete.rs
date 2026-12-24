@@ -233,9 +233,9 @@ pub fn decision_kinds() -> Vec<CompletionCandidate> {
     plain(["drop", "suggestion", "question", "approval"])
 }
 
-/// The keys `query::SortKey::parse` accepts.
+/// List and literal search accept record sort keys and session-based focus.
 pub fn sorts() -> Vec<CompletionCandidate> {
-    plain(["priority", "updated", "created"])
+    plain(["priority", "updated", "created", "focus"])
 }
 
 pub fn goal_sorts() -> Vec<CompletionCandidate> {

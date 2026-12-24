@@ -429,7 +429,20 @@ pub(super) fn task_row(
     }
     cells.push(date);
     cells.push(title_cell(row, painter, true));
-    crate::table::Row::new(cells)
+    let mut rendered = crate::table::Row::new(cells);
+    if let Some(focus) = row.focus {
+        let mut detail = format!(
+            "{:.3} · sessions {} · unstamped {}",
+            focus.score, focus.sessions, focus.unstamped
+        );
+        if focus.unresolved_pieces > 0 {
+            detail.push_str(&format!(" · unresolved pieces {}", focus.unresolved_pieces));
+        }
+        rendered
+            .details
+            .push(("score", crate::table::Detail::Wrap(detail)));
+    }
+    rendered
 }
 
 /// The title and the suffixes that ride with it: tags, a due cadence, a deferral, a quiet
@@ -853,6 +866,7 @@ pub(super) mod tests {
     pub(in super::super) fn row(id: &str, parallel: bool) -> TaskSummary {
         TaskSummary {
             ranking: None,
+            focus: None,
             actions: None,
             id: id.into(),
             title: format!("title {id}"),
@@ -1115,6 +1129,7 @@ pub(super) mod tests {
         // `--all-projects` mixes prefixes, so ids differ in length; the id column must
         // be as wide as the longest one, or every later column shifts per row.
         let out = Output::List(ListOut {
+            focus: None,
             sample: None,
             tasks: vec![row("forge-0e720e", false), row("nrp-8e8fde", false)],
             halts: vec![],
@@ -1597,6 +1612,7 @@ pub(super) mod tests {
     fn tree_text(nodes: Vec<TreeNode>, painter: &Painter, width: Option<usize>) -> String {
         tree(
             &TreeOut {
+                focus: None,
                 layout: TreeLayout::Ordinary,
                 nodes,
                 warnings: vec![],

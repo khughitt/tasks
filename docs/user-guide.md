@@ -159,6 +159,20 @@ example, `tasks --pretty recent --since 2w -n 5` shows up to five rows, and
 `--since 0d` includes all recorded dates through now.
 [Recent activity](queries.md#recent-activity) says what counts.
 
+To find work you keep returning to, try [focus order](queries.md#focus-order).
+Goals count each session once across their members. Stamps include worker
+sessions and cannot establish personal interest.
+
+```sh
+tasks list --sort focus -n 10
+tasks search parser --sort focus -n 10
+tasks tree --sort focus -n 10
+```
+
+Omit `-n` to keep all matches. A limit applies once across projects, before
+the tree nests selected children. The footer reports how many matches were
+left out. Focus leaves picker order unchanged.
+
 Narrow a read with filters. Repeated values of one filter generally widen the
 selection and different filters narrow it, except that repeated `--tag` and
 `--need` require every value. `--exclude-tag` hides a tag, `--min-priority N`

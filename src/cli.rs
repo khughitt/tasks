@@ -236,6 +236,29 @@ pub(crate) struct RecentArgs {
     pub(crate) scope: ScopeArgs,
 }
 
+/// Global selection before projecting an ordinary tree.
+#[derive(Args, Debug, Default)]
+pub(crate) struct TreeSelection {
+    /// Select this status (repeatable); an explicit status can select closed tasks.
+    #[arg(
+        long = "status",
+        value_name = "STATUS",
+        add = ArgValueCandidates::new(crate::complete::statuses),
+        add = ValueSet,
+        value_parser = ValueSet
+    )]
+    pub(crate) statuses: Vec<String>,
+    /// Rank by recent sessions and effort before nesting selected tasks.
+    #[arg(long, value_parser = ["focus"], conflicts_with = "deps")]
+    pub(crate) sort: Option<String>,
+    /// Reverse the chosen order before limiting.
+    #[arg(long, conflicts_with = "deps")]
+    pub(crate) reverse: bool,
+    /// At most this many matches across all projects.
+    #[arg(short = 'n', long, value_name = "N", conflicts_with = "deps")]
+    pub(crate) limit: Option<usize>,
+}
+
 /// `quiet`: the parked runs waiting on a quiet host, and the conditions they are filtered by.
 #[derive(Args, Debug)]
 pub struct QuietArgs {
@@ -414,7 +437,8 @@ pub struct ListArgs {
     #[command(flatten)]
     pub filter: FilterArgs,
     /// Order: priority (then last activity), updated, or created (most recent
-    /// first). Pretty rows show the date sorted on, else last activity.
+    /// first). Use focus for recent sessions and effort. Pretty rows show
+    /// the date sorted on, else last activity.
     #[arg(
         long,
         default_value = "priority",
@@ -437,6 +461,7 @@ pub struct ListArgs {
     #[arg(
         long,
         requires = "parked",
+        conflicts_with_all = ["sort", "reverse"],
         value_name = "WHO",
         add = ArgValueCandidates::new(crate::complete::waiting_on),
         add = ValueSet,
@@ -1603,21 +1628,14 @@ returning the complete source.")]
         id: Option<String>,
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        selection: TreeSelection,
         /// Follow children and prerequisites across projects from the given task.
         #[arg(long, requires = "id", conflicts_with_all = ["statuses", "priorities", "min_priority", "since", "until", "date_field", "excluded_tags"])]
         deps: bool,
         /// List the next actions and waits for open work under the root.
-        #[arg(long, requires_all = ["id", "deps"], conflicts_with = "all")]
+        #[arg(long, requires_all = ["id", "deps"], conflicts_with_all = ["all", "sort", "reverse", "limit"])]
         frontier: bool,
-        /// Select this status (repeatable); an explicit status can select closed tasks.
-        #[arg(
-            long = "status",
-            value_name = "STATUS",
-            add = ArgValueCandidates::new(crate::complete::statuses),
-            add = ValueSet,
-            value_parser = ValueSet
-        )]
-        statuses: Vec<String>,
         #[command(flatten)]
         priority: PriorityFilterArgs,
         #[command(flatten)]

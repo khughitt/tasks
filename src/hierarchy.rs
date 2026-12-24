@@ -1491,7 +1491,7 @@ pub(crate) mod tests {
             false,
             crate::output::Format::Pretty,
             crate::cli::FilterArgs::default(),
-            &[],
+            Default::default(),
         )
         .unwrap();
         let painter = crate::style::Painter::new(

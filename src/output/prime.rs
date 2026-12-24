@@ -313,6 +313,7 @@ mod tests {
 
         // Output::List keeps existing columns without `work`.
         let list_out = Output::List(ListOut {
+            focus: None,
             sample: None,
             tasks: vec![leaf.clone()],
             halts: vec![],
@@ -338,6 +339,7 @@ mod tests {
         assert_eq!(
             super::super::pretty::pretty(
                 &Output::Tree(crate::output::TreeOut {
+                    focus: None,
                     layout: TreeLayout::Ordinary,
                     nodes: vec![],
                     warnings: vec![],
@@ -348,6 +350,7 @@ mod tests {
             ""
         );
         let tree_out = Output::Tree(crate::output::TreeOut {
+            focus: None,
             layout: TreeLayout::Ordinary,
             nodes: vec![TreeNode {
                 summary: leaf.clone(),
@@ -716,6 +719,7 @@ mod tests {
             }
         };
         let d3_tree = Output::Tree(crate::output::TreeOut {
+            focus: None,
             layout: TreeLayout::Ordinary,
             nodes: vec![colored_node(
                 "xx-000010",

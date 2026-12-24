@@ -588,11 +588,11 @@ fn dispatch(
             project,
         } => commit::open_and_run(dir, targets, message, project, host.clone()),
         Command::Tree {
+            selection,
             id,
             all,
             deps,
             frontier,
-            statuses,
             priority,
             time,
             excluded_tags,
@@ -620,7 +620,7 @@ fn dispatch(
                         excluded_tags,
                         ..Default::default()
                     },
-                    &statuses,
+                    selection,
                 )
             }
         }

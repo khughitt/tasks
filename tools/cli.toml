@@ -603,7 +603,7 @@ options = [
   { names = ["--needs-review"], value = "none" },
   { names = ["--pending"], value = "none" },
   { names = ["--actions"], value = "none" },
-  { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created"], default = "priority" },
+  { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created", "focus"], default = "priority" },
   { shared = "reverse", value = "none" },
   { names = ["--by-project"], value = "none" },
   { names = ["--parked"], value = "none" },
@@ -646,7 +646,7 @@ options = [
   { names = ["--needs-review"], value = "none" },
   { names = ["--pending"], value = "none" },
   { names = ["--actions"], value = "none" },
-  { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created"], default = "priority" },
+  { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created", "focus"], default = "priority" },
   { shared = "reverse", value = "none" },
   { names = ["--by-project"], value = "none" },
   { names = ["--parked"], value = "none" },
@@ -1114,6 +1114,9 @@ path = ["tree"]
 summary = "The task hierarchy as nested nodes (open work only unless --all)"
 args = [{ name = "id", value = "ref", required = false }]
 options = [
+  { shared = "sort", role = "select", value = "enum", values = ["focus"] },
+  { shared = "reverse", value = "none" },
+  { shared = "limit", value = "int" },
   { shared = "all", value = "none" },
   { names = ["--deps"], value = "none", exception = "Requires a root id; follow children and prerequisites across projects" },
   { names = ["--frontier"], value = "none", exception = "Requires a root id and --deps; conflicts with --all" },

@@ -6,6 +6,7 @@
 //! `depends`/dependents, `wake_on`, and `related` links in `O(N + E)` time.
 
 pub(crate) mod attention;
+pub(crate) mod focus;
 
 use std::collections::{HashMap, HashSet};
 use time::{Date, OffsetDateTime};
@@ -52,6 +53,48 @@ pub struct ActivityIndex {
 impl ActivityIndex {
     /// Computes direct and 1-hop neighborhood activity for `all` at `now` in `O(N + E)` time.
     pub fn of_scan(all: &[Task], registry: &Registry, now: OffsetDateTime) -> Self {
+        Scan::new(all, registry, now).colors()
+    }
+
+    /// Computes activity for an additional checkout's scan (`prime` `claimed_elsewhere`)
+    /// and inserts any canonical task IDs not already present in `self`.
+    pub fn extend_scan(&mut self, all: &[Task], registry: &Registry, now: OffsetDateTime) {
+        let other = Self::of_scan(all, registry, now);
+        for (id, parts) in other.scores {
+            self.scores.entry(id).or_insert(parts);
+        }
+    }
+
+    /// Both components for a canonical `id`; `None` when the scan did not hold it.
+    pub(crate) fn parts(&self, id: &TaskId) -> Option<ActivityParts> {
+        self.scores.get(id).copied()
+    }
+
+    /// The stronger of the two components for a canonical `id`.
+    pub fn get(&self, id: &TaskId) -> Option<Activity> {
+        self.parts(id).map(ActivityParts::combined)
+    }
+
+    pub fn get_id(&self, id: &str) -> Option<Activity> {
+        TaskId::parse(id).ok().and_then(|parsed| self.get(&parsed))
+    }
+}
+
+/// One snapshot of direct effort and resolved links, shared by colour and focus.
+pub(crate) struct Scan<'a> {
+    all: &'a [Task],
+    registry: &'a Registry,
+    now: OffsetDateTime,
+    direct: Vec<f64>,
+    parent_of: Vec<Option<usize>>,
+    children_of: Vec<Vec<usize>>,
+    depends_of: Vec<Vec<usize>>,
+    dependents_of: Vec<Vec<usize>>,
+    related_of: Vec<Vec<usize>>,
+}
+
+impl<'a> Scan<'a> {
+    pub(crate) fn new(all: &'a [Task], registry: &'a Registry, now: OffsetDateTime) -> Self {
         let n = all.len();
         let mut by_canonical_id = HashMap::with_capacity(n);
         let mut direct = Vec::with_capacity(n);
@@ -107,6 +150,32 @@ impl ActivityIndex {
             }
         }
 
+        Self {
+            all,
+            registry,
+            now,
+            direct,
+            parent_of,
+            children_of,
+            depends_of,
+            dependents_of,
+            related_of,
+        }
+    }
+
+    pub(crate) fn colors(&self) -> ActivityIndex {
+        let Self {
+            all,
+            registry,
+            direct,
+            parent_of,
+            children_of,
+            depends_of,
+            dependents_of,
+            related_of,
+            ..
+        } = self;
+        let n = all.len();
         let mut parent_top4: Vec<Top4> = vec![Top4::default(); n];
         for p in 0..n {
             if !all[p].lane && !children_of[p].is_empty() {
@@ -184,34 +253,15 @@ impl ActivityIndex {
             scores.insert(canonical, ActivityParts::from_units(direct[u], a_neighbor));
         }
 
-        Self { scores }
-    }
-
-    /// Computes activity for an additional checkout's scan (`prime` `claimed_elsewhere`)
-    /// and inserts any canonical task IDs not already present in `self`.
-    pub fn extend_scan(&mut self, all: &[Task], registry: &Registry, now: OffsetDateTime) {
-        let other = Self::of_scan(all, registry, now);
-        for (id, parts) in other.scores {
-            self.scores.entry(id).or_insert(parts);
-        }
-    }
-
-    /// Both components for a canonical `id`; `None` when the scan did not hold it.
-    pub(crate) fn parts(&self, id: &TaskId) -> Option<ActivityParts> {
-        self.scores.get(id).copied()
-    }
-
-    /// The stronger of the two components for a canonical `id`.
-    pub fn get(&self, id: &TaskId) -> Option<Activity> {
-        self.parts(id).map(ActivityParts::combined)
-    }
-
-    pub fn get_id(&self, id: &str) -> Option<Activity> {
-        TaskId::parse(id).ok().and_then(|parsed| self.get(&parsed))
+        ActivityIndex { scores }
     }
 }
 
-/// Direct activity `a_direct(task, now)` in `[0.0, 1.0]`.
+fn recency(now: OffsetDateTime, at: OffsetDateTime) -> f64 {
+    let age_days = ((now - at).as_seconds_f64() / SECONDS_PER_DAY).max(0.0);
+    (-age_days / HALF_LIFE_DAYS).exp2()
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct DayBucket {
     authored_and_lifecycle_weight: f64,
@@ -353,8 +403,7 @@ pub fn direct_score(task: &Task, now: OffsetDateTime) -> f64 {
         if w <= 0.0 {
             continue;
         }
-        let age_days = ((now - newest).as_seconds_f64() / SECONDS_PER_DAY).max(0.0);
-        let decay = (-age_days / HALF_LIFE_DAYS).exp2();
+        let decay = recency(now, newest);
         raw += (1.0 + w).log2() * decay;
     }
     ((1.0 + raw.min(1.0)).ln() / std::f64::consts::LN_2).min(1.0)

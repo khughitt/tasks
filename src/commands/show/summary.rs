@@ -16,12 +16,8 @@ pub(in crate::commands) fn apply(
 ) -> Result<()> {
     let full = full_argv(dir, id, no_fetch, all_projects)?;
     let task = &mut out.fields.task;
+    let creation = task.creation_note_index();
     let notes = std::mem::take(&mut task.notes);
-    let creation = notes.iter().position(|note| {
-        note.at == task.created
-            && note.text == "created"
-            && matches!(note.by.as_str(), "add" | "feedback")
-    });
     out.summary = Some(ShowSummary {
         byte_limit: BYTE_LIMIT,
         complete: false,

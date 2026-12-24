@@ -961,6 +961,8 @@ pub(crate) struct SearchMatch {
 pub struct TaskSummary {
     #[serde(flatten)]
     pub(crate) ranking: Option<SearchMatch>,
+    #[serde(flatten)]
+    pub(crate) focus: Option<crate::activity::focus::Score>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub id: String,
@@ -1453,6 +1455,8 @@ pub struct SampleCounts {
 #[derive(Serialize)]
 pub struct ListOut {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sample: Option<std::collections::BTreeMap<String, SampleCounts>>,
     pub tasks: Vec<TaskSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1481,6 +1485,8 @@ pub(crate) enum TreeLayout {
 
 #[derive(Serialize)]
 pub struct TreeOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::Report>,
     pub nodes: Vec<TreeNode>,
     pub warnings: Vec<String>,
     #[serde(skip)]

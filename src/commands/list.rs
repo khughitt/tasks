@@ -3,7 +3,7 @@
 use super::ReadCtx;
 use super::actions::{Actions, Observation};
 use super::select::{
-    SelectionFields, SelectionOrder, resolve_dependency, review_deps, select_tasks,
+    SelectionFields, SelectionOrder, rank_and_limit, resolve_dependency, review_deps, select_tasks,
 };
 use crate::claims::WaitingOn;
 use crate::cli::ListArgs;
@@ -63,7 +63,7 @@ fn list_at(
         limit,
         scope: _,
     } = args;
-    let sort = SortKey::parse(&sort)?;
+    let focused = sort == "focus";
     let mut filter = TaskFilter::parse(&filter, &statuses, &ctx.registry, &ctx.shorthand, now)?;
     let mode = if parked || pending || deferred {
         TimeMode::OpenOnly
@@ -115,13 +115,24 @@ fn list_at(
                 .as_deref()
                 .is_none_or(|r| task.refs.iter().any(|e| e.reference == r))
     });
-    let order = if periodic {
+    let activity = crate::activity::Scan::new(&all, &ctx.registry, now);
+    let mut membership =
+        focused.then(|| crate::membership::Membership::new(&ctx.registry, &prefixes, &all));
+    let order = if let Some(membership) = &mut membership {
+        SelectionOrder::Focus(membership)
+    } else if periodic {
         SelectionOrder::Periodic
     } else if deferred {
         SelectionOrder::Deferred
     } else {
-        SelectionOrder::List { key: sort, reverse }
+        SelectionOrder::List(SortKey::parse(&sort)?)
     };
+    let date = match order {
+        SelectionOrder::List(key) => key.date_column(),
+        SelectionOrder::Periodic | SelectionOrder::Deferred => DateColumn::Due,
+        _ => DateColumn::Updated,
+    };
+    let mut focus = None;
     let mut warnings = Vec::new();
     let scan = SelectionFields {
         hierarchy: &hierarchy,
@@ -155,16 +166,33 @@ fn list_at(
                     score: hit.score,
                     matched_fields: hit.matched_fields,
                 }),
+                None,
             ));
         }
         rows
     } else {
-        select_tasks(&scan, pool, &filter, text.as_ref(), order, limit, warn)?
-            .into_iter()
-            .map(|task| (task, None))
+        let mut rows = select_tasks(&scan, pool, &filter, text.as_ref(), warn)?;
+        focus = rank_and_limit(
+            &mut rows,
+            order,
+            reverse,
+            limit,
+            &activity,
+            &ctx.registry,
+            now,
+        )?;
+        rows.into_iter()
+            .map(|row| (row.task, None, row.focus))
             .collect()
     };
     ctx.warnings.extend(warnings);
+    if let Some(mut membership) = membership {
+        for warning in membership.take_warnings() {
+            if !ctx.warnings.contains(&warning) {
+                ctx.warnings.push(warning);
+            }
+        }
+    }
     let mut projection = actions.then(|| {
         Actions::new(
             Observation {
@@ -181,7 +209,7 @@ fn list_at(
     let colors = ctx.project_colors();
     let sections = by_project.then(|| {
         project_sections(
-            tasks.iter().map(|(task, _)| task.id.to_string()),
+            tasks.iter().map(|(task, _, _)| task.id.to_string()),
             &ctx.registry,
             &colors,
         )
@@ -190,10 +218,11 @@ fn list_at(
         sample: None,
         tasks: tasks
             .into_iter()
-            .map(|(task, ranking)| {
+            .map(|(task, ranking, score)| {
                 let mut row =
                     TaskSummary::of(task, &hierarchy, &deps, Some(&claims), &ctx.registry, now);
                 row.ranking = ranking;
+                row.focus = score;
                 if let Some(projection) = &mut projection {
                     row.actions = Some(projection.explain(task, row.review_reason));
                 }
@@ -202,16 +231,12 @@ fn list_at(
             .collect(),
         halts: vec![],
         warnings: ctx.warnings,
-        date: if periodic || deferred {
-            DateColumn::Due
-        } else {
-            sort.date_column()
-        },
+        date,
+        focus,
         sections,
     });
-    let activity = crate::activity::ActivityIndex::of_scan(&all, &ctx.registry, now);
     out.paint_projects(&colors);
-    out.paint_activity(&activity);
+    out.paint_activity(&activity.colors());
     if paint_tags {
         super::tags::paint_rows(
             &mut out,
@@ -621,7 +646,7 @@ mod tests {
                     Command::Tree {
                         priority,
                         time,
-                        statuses,
+                        selection,
                         ..
                     } => {
                         let filter = FilterArgs {
@@ -635,7 +660,7 @@ mod tests {
                             false,
                             crate::output::Format::Json,
                             filter,
-                            &statuses,
+                            selection,
                             now,
                         )
                     }

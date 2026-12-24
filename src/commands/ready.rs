@@ -91,6 +91,7 @@ pub(super) fn ready_at(
     }
     let colors = ctx.project_colors();
     let mut out = Output::List(ListOut {
+        focus: None,
         sample: None,
         tasks: tasks
             .iter()

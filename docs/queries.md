@@ -93,12 +93,60 @@ other key is refused.
 | `priority` (default) | P0 first, then newest `updated`, then id |
 | `updated` | newest `updated` first, then id |
 | `created` | newest `created` first, then id |
+| [`focus`](#focus-order) | highest score first, then P0 first, then canonical id |
 
 Other views have a fixed order and refuse `--sort` and `--reverse`: `ready` by
 priority, size (smallest first, unset last), oldest `created` and id;
 `list --parked` most recently parked first; `list --deferred` soonest date first;
 `list --periodic` due recurrences without a completion first, then by due date, then
 those with nothing pending; `--pending` oldest first; and ranked search by score.
+
+## Focus order
+
+`list`, literal `search` and ordinary `tree` accept `--sort focus`. Scope, a tree
+root, record filters and literal matching determine which tasks compete. The
+command ranks those matches once, reverses the whole order for `--reverse`,
+then applies `-n` across all projects. Without a limit every match survives.
+Zero returns no rows. Grouping and nesting happen after the cut, so a tree
+can display a lower-scoring parent above its selected child. If the direct
+parent misses the cut the child becomes a root.
+
+Ordinary `tree` also accepts `-n` and `--reverse` without a sort key. They use
+the filtered tree order (priority, size, creation time, canonical id)
+before splitting into project sections. Its only explicit sort key is
+`focus`. Dependency and frontier trees reject all three options.
+
+The score is `visits + 0.5 × spread + 0.1 × effort`. One scan and clock supply
+the evidence. Filters restrict candidates, so a closed child or a neighbour
+excluded by a text filter can still contribute.
+
+- **Sessions.** Count a stamped start or resume, or a stamped creation whose
+  occurrence says `user` or `mixed` and cites no different origin session.
+  Each distinct harness session contributes once, at its first qualifying
+  touch through the invocation time. Its weight halves every five days.
+  `visits` is the sum of these weights. Workers count. The stamps cannot
+  establish who initiated a session.
+- **Spread.** For each group of neighbours in the captured scope, count
+  distinct sessions that did not touch the task itself, using their earliest
+  qualifying touch in that group. Divide the weighted sum by the square
+  root of the group size and add the nonempty groups. The groups are parent,
+  siblings outside lanes, prerequisites, dependents and a single group for
+  related and wake-on links. Only direct evidence travels one hop.
+- **Effort.** The existing direct activity score uses dated lifecycle events
+  and work notes. Bookkeeping and duplicate lifecycle receipts add nothing.
+  An unstamped note can affect effort without creating a session.
+- **Goals and lanes.** Pool sessions over the goal itself, its descendants
+  and reachable declared pieces, including their members. One session
+  touching five children counts once for that goal. Use the highest direct
+  effort in the group and zero spread.
+
+Only focus results add `score`, `visits`, `spread`, `effort`, `sessions` (the
+unweighted count), `unstamped` (otherwise qualifying events missing a session)
+and `unresolved_pieces` (distinct missing declared pieces) to each JSON row.
+The response adds `focus.omitted` for the number of matches cut by the limit
+and `focus.coverage` explaining attribution limits. Check scan warnings too.
+Pretty rows round the score to three decimals. Session counts describe
+recorded activity and miss conversations with only ordinary notes.
 
 ## Goal order
 

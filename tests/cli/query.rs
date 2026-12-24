@@ -1385,3 +1385,159 @@ fn retrospective_recipe_commands_return_expected_ids_in_isolated_fixture() {
         );
     }
 }
+
+#[test]
+fn focus_global_cut_preserves_exact_forests_and_defaults() {
+    let mut env = TestEnv::new();
+    let aa = env.init("aa");
+    let bb = env.init("bb");
+    let day = "2026-01-01";
+    let parent = "aa-000001";
+    let child = "aa-000002";
+    let other = "bb-000001";
+    for (dir, id, p, fields) in [
+        (&aa, parent, 3, ""),
+        (&aa, child, 1, "parent: aa-000001\n"),
+        (&bb, other, 1, ""),
+        (&bb, "bb-000002", 0, "tags: [hide]\n"),
+    ] {
+        query_record(dir, id, "Widget", "todo", p, (day, day), fields);
+    }
+    let args = ["--all-projects", "--exclude-tag", "hide", "--sort", "focus"];
+    let read = |cmd: &[&str], opts: &[&str]| env.json(&aa, &[cmd, &args, opts].concat());
+    for (n, expected) in [
+        ("1", vec![child]),
+        ("2", vec![child, other]),
+        ("3", vec![child, other, parent]),
+        ("50", vec![child, other, parent]),
+    ] {
+        let cut = ["-n", n];
+        let listed = read(&["list"], &cut);
+        assert_eq!(list_ids(&listed), expected);
+        assert_eq!(list_ids(&read(&["search", "widget"], &cut)), expected);
+        let forest = read(&["tree"], &cut);
+        assert_eq!(forest["focus"]["omitted"], 3 - expected.len());
+        assert_eq!(listed["focus"], forest["focus"]);
+        assert!(forest["nodes"][0]["score"].is_number());
+        let mut seen = tree_ids(&forest["nodes"]);
+        seen.sort();
+        assert_eq!(seen, search_ids(&listed));
+        if expected.len() < 3 {
+            assert_eq!(forest["nodes"][0]["parent"], parent);
+        } else {
+            assert!(
+                forest["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == parent && r["children"][0]["id"] == child)
+            );
+        }
+    }
+    for cmd in [&["list"][..], &["search", "widget"], &["tree"]] {
+        let v = read(cmd, &["--reverse", "-n", "1"]);
+        let field = if cmd[0] == "tree" { "nodes" } else { "tasks" };
+        assert_eq!(v[field][0]["id"], parent);
+        assert_eq!(read(cmd, &[])["focus"]["omitted"], 0);
+        let plain = env.json(&aa, cmd);
+        assert!(plain.get("focus").is_none() && plain[field][0].get("score").is_none());
+        let pretty = env.pretty(&aa, &[cmd, &args, &["-n", "1"]].concat());
+        assert!(
+            pretty.contains("score") && pretty.contains("2 omitted") && pretty.contains("sessions"),
+            "{pretty}"
+        );
+    }
+    assert_eq!(
+        tree_ids(&env.json(&aa, &["tree", parent, "-n", "1"])["nodes"]),
+        [child]
+    );
+    assert_eq!(
+        tree_ids(&env.json(&aa, &["tree", child, "--sort", "focus"])["nodes"]),
+        [child]
+    );
+    assert_eq!(read(&["tree"], &["-n", "0"])["focus"]["omitted"], 3);
+}
+
+#[test]
+fn focus_stamped_sessions_beat_priority_after_literal_filtering() {
+    use std::io::Write;
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let day = "2026-01-01";
+    for (id, title, p, count) in [
+        ("aa-000001", "Widget", 0, 0),
+        ("aa-000002", "Widget", 4, 1),
+        ("aa-000003", "Other", 0, 2),
+    ] {
+        query_record(&dir, id, title, "todo", p, (day, day), "");
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(format!("tasks/{id}.md")))
+            .unwrap();
+        writeln!(f, "\n## Notes\n\n- {day}T00:00:00Z (main): started").unwrap();
+        for i in 0..count {
+            writeln!(f,"- {day}T00:00:00Z (main): resumed\n  provenance: {{\"harness_session\":\"codex:00000000-0000-4000-8000-00000000000{i}\",\"harness_session_source\":\"CODEX_THREAD_ID\"}}").unwrap();
+        }
+    }
+    let result = env.json(&dir, &["search", "widget", "--sort", "focus", "-n", "1"]);
+    assert_eq!(list_ids(&result), ["aa-000002"]);
+    assert_eq!(result["focus"]["omitted"], 1);
+    let row = &result["tasks"][0];
+    assert_eq!(row["sessions"], 1);
+    assert_eq!(row["unstamped"], 1);
+    assert!(row["score"].as_f64().unwrap() > 0.0);
+    let grouped = env.pretty(
+        &dir,
+        &["list", "--sort", "focus", "--by-project", "-n", "1"],
+    );
+    assert!(
+        grouped.contains("aa-000003") && !grouped.contains("aa-000002"),
+        "{grouped}"
+    );
+}
+
+#[test]
+fn focus_conflicts_with_fixed_orders() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    for cmd in [
+        &["list", "--periodic"][..],
+        &["list", "--parked"],
+        &["list", "--deferred"],
+        &["list", "--pending"],
+        &["search", "hello", "--ranked"],
+        &["tree", "aa-000001", "--deps"],
+        &["tree", "aa-000001", "--deps", "--frontier"],
+        &["ready"],
+        &["prime"],
+        &["next"],
+    ] {
+        let err = env.usage(&dir, &[cmd, &["--sort", "focus"]].concat());
+        assert!(err.contains("--sort"), "{err}");
+        if cmd.len() > 1 {
+            assert!(err.contains("cannot be used"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn focus_frontier_cannot_skip_deps() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    let id = id_of(env.json(&dir, &["add", "One"]));
+    for option in [&["--sort", "focus"][..], &["--reverse"], &["-n", "0"]] {
+        env.usage(&dir, &[&["tree", &id, "--frontier"][..], option].concat());
+    }
+}
+
+#[test]
+fn focus_waiting_on_cannot_skip_parked() {
+    let mut env = TestEnv::new();
+    let dir = env.init("aa");
+    for cmd in [&["list"][..], &["search", "one"]] {
+        for option in [&["--sort", "focus"][..], &["--reverse"]] {
+            env.usage(&dir, &[cmd, &["--waiting-on", "user"], option].concat());
+        }
+        env.json(&dir, &[cmd, &["--parked", "--waiting-on", "user"]].concat());
+    }
+}

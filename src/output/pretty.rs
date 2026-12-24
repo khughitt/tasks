@@ -6,6 +6,16 @@ use crate::style::{Painter, Style};
 use super::contract::Output;
 use super::{activity, check, frontier, goals, migrate, parked, pending, prime, projects, tables};
 
+fn with_focus(mut text: String, focus: Option<&crate::activity::focus::Report>) -> String {
+    if let Some(report) = focus {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("{} omitted. {}", report.omitted, report.coverage));
+    }
+    text
+}
+
 pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Layout) -> String {
     match out {
         Output::RecordsRoute(out) => out.status.to_owned(),
@@ -218,7 +228,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
                 painter,
                 layout,
             );
-            rendered
+            with_focus(rendered,o.focus.as_ref())
         }
         Output::Pending(o) => pending::render(o),
         Output::Decision(o) => {
@@ -269,7 +279,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         Output::Check(o) => check::render(o, painter, layout),
         Output::Frontier(o) => frontier::frontier(o, painter, layout),
         Output::DependencyTree(o) => frontier::dependency_tree(o, painter, layout),
-        Output::Tree(o) => tables::tree(o, painter, layout),
+        Output::Tree(o) => with_focus(tables::tree(o, painter, layout),o.focus.as_ref()),
         Output::TagDefinitions(o) => {
             let mode = if o.checked { "checked" } else { "advisory" };
             let mut rendered = format!("Tag definitions ({mode})\n");
