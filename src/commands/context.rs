@@ -636,10 +636,7 @@ impl ReadCtx {
         now: time::OffsetDateTime,
     ) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot)> {
         let all = self.scan_mixed()?;
-        let prefixes = self.scope.prefixes();
-        let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
-        claims.repair_resolved_parks(&all, &mut self.warnings);
-        claims.evaluate_park_validities(&self.registry, &crate::claims::hostname());
+        let claims = self.finish_scan_with_claims_at(&all, now, true)?;
         Ok((all, claims))
     }
 
@@ -649,11 +646,25 @@ impl ReadCtx {
         now: time::OffsetDateTime,
     ) -> Result<(Vec<Task>, crate::claims::ClaimSnapshot)> {
         let all = self.scan_mixed()?;
+        let claims = self.finish_scan_with_claims_at(&all, now, false)?;
+        Ok((all, claims))
+    }
+
+    pub(crate) fn finish_scan_with_claims_at(
+        &mut self,
+        all: &[Task],
+        now: time::OffsetDateTime,
+        repair: bool,
+    ) -> Result<crate::claims::ClaimSnapshot> {
         let prefixes = self.scope.prefixes();
         let mut claims = crate::claims::ClaimSnapshot::load_at(prefixes.iter(), now)?;
-        claims.observe_resolved_parks(&all);
+        if repair {
+            claims.repair_resolved_parks(all, &mut self.warnings);
+        } else {
+            claims.observe_resolved_parks(all);
+        }
         claims.evaluate_park_validities(&self.registry, &crate::claims::hostname());
-        Ok((all, claims))
+        Ok(claims)
     }
 
     pub fn resolve_task(&self, id: &TaskId) -> Result<Option<Task>> {

@@ -453,6 +453,9 @@ pub struct ProjectRow {
     /// The project's code checkout. Absent when the config could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout: Option<String>,
+    /// Present only when `projects --sort focus` ranked the row.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::ProjectScore>,
 }
 
 /// `group set` and `group rm`: the group, and the members it now has (set) or had (rm).
@@ -487,6 +490,8 @@ pub struct GroupsOut {
 
 #[derive(Serialize)]
 pub struct ProjectsOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::Report>,
     pub projects: Vec<ProjectRow>,
     pub warnings: Vec<String>,
     /// Which columns the table shows. JSON carries every field either way, so column
@@ -830,6 +835,8 @@ pub enum PendingItem {
 
 #[derive(Serialize)]
 pub struct PendingOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) top_projects: Option<crate::activity::focus::TopProjects>,
     pub observed_at: String,
     pub coverage: PendingCoverage,
     pub items: Vec<PendingItem>,
@@ -1409,6 +1416,8 @@ pub struct ParkedRow {
 
 #[derive(Serialize)]
 pub struct ParkedOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) top_projects: Option<crate::activity::focus::TopProjects>,
     pub tasks: Vec<ParkedRow>,
     pub warnings: Vec<String>,
     /// `--by-project`: the pretty view's sections; JSON stays the flat `tasks`.
@@ -1470,6 +1479,8 @@ pub struct SampleCounts {
 
 #[derive(Serialize)]
 pub struct ListOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) top_projects: Option<crate::activity::focus::TopProjects>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) focus: Option<crate::activity::focus::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]

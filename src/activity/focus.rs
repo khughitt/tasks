@@ -9,6 +9,7 @@ use time::OffsetDateTime;
 
 const SPREAD_WEIGHT: f64 = 0.5;
 const EFFORT_WEIGHT: f64 = 0.1;
+const COVERAGE: &str = "Stamped sessions include workers. Human initiation is unknown. Unstamped events and note-only sessions add no visits.";
 
 #[derive(serde::Serialize)]
 pub(crate) struct Report {
@@ -20,9 +21,69 @@ impl Report {
     pub(crate) fn new(omitted: usize) -> Self {
         Self {
             omitted,
-            coverage: "Stamped sessions include workers. Human initiation is unknown. Unstamped events and note-only sessions add no visits.",
+            coverage: COVERAGE,
         }
     }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct TopProjects {
+    pub(crate) limit: usize,
+    pub(crate) selected: Vec<String>,
+    pub(crate) excluded: usize,
+    pub(crate) coverage: &'static str,
+}
+
+impl TopProjects {
+    pub(crate) fn new(limit: usize, selected: Vec<String>, excluded: usize) -> Self {
+        Self {
+            limit,
+            selected,
+            excluded,
+            coverage: COVERAGE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct ProjectScore {
+    pub(crate) score: f64,
+    pub(crate) visits: f64,
+    pub(crate) sessions: usize,
+    pub(crate) unstamped: usize,
+}
+
+impl ProjectScore {
+    /// Distinct qualifying sessions across a project's tasks, weighted by recency of
+    /// each session's first touch (5-day half-life), with no spread or effort term.
+    pub(crate) fn of_tasks(tasks: &[Task], now: OffsetDateTime) -> Self {
+        let mut pooled = Evidence::default();
+        for task in tasks {
+            pooled.include(&Evidence::capture_sessions(task, now));
+        }
+        let visits = pooled
+            .first
+            .values()
+            .fold(0.0, |acc, &at| acc + recency(now, at));
+        Self {
+            score: visits,
+            visits,
+            sessions: pooled.first.len(),
+            unstamped: pooled.unstamped,
+        }
+    }
+}
+
+/// Deterministic project focus order: highest score first, then canonical prefix A-Z.
+pub(crate) fn cmp_project_score(
+    a_score: f64,
+    a_prefix: &str,
+    b_score: f64,
+    b_prefix: &str,
+) -> std::cmp::Ordering {
+    b_score
+        .total_cmp(&a_score)
+        .then_with(|| a_prefix.cmp(b_prefix))
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -48,10 +109,13 @@ struct Evidence {
 
 impl Evidence {
     fn capture(task: &Task, now: OffsetDateTime, effort: f64) -> Self {
-        let mut evidence = Self {
-            effort,
-            ..Self::default()
-        };
+        let mut evidence = Self::capture_sessions(task, now);
+        evidence.effort = effort;
+        evidence
+    }
+
+    fn capture_sessions(task: &Task, now: OffsetDateTime) -> Self {
+        let mut evidence = Self::default();
         if task.status == Status::Moved {
             return evidence;
         }
@@ -326,5 +390,62 @@ mod tests {
             (1, 1, 1)
         );
         assert_eq!(result.visits, 0.5);
+    }
+
+    #[test]
+    fn project_focus_deduplicates_sessions_across_tasks_and_keeps_first_touch() {
+        let now = crate::time::parse(NOW).unwrap();
+        let mut t1 = task("aa-000001", None, Status::Todo);
+        t1.created = THEN.into();
+        let mut creation = touch("created", "codex:split", THEN);
+        creation.by = "add".into();
+        creation.occurrence.origin = Some(Origin::User);
+        t1.notes = vec![creation, touch("started", "", NOW)];
+
+        // Splitting the same session across more tasks (even with newer touches) leaves
+        // both session count and first-touch recency unchanged.
+        let mut tasks = vec![t1];
+        for i in 2..=5 {
+            let mut t = task(&format!("aa-00000{i}"), None, Status::Done);
+            t.notes = vec![
+                touch("started", "codex:split", NOW),
+                touch("resumed", "codex:split", NOW),
+                touch("ordinary work note", "codex:note-only", NOW),
+            ];
+            tasks.push(t);
+        }
+        // Moved tombstones and future notes contribute nothing.
+        let mut moved = task("aa-000006", None, Status::Moved);
+        moved.notes = vec![touch("started", "codex:moved", NOW)];
+        let mut future = task("aa-000007", None, Status::Todo);
+        future.notes = vec![touch("started", "codex:future", "2026-12-26T00:00:00Z")];
+        tasks.push(moved);
+        tasks.push(future);
+
+        let single = focus::ProjectScore::of_tasks(&tasks[..1], now);
+        let split = focus::ProjectScore::of_tasks(&tasks, now);
+        assert_eq!(single, split);
+        assert_eq!((split.sessions, split.unstamped), (1, 1));
+        assert_eq!(split.visits, 0.5);
+        assert_eq!(split.score, split.visits);
+
+        // An independent session adds its own recency weight.
+        tasks[2].notes.push(touch("resumed", "codex:second", NOW));
+        let two = focus::ProjectScore::of_tasks(&tasks, now);
+        assert_eq!((two.sessions, two.unstamped), (2, 1));
+        assert_eq!(two.visits, 1.5);
+        assert_eq!(two.score, 1.5);
+    }
+
+    #[test]
+    fn project_focus_ties_break_by_canonical_prefix() {
+        assert_eq!(
+            focus::cmp_project_score(1.5, "bb", 1.5, "aa"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            focus::cmp_project_score(2.0, "zz", 1.0, "aa"),
+            std::cmp::Ordering::Less
+        );
     }
 }

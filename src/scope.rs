@@ -289,6 +289,15 @@ fn registry_warnings_typed(registry: &Registry, cwd: &Path) -> Result<Vec<ScopeW
     Ok(warnings)
 }
 
+/// Reachability warning matching wide scope scans (`Scope::open_all` / `open_group`).
+pub(crate) fn unreachable_warning(registry: &Registry, prefix: &str) -> String {
+    ScopeWarning::ProjectUnreachable {
+        prefix: prefix.to_owned(),
+        dir: config_dir(registry, prefix).expect("a registered prefix has a config directory"),
+    }
+    .to_string()
+}
+
 /// The two warnings every registry-wide command shares: an empty registry, and a `cwd`
 /// inside a project the registry does not know, which would otherwise vanish from its
 /// own portfolio view. The only look at `cwd` a wide command takes, and read-only.
@@ -486,6 +495,24 @@ impl Scope {
                 missing.dedup();
                 missing
             }
+        }
+    }
+
+    /// Narrow a multi-project scope to a subset of its already-opened reachable projects.
+    /// Excluded reachable prefixes leave `members` too so `unavailable_members` keeps
+    /// reporting only genuinely unreachable projects from the requested scope.
+    pub(crate) fn retain_projects(&mut self, keep: &BTreeSet<String>) {
+        if let Scope::All {
+            projects, members, ..
+        } = self
+        {
+            let excluded: BTreeSet<String> = projects
+                .iter()
+                .filter(|project| !keep.contains(&project.prefix))
+                .map(|project| project.prefix.clone())
+                .collect();
+            projects.retain(|project| keep.contains(&project.prefix));
+            members.retain(|prefix| !excluded.contains(prefix));
         }
     }
 
@@ -756,5 +783,24 @@ mod tests {
             Scope::open_group(&registry, lon.path(), "vf"),
             Err(Error::RecordsMoved(_))
         ));
+    }
+
+    #[test]
+    fn retain_projects_narrows_opened_projects_without_marking_excluded_unavailable() {
+        let aa = tempfile::tempdir().unwrap();
+        let bb = tempfile::tempdir().unwrap();
+        let gone = tempfile::tempdir().unwrap();
+        write_config(aa.path(), "aa");
+        write_config(bb.path(), "bb");
+        let mut registry = registry_with("aa", aa.path());
+        registry.register("bb", bb.path()).unwrap();
+        registry.register("gone", gone.path()).unwrap();
+        let (mut scope, _) = Scope::open_all(&registry, aa.path()).unwrap();
+        assert_eq!(scope.prefixes(), ["aa", "bb"]);
+        assert_eq!(scope.unavailable_members(), ["gone"]);
+
+        scope.retain_projects(&BTreeSet::from(["aa".to_string()]));
+        assert_eq!(scope.prefixes(), ["aa"]);
+        assert_eq!(scope.unavailable_members(), ["gone"]);
     }
 }

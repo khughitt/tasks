@@ -34,6 +34,52 @@ pub(super) fn list(
     list_at(ctx, args, search, paint_tags, OffsetDateTime::now_utc())
 }
 
+struct NarrowedScan {
+    tasks: Vec<Task>,
+    unsupported: Vec<crate::entries::FutureRecord>,
+    report: crate::activity::focus::TopProjects,
+}
+
+/// Rank every reachable non-retired project in `ctx.scope` by distinct recent sessions
+/// (half-life 5 d, no spread) from one scan and clock, then narrow `ctx.scope` to the top
+/// `limit` projects before any task filter or text match runs.
+fn narrow_top_projects(
+    ctx: &mut ReadCtx,
+    limit: usize,
+    now: OffsetDateTime,
+) -> Result<NarrowedScan> {
+    let (per_project, unsupported) = ctx.scope.scan_each_mixed()?;
+    let mut ranked: Vec<(String, f64, Vec<Task>)> = per_project
+        .into_iter()
+        .map(|(project, tasks)| {
+            let score = crate::activity::focus::ProjectScore::of_tasks(&tasks, now).score;
+            (project.prefix.clone(), score, tasks)
+        })
+        .collect();
+    ranked.sort_by(|a, b| crate::activity::focus::cmp_project_score(a.1, &a.0, b.1, &b.0));
+    let eligible = ranked.len();
+    let chosen: Vec<_> = ranked.into_iter().take(limit).collect();
+    let selected: Vec<String> = chosen.iter().map(|(prefix, _, _)| prefix.clone()).collect();
+    let keep: BTreeSet<String> = selected.iter().cloned().collect();
+    let excluded = eligible - selected.len();
+    let mut by_prefix: BTreeMap<String, Vec<Task>> = chosen
+        .into_iter()
+        .map(|(prefix, _, tasks)| (prefix, tasks))
+        .collect();
+    ctx.scope.retain_projects(&keep);
+    let mut tasks = Vec::new();
+    for project in ctx.scope.projects() {
+        if let Some(project_tasks) = by_prefix.remove(&project.prefix) {
+            tasks.extend(project_tasks);
+        }
+    }
+    Ok(NarrowedScan {
+        tasks,
+        unsupported,
+        report: crate::activity::focus::TopProjects::new(limit, selected, excluded),
+    })
+}
+
 fn list_at(
     mut ctx: ReadCtx,
     args: ListArgs,
@@ -61,6 +107,7 @@ fn list_at(
         periodic,
         deferred,
         limit,
+        top_projects,
         scope: _,
     } = args;
     let focused = sort == "focus";
@@ -73,8 +120,20 @@ fn list_at(
         TimeMode::List
     };
     let pool_override = filter.validate_time_mode(mode)?;
+    let narrowed = top_projects
+        .map(|n| narrow_top_projects(&mut ctx, n, now))
+        .transpose()?;
     if pending {
-        return list_pending(ctx, filter, text.as_ref(), plan, reference, limit, now);
+        return list_pending(
+            ctx,
+            filter,
+            text.as_ref(),
+            plan,
+            reference,
+            limit,
+            narrowed,
+            now,
+        );
     }
     if parked {
         let waiting_on = waiting_on.as_deref().map(WaitingOn::parse).transpose()?;
@@ -88,13 +147,29 @@ fn list_at(
             limit,
             actions,
             by_project,
+            narrowed,
             now,
         );
     }
-    let (all, claims) = if ranked.is_some() {
-        ctx.observe_with_claims_at(now)?
-    } else {
-        ctx.scan_with_claims_at(now)?
+    let (all, claims, top_projects_report) = match narrowed {
+        Some(narrowed) => {
+            for future in narrowed.unsupported {
+                let warning = future.warning();
+                if !ctx.warnings.contains(&warning) {
+                    ctx.warnings.push(warning);
+                }
+            }
+            let claims = ctx.finish_scan_with_claims_at(&narrowed.tasks, now, ranked.is_none())?;
+            (narrowed.tasks, claims, Some(narrowed.report))
+        }
+        None => {
+            let (all, claims) = if ranked.is_some() {
+                ctx.observe_with_claims_at(now)?
+            } else {
+                ctx.scan_with_claims_at(now)?
+            };
+            (all, claims, None)
+        }
     };
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
@@ -215,6 +290,7 @@ fn list_at(
         )
     });
     let mut out = Output::List(ListOut {
+        top_projects: top_projects_report,
         sample: None,
         tasks: tasks
             .into_iter()
@@ -256,9 +332,16 @@ fn list_pending(
     plan: Option<String>,
     reference: Option<String>,
     limit: Option<usize>,
+    narrowed: Option<NarrowedScan>,
     now: OffsetDateTime,
 ) -> Result<Output> {
-    let (all, unsupported) = ctx.scope.scan_mixed()?;
+    let (all, unsupported, top_projects_report) = match narrowed {
+        Some(narrowed) => (narrowed.tasks, narrowed.unsupported, Some(narrowed.report)),
+        None => {
+            let (all, unsupported) = ctx.scope.scan_mixed()?;
+            (all, unsupported, None)
+        }
+    };
     let mut unavailable_set: BTreeSet<String> =
         ctx.scope.unavailable_members().into_iter().collect();
     for future in unsupported {
@@ -441,6 +524,7 @@ fn list_pending(
     let unavailable_projects: Vec<String> = unavailable_set.into_iter().collect();
     let complete = unavailable_projects.is_empty();
     Ok(Output::Pending(crate::output::PendingOut {
+        top_projects: top_projects_report,
         observed_at,
         coverage: crate::output::PendingCoverage {
             complete,
@@ -462,9 +546,25 @@ fn list_parked(
     limit: Option<usize>,
     actions: bool,
     by_project: bool,
+    narrowed: Option<NarrowedScan>,
     now: OffsetDateTime,
 ) -> Result<Output> {
-    let (all, claims) = ctx.scan_with_claims_at(now)?;
+    let (all, claims, top_projects_report) = match narrowed {
+        Some(narrowed) => {
+            for future in narrowed.unsupported {
+                let warning = future.warning();
+                if !ctx.warnings.contains(&warning) {
+                    ctx.warnings.push(warning);
+                }
+            }
+            let claims = ctx.finish_scan_with_claims_at(&narrowed.tasks, now, true)?;
+            (narrowed.tasks, claims, Some(narrowed.report))
+        }
+        None => {
+            let (all, claims) = ctx.scan_with_claims_at(now)?;
+            (all, claims, None)
+        }
+    };
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     let mut wait = crate::park_wait::WaitEvaluator::new();
@@ -526,6 +626,7 @@ fn list_parked(
         )
     });
     let mut out = Output::Parked(ParkedOut {
+        top_projects: top_projects_report,
         tasks,
         warnings,
         sections,

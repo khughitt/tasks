@@ -152,9 +152,10 @@ fn dispatch(
         Command::Projects {
             sort,
             reverse,
+            limit,
             closed,
             paths,
-        } => projects::run(dir, &sort, reverse, closed, paths),
+        } => projects::run(dir, &sort, reverse, limit, closed, paths),
         Command::Group { action } => match action {
             GroupAction::Set { name, prefixes } => group::set(name, prefixes),
             GroupAction::Rm { name } => group::rm(name),
