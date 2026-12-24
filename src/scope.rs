@@ -55,7 +55,18 @@ pub(crate) fn open_registered_config(
     prefix: &str,
     origin: Origin,
 ) -> Result<Project> {
-    match open_registered_declared(registry, prefix, origin)? {
+    open_registered_config_with(registry, prefix, origin, Project::open)
+}
+
+/// `open_registered_config` through `open`, which reads the config directory's project:
+/// `Project::open` to work on its records, or one of the read-only openers.
+pub(crate) fn open_registered_config_with(
+    registry: &Registry,
+    prefix: &str,
+    origin: Origin,
+    open: fn(&Path) -> Result<Project>,
+) -> Result<Project> {
+    match open_registered_declared(registry, prefix, origin, open)? {
         Registered::Paired(project) => Ok(project),
         Registered::Mismatched(project) => Err(Error::Config(pairing_mismatch(
             registry.canonical_prefix(prefix),
@@ -118,12 +129,13 @@ fn pairing_mismatch(prefix: &str, project: &Project) -> String {
     )
 }
 
-/// `open_registered`, with a pairing mismatch returned as `Registered::Mismatched`
-/// instead of an error; every other failure is the same.
+/// `open_registered_config_with`, with a pairing mismatch returned as
+/// `Registered::Mismatched` instead of an error; every other failure is the same.
 pub(crate) fn open_registered_declared(
     registry: &Registry,
     prefix: &str,
     origin: Origin,
+    open: fn(&Path) -> Result<Project>,
 ) -> Result<Registered> {
     let fail = |detail: String| match origin {
         Origin::Id(id) => Error::UnresolvableId(format!("{id}: {detail}")),
@@ -174,7 +186,7 @@ pub(crate) fn open_registered_declared(
             dir.display()
         )));
     }
-    let project = Project::open(&dir)?;
+    let project = open(&dir)?;
     // A detached config reached through `[projects]` alone: the registry calls the records
     // directory the root, the config names another checkout, and `tasks root` and
     // `tasks projects` would disagree with every command run from the checkout.

@@ -2,7 +2,7 @@ use crate::error::Error;
 use crate::records_sync::route;
 use crate::registry::Registry;
 use crate::repo::{CONFIG_REL, Project};
-use crate::scope::{Origin, config_dir, open_registered_config};
+use crate::scope::{Origin, config_dir, open_registered_config_with};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,8 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
+    /// Reads each entry's config and writes nothing. An entry whose checkout is in a
+    /// retired records root is an error, so no caller is handed that path.
     pub fn build(registry: &Registry) -> Catalogue {
         let mut catalogue = Catalogue {
             entries: BTreeMap::new(),
@@ -37,7 +39,9 @@ impl Catalogue {
             {
                 stores.insert(parent);
             }
-            let entry = match open_registered_config(registry, prefix, Origin::Prefix) {
+            let opened =
+                open_registered_config_with(registry, prefix, Origin::Prefix, Project::read_fenced);
+            let entry = match opened {
                 Ok(project) => EntryState::Read(Box::new(project)),
                 Err(error) => EntryState::Error(format!("{}: {error}", dir.display())),
             };
@@ -138,7 +142,7 @@ impl Catalogue {
                             canonical.display()
                         ))
                     }
-                    Ok(_) => match Project::open(path) {
+                    Ok(_) => match Project::read_fenced(path) {
                         Ok(project) if project.prefix == prefix => {
                             EntryState::Read(Box::new(project))
                         }

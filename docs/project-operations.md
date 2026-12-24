@@ -84,7 +84,32 @@ the committed identity differs, and `unknown` without a snapshot or accessible
 root, or when git fails. Git failures also warn. Resolve reads configs and
 registry metadata only: it never reads task records, writes or takes mutation
 locks. Without `--freshness`, it runs no git except the existing fallback for an
-unregistered path.
+unregistered path. An attachment write that a stopped command left behind stays as it
+is until a command works on that project's records.
+
+### Resolving a prefix to its checkout
+
+A prefix named as an argument or through `--stdin` also says where the project's code
+is on this host. Rows for `--all`, ids and paths do not carry these fields.
+
+| Project on this host | `checkout` | Also |
+| --- | --- | --- |
+| Registered, config readable | the config's code checkout (the overlay's target for a linked project) | |
+| Registered as detached, records directory does not exist | the registered root | `entry_error` |
+| Registered in-tree or linked, root does not exist | none | `missing: true`, `entry_error` |
+| Not registered, records moved to another host | the [records route](configuration.md#single-host-records-routing)'s checkout | `routed: {prefix, records_host}` |
+| Not registered or routed | none | |
+| Registered, anything else wrong, such as a registration left behind after its records moved | none | `entry_error` |
+
+`status` is unchanged, so a routed row is still `unregistered`. `routed.prefix` is the
+canonical prefix when the input is an alias. A `checkout` need not exist: the config or
+route is the authority for where it belongs. To use the answer, take `checkout` when it
+is set, treat `missing: true` as absent at `root` and `unregistered` as unknown here,
+and treat anything else as an error to repair.
+
+No `checkout` is in a retired records root or reaches one through a symlink. A config
+that declares one gives its own row `entry_error` instead of `entry`, for `--all` too.
+A records route that names one is invalid and fails the command.
 
 ## Taking up synced records
 

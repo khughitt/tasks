@@ -89,6 +89,12 @@ and symlinked ancestors. Resolve reads no task records and never writes or locks
 git runs only for requested freshness or the existing
 unregistered-path fallback.
 
+To find a project's code, run `tasks resolve <prefix>` and take `checkout`. It answers
+from any directory, also for a project whose records are on another host (`routed` names
+that host). `missing: true` means the registered `root` is not on this host. A
+`resolved` row with neither is a broken registration: report its `entry_error`. See
+[resolving a prefix](../../docs/project-operations.md#resolving-a-prefix-to-its-checkout).
+
 `tasks notices` prints what this host must run to take up its records stores: one
 row per unregistered entry whose checkout is here (`kind: unregistered`, with the exact
 `tasks init`) and per rename another host made (`kind: unadopted_rename`, with the
