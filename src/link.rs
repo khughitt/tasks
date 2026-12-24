@@ -338,7 +338,7 @@ fn obstruction(marker: &Path, empty: &std::io::Result<bool>) -> String {
     }
 }
 
-/// docs/task-model.md step 2: the project registered at `tree`'s main checkout (compared
+/// The project registered at `tree`'s main checkout (docs/project-operations.md; compared
 /// canonically), when `[records]` pairs it, opened from its records directory with
 /// `worktree` set to `tree`'s top level. A registered root that holds a config is an
 /// in-tree project reached from a worktree without the file, `Ok(None)` as before; one
@@ -471,7 +471,7 @@ fn linked_project(registry: &Registry, tree: &GitTree, checking: bool) -> Result
     }
 }
 
-/// Linked-checkouts decision 5 and : the repository holding `tree` keeps our records
+/// The repository holding `tree` keeps our records
 /// when a registered project's config directory (`scope::config_dir`: a detached
 /// project's records directory, else its root) is in it (the same common git directory),
 /// or its top level holds a `tasks/.config.toml` tracked in `HEAD` as a regular file. Only

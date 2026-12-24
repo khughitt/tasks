@@ -65,9 +65,12 @@ The [session hook subscribers](hooks.md) report held claims at Stop and register
 halts at SessionStart without changing claims or task records. Their replies carry
 recovery guidance; native route qualification and activation remain separate.
 
-The owner uses `done`, `drop` or `park` to release. Parking does not change task
-status. Its required next step is an action, with `--waiting-on user|agent` and
-optional fixed-list reason: review, decision, approval, environment, dependency,
+The owner uses `done`, `drop`, `shelve` or `park` to release. The first three also
+clear this host's park and escalation, so none needs a park afterwards; `park`
+refuses a shelved task.
+
+Parking does not change task status. Its required next step is an action, with
+`--waiting-on user|agent` and optional fixed-list reason: review, decision, approval, environment, dependency,
 session, capability or quiet. Parking `--waiting-on user` with `--reason review`,
 `decision`, or `approval` requires linking an open named decision (`--decision
 <uuid>`) or opening one inline (`--decision-kind`, `--decision-origin`,

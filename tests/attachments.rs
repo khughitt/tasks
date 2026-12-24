@@ -341,6 +341,86 @@ fn attach_transaction_eligibility_recovers_before_reading_paths() {
     assert_eq!(std::fs::read(dir.join(path)).unwrap(), b"report");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn attach_transaction_resolve_leaves_a_pending_attachment_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    fn tree(dir: &Path, found: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                tree(&path, found);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut env = TestEnv::new();
+    let dir = env.init("dot");
+    let other = env.init("other");
+    let id = id_of(env.json(&dir, &["add", "T"]));
+    write(&dir.join("report.md"), b"report");
+    env.cmd(&dir)
+        .env("TASKS_ATTACH_STOP_AFTER", "saved")
+        .args(["attach", &id, "report.md"])
+        .assert()
+        .code(86);
+    let journals = env.home.path().join(".local/state/tasks/attach");
+    let snapshot = || {
+        let mut found = std::collections::BTreeMap::new();
+        tree(&dir, &mut found);
+        tree(&journals, &mut found);
+        found
+    };
+    let before = snapshot();
+    assert!(before.keys().any(|path| path.starts_with(&journals)));
+
+    // A read of the record would fail and show as the row's entry_error.
+    let record = dir.join(format!("tasks/{id}.md"));
+    let mode = std::fs::metadata(&record).unwrap().permissions();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let answers = [
+        env.json(&other, &["resolve", "dot", "other"]),
+        env.json(&other, &["resolve", "--all"]),
+        serde_json::from_slice(
+            &env.cmd(&other)
+                .args(["resolve", "--stdin"])
+                .write_stdin("other\ndot\n")
+                .assert()
+                .success()
+                .get_output()
+                .stdout,
+        )
+        .unwrap(),
+    ];
+    std::fs::set_permissions(&record, mode).unwrap();
+    for answer in answers {
+        assert_eq!(answer["warnings"], serde_json::json!([]), "{answer}");
+        for row in answer["results"].as_array().unwrap() {
+            assert!(row["entry"].is_object(), "{row}");
+        }
+    }
+    assert_eq!(snapshot(), before);
+
+    // `notices` rereads the config behind a registration that no longer matches it.
+    let registry = env.home.path().join(".config/tasks/projects.toml");
+    let registered = std::fs::read_to_string(&registry).unwrap();
+    let renamed = registered.replace("dot = ", "dox = ");
+    assert_ne!(renamed, registered);
+    std::fs::write(&registry, renamed).unwrap();
+    env.json(&other, &["notices"]);
+    assert_eq!(snapshot(), before);
+    std::fs::write(&registry, registered).unwrap();
+
+    let shown = env.json(&dir, &["show", &id]);
+    assert_eq!(shown["files"][0]["name"], "report.md", "{shown}");
+    assert_eq!(
+        std::fs::read(dir.join(format!("tasks/files/{id}/report.md"))).unwrap(),
+        b"report"
+    );
+    assert!(!snapshot().keys().any(|path| path.starts_with(&journals)));
+}
+
 #[test]
 fn attach_snapshot_in_flight_show_keeps_its_ledger_and_files_together() {
     let mut env = TestEnv::new();
@@ -1527,7 +1607,7 @@ fn rename_resumes_between_the_file_write_and_the_directory_move() {
     let mut env = TestEnv::new();
     let (dir, with, without) = committed_project(&mut env);
     // Entries are processed sorted by hex; find `with`'s index so `file:<index>`
-    // stops right after its destination.md is written.
+    // stops right after its destination .md is written.
     let index = if hex(&with) < hex(&without) { 0 } else { 1 };
     stop_after(&env, &dir, &format!("file:{index}"));
     assert!(
@@ -2289,6 +2369,88 @@ fn blob_cmd(env: &TestEnv, dir: &Path, fake_dir: &Path) -> assert_cmd::Command {
     cmd.env("TASKS_RCLONE_BIN", script);
     cmd.env("FAKE_RCLONE_DIR", fake_dir);
     cmd
+}
+
+/// rclone's answer when the configured remote's own directory does not exist.
+fn missing_store_directory(stderr: &str) -> serde_json::Value {
+    serde_json::json!({
+        "config": { "tasks-crypt": { "type": "crypt", "remote": "gdrive:prefix/blobs" } },
+        "about_queue": [{ "free": 999_999_999 }],
+        "list_override": { "code": 3, "stderr": stderr }
+    })
+}
+
+#[test]
+fn blob_missing_store_directory_names_the_provisioning_command() {
+    let (env, dir, _cache_dir, fake_dir) =
+        setup_blob_env(32, 1000, serde_json::json!([{ "free": 999_999_999 }]));
+    let id = id_of(env.json(&dir, &["add", "Fresh remote"]));
+    let source = write(&dir.join("scratch/big.bin"), &[0x41u8; 64]);
+    let state = fake_dir.join("state.json");
+    let provisioned = std::fs::read(&state).unwrap();
+    let attach = || {
+        blob_cmd(&env, &dir, &fake_dir)
+            .args(["attach", &id, source.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let detail_of = |out: &std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        error["error"]["detail"].as_str().unwrap().to_string()
+    };
+
+    let missing = missing_store_directory("ERROR : error listing: directory not found");
+    std::fs::write(&state, missing.to_string()).unwrap();
+    let detail = detail_of(&attach());
+    assert!(detail.contains("stage=remote_verify_failed"), "{detail}");
+    assert!(
+        detail.contains("remote store directory not found: tasks-crypt:blobs"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("`rclone mkdir tasks-crypt:blobs`"),
+        "{detail}"
+    );
+    assert!(!detail.contains("remote unavailable"), "{detail}");
+    let calls = std::fs::read_to_string(fake_dir.join("calls.jsonl")).unwrap();
+    assert!(
+        !calls.contains("mkdir"),
+        "never created implicitly: {calls}"
+    );
+    assert!(!calls.contains("rcat"), "nothing uploaded: {calls}");
+
+    // An authentication failure keeps its own class whatever the exit code.
+    let auth = missing_store_directory("401 Unauthorized");
+    std::fs::write(&state, auth.to_string()).unwrap();
+    let detail = detail_of(&attach());
+    assert!(detail.contains("remote authentication failure"), "{detail}");
+
+    // Any other listing failure is still remote unavailability.
+    let mut offline = missing_store_directory("dial tcp: no route to host");
+    offline["list_override"]["code"] = serde_json::json!(1);
+    std::fs::write(&state, offline.to_string()).unwrap();
+    let detail = detail_of(&attach());
+    assert!(detail.contains("remote unavailable"), "{detail}");
+
+    std::fs::write(&state, provisioned).unwrap();
+    assert!(attach().status.success());
+
+    // A probe reports the same reason instead of calling the blob missing.
+    std::fs::write(&state, missing.to_string()).unwrap();
+    let out = blob_cmd(&env, &dir, &fake_dir)
+        .args(["blob", "check", &id, "big.bin"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["remote_state"], "unknown", "{report}");
+    assert!(
+        report["remote_detail"]
+            .as_str()
+            .unwrap()
+            .contains("rclone mkdir"),
+        "{report}"
+    );
 }
 
 fn set_noisy_cat_auth_failure(fake_dir: &Path, diagnostic: &str) {

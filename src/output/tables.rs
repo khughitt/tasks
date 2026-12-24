@@ -688,7 +688,8 @@ pub(super) fn tree(o: &TreeOut, painter: &Painter, layout: &crate::table::Layout
     for node in &o.nodes {
         let grouped = match o.layout {
             TreeLayout::Ordinary => is_grouped_root(node),
-            TreeLayout::Filtered => node.summary.goal || node.summary.lane,
+            // Focus ranks standalone roots alongside goals, just like siblings below them.
+            TreeLayout::Filtered => o.focus.is_some() || node.summary.goal || node.summary.lane,
         };
         let section = if grouped { &mut rows } else { &mut ungrouped };
         tree_rows(
@@ -853,6 +854,7 @@ pub(super) mod tests {
     pub(in super::super) fn row(id: &str, parallel: bool) -> TaskSummary {
         TaskSummary {
             ranking: None,
+            focus: None,
             actions: None,
             id: id.into(),
             title: format!("title {id}"),
@@ -1115,6 +1117,7 @@ pub(super) mod tests {
         // `--all-projects` mixes prefixes, so ids differ in length; the id column must
         // be as wide as the longest one, or every later column shifts per row.
         let out = Output::List(ListOut {
+            focus: None,
             sample: None,
             tasks: vec![row("forge-0e720e", false), row("nrp-8e8fde", false)],
             halts: vec![],
@@ -1597,6 +1600,7 @@ pub(super) mod tests {
     fn tree_text(nodes: Vec<TreeNode>, painter: &Painter, width: Option<usize>) -> String {
         tree(
             &TreeOut {
+                focus: None,
                 layout: TreeLayout::Ordinary,
                 nodes,
                 warnings: vec![],

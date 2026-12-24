@@ -26,7 +26,7 @@ pub struct CheckoutScan {
 }
 
 impl CheckoutScan {
-    /// The linked projects, or the first failure, naming its project (: errors stay
+    /// The linked projects, or the first failure, naming its project (errors stay
     /// errors for every caller that opens a project).
     pub fn strict(self) -> crate::error::Result<Vec<Linked>> {
         match self.failed.into_iter().next() {
@@ -56,12 +56,17 @@ pub(crate) fn scan_checkouts_for_check(registry: &crate::registry::Registry) -> 
     scan_with(registry, None, true)
 }
 
+/// Reads configs only: a scan leaves another project's stopped attachment write alone.
 fn scan_with(
     registry: &crate::registry::Registry,
     declared_except: Option<&str>,
     checking: bool,
 ) -> CheckoutScan {
-    use crate::scope::{Origin, Registered, open_registered, open_registered_declared};
+    use crate::repo::Project;
+    use crate::scope::{
+        Origin, Registered, check_predecessor_pairing, open_registered_config_with,
+        open_registered_declared,
+    };
     let mut scan = CheckoutScan::default();
     for prefix in registry.projects.keys() {
         if declared_except == Some(prefix.as_str()) {
@@ -70,17 +75,23 @@ fn scan_with(
         let opened = crate::scope::is_reachable(registry, prefix).and_then(|reachable| {
             reachable
                 .then(|| match declared_except {
-                    None if checking => {
-                        crate::scope::open_registered_config(registry, prefix, Origin::Prefix)
+                    None => {
+                        open_registered_config_with(registry, prefix, Origin::Prefix, Project::read)
+                            .and_then(|project| {
+                                if !checking {
+                                    check_predecessor_pairing(registry, &project)?;
+                                }
+                                Ok(project)
+                            })
                     }
-                    None => open_registered(registry, prefix, Origin::Prefix),
-                    Some(_) => open_registered_declared(registry, prefix, Origin::Prefix).map(
-                        |registered| match registered {
-                            Registered::Paired(project) | Registered::Mismatched(project) => {
-                                project
-                            }
-                        },
-                    ),
+                    Some(_) => {
+                        open_registered_declared(registry, prefix, Origin::Prefix, Project::read)
+                            .map(|registered| match registered {
+                                Registered::Paired(project) | Registered::Mismatched(project) => {
+                                    project
+                                }
+                            })
+                    }
                 })
                 .transpose()
         });
@@ -156,7 +167,7 @@ impl Locations {
             .sort_by(|a, b| (&a.until, &a.root).cmp(&(&b.until, &b.root)));
     }
 
-    /// The adoption merge : the union of both `former` lists. The storage record
+    /// The adoption merge: the union of both `former` lists. The storage record
     /// starts empty: neither table's record describes the checkout's root, and
     /// `Registry::note_root_change` refreshes it from the live link. The displaced
     /// table's record travels separately, in `Displaced`.
@@ -168,7 +179,7 @@ impl Locations {
         self
     }
 
-    /// What load validation refuses , or `None`.
+    /// What load validation refuses, or `None`.
     pub fn problem(&self) -> Option<String> {
         let absolute = |what: &str, path: &std::path::Path| {
             (!path.is_absolute())
@@ -488,7 +499,7 @@ pub enum Answer {
     Unregistered,
 }
 
-/// Every registered project's locations on this host , built once per call.
+/// Every registered project's locations on this host, built once per call.
 pub struct Index {
     locations: Vec<Location>,
     colors: BTreeMap<String, crate::palette::Rgb>,
@@ -654,7 +665,7 @@ impl Index {
         })
     }
 
-    ///  step 5: map an existing path into its main checkout, keeping its offset in
+    /// Map an existing path into its main checkout, keeping its offset in
     /// the worktree, and match again.
     fn through_git(&self, path: &Path, warnings: &mut Vec<String>) -> Option<Answer> {
         let dir = if path.is_dir() { path } else { path.parent()? };

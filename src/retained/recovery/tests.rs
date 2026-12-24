@@ -157,3 +157,36 @@ fn migration_wrong_repository() {
     p.checkout = wrong.path().into();
     assert!(select(&p, &TaskId::parse("sci-123456").unwrap(), &old).is_err());
 }
+
+#[test]
+fn migration_selection_batches_ancestry() {
+    if isolated("retained::recovery::tests::migration_selection_batches_ancestry") {
+        return;
+    }
+    let (_source, destination, p, _old, current) = paired_fixture();
+    let id = TaskId::parse("sci-123456").unwrap();
+    let mut later = current.clone();
+    std::fs::write(destination.path().join("later"), "1").unwrap();
+    git(destination.path(), &["add", "later"]);
+    git(destination.path(), &["commit", "-qm", "later"]);
+    later.commit = git(destination.path(), &["rev-parse", "HEAD"]);
+    let p = read::start_batched(&p).unwrap();
+    select(&p, &id, &current).unwrap().unwrap();
+    let trace = std::env::var_os("GIT_TRACE2_EVENT").unwrap();
+    let before = std::fs::read(&trace).unwrap();
+    for basis in [&current, &later, &current, &later] {
+        select(&p, &id, basis).unwrap().unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&trace).unwrap(),
+        before,
+        "a validated boundary answers later selections from the session"
+    );
+
+    let mut foreign = current.clone();
+    foreign.commit = git(destination.path(), &["rev-parse", "HEAD^{tree}"]);
+    assert!(select(&p, &id, &foreign).is_err());
+    foreign.commit = current.commit.clone();
+    foreign.retained_ref = "refs/heads/missing".into();
+    assert!(select(&p, &id, &foreign).is_err());
+}

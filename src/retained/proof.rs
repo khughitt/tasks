@@ -1,6 +1,13 @@
 use super::{basis, model::*, publish, reconcile, state, verify};
-use crate::{error::Result, model::TaskId, repo::Project};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::{
+    error::Result,
+    model::{Note, Task, TaskId},
+    repo::Project,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 // Keep the caller's verified pairing throughout a proof walk, including adoption before
 // this host has persisted the old-prefix alias. No registry state is changed here.
@@ -99,6 +106,33 @@ pub(crate) fn project_for(project: &Project, task: &str) -> Result<Project> {
 #[cfg(test)]
 thread_local! { pub(crate) static HISTORY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+/// Note histories proven during one walk, by the records directory and task they belong to.
+#[derive(Default)]
+pub(super) struct Proven(BTreeMap<(PathBuf, TaskId), Vec<Vec<Note>>>);
+impl Proven {
+    pub fn add(&mut self, records: &Path, task: Task) {
+        self.0
+            .entry((records.to_path_buf(), task.id))
+            .or_default()
+            .push(task.notes);
+    }
+    /// Whether an earlier proof already ran every check `task` needs. A note's checks read
+    /// only the notes up to it, so a snapshot that is an exact prefix of a proven one adds
+    /// none. A `reconcile_ready` note is the exception: its manifests are checked against
+    /// the ledger of the whole snapshot, so a snapshot holding one is proven on its own.
+    pub fn covers(&self, records: &Path, task: &Task) -> bool {
+        self.0
+            .get(&(records.to_path_buf(), task.id.clone()))
+            .is_some_and(|proven| proven.iter().any(|notes| notes.starts_with(&task.notes)))
+            && !task.notes.iter().any(|note| {
+                note.text
+                    .strip_prefix("retention operation: ")
+                    .and_then(|raw| decode_operation(raw).ok())
+                    .is_some_and(|note| matches!(note.outputs, PhaseOutputs::Ready(_)))
+            })
+    }
+}
+
 // Validate immutable metadata only; current payloads and working attachment files are irrelevant.
 pub fn validate_history(
     project: &Project,
@@ -111,6 +145,7 @@ pub fn validate_history(
     let resolver = Resolver::new(project);
     let mut pending = vec![(project.clone(), pinned.clone())];
     let mut seen = BTreeSet::new();
+    let mut proven = Proven::default();
     let mut metrics = verify::Metrics::default();
     while let Some((project, pinned)) = pending.pop() {
         if !seen.insert((
@@ -118,7 +153,8 @@ pub fn validate_history(
             pinned.basis.commit.clone(),
             pinned.basis.task_path.clone(),
             pinned.basis.retained_ref.clone(),
-        )) {
+        )) || proven.covers(&project.records, &pinned.task)
+        {
             continue;
         }
         super::recovery::operation_epochs(&project, &pinned.task)?;
@@ -274,6 +310,7 @@ pub fn validate_history(
                 pending.push((p, target));
             }
         }
+        proven.add(&project.records, pinned.task);
     }
     Ok(())
 }

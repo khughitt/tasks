@@ -1,5 +1,5 @@
-//! `tasks goals`: the goals the user asked for, across projects (records spec
-//! docs/user-guide.md). Every number counts the goal's members, read through the registry
+//! `tasks goals`: the goals the user asked for, across projects
+//! (docs/user-guide.md). Every number counts the goal's members, read through the registry
 //! whatever the scope, so narrowing never changes a row (docs/task-model.md).
 
 use super::ReadCtx;

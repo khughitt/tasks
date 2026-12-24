@@ -2,7 +2,7 @@
 # Full suite: `just test`. Gates: checks at pre-commit, check + suite at pre-push.
 # Hooks time mandatory hygiene once; broad children record their own policy decisions.
 # Leaf recipes run through tools/tt (source: ops bin/tt); compositions are untimed.
-# Design: ops docs/specs/2026-09-28-test-ci-act-design.md.
+# Reference: ops docs/tooling.md, docs/test-execution-policy.md.
 
 set quiet
 set positional-arguments
@@ -25,8 +25,11 @@ tt := "python3 tools/tt"
 test_env := "ceiling=$(realpath -e -- \"${TMPDIR:-/tmp}\") && GIT_CEILING_DIRECTORIES=$ceiling RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}"
 fast_cmd := test_env + " cargo test --no-fail-fast"
 test_cmd := test_env + " cargo test --no-fail-fast -- --include-ignored"
-check_hygiene_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check"
-ci_hygiene_cmd := "python3 tools/ops-check && python3 tools/ops-docs check"
+# Every tasks session loads the skill entry, so its size is bounded.
+skill_entry_max_bytes := "25000"
+skill_size_cmd := "size=$(wc -c < skills/tasks/SKILL.md) && if [ $size -gt " + skill_entry_max_bytes + " ]; then echo \"skills/tasks/SKILL.md is $size bytes, over its limit of " + skill_entry_max_bytes + "; move a passage to a file its read-on-trigger table names\" >&2; exit 1; fi"
+check_hygiene_cmd := skill_size_cmd + " && python3 tools/ops-check && python3 tools/ops-docs check && tasks check"
+ci_hygiene_cmd := skill_size_cmd + " && python3 tools/ops-check && python3 tools/ops-docs check"
 check_code_cmd := "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
 
 # README and design documents stay on the full check; only the agent guide skips Rust checks.
@@ -82,7 +85,7 @@ gate: check test
 
 # Regenerate the identity regions in README.md and AGENTS.md from identity.toml. The only
 # thing that edits those regions; `check` refuses a commit while they are out of date.
-# Design: ops docs/specs/2026-09-22-project-guides-design.md §5.
+# Reference: ops docs/project-guides.md, Checks and maintenance.
 docs:
     {{tt}} docs -- python3 tools/ops-docs write
 

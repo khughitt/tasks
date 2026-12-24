@@ -736,3 +736,14 @@ pub struct Task {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
 }
+
+impl Task {
+    /// First structural creation in logical history, including archived notes.
+    pub(crate) fn creation_note_index(&self) -> Option<usize> {
+        self.notes.iter().position(|note| {
+            note.at == self.created
+                && note.text == "created"
+                && matches!(note.by.as_str(), "add" | "feedback")
+        })
+    }
+}

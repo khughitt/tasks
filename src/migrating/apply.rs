@@ -1,5 +1,5 @@
-//! The apply phases G2-G10 (docs/project-operations.md). Each phase is idempotent as the protocol table
-//! says, so a resume from the phase the classifier names writes the same bytes. Nothing is
+//! The apply phases G2-G10 (docs/project-operations.md). Each phase is idempotent,
+//! so a resume from the phase the classifier names writes the same bytes. Nothing is
 //! committed before G9, which commits every path the run owns (one commit per git working
 //! tree) and checks that each is clean; G10 removes the journal only after that.
 
@@ -153,7 +153,7 @@ fn read_record(project: &Project, id: &TaskId) -> Result<RecordRead> {
     Ok(RecordRead::Present(Box::new(physical.assemble(inline))))
 }
 
-/// The paths a run of this list owns, derived without its journal (docs/project-operations.md "Commits"):
+/// The paths a run of this list owns, derived without its journal (docs/project-operations.md):
 /// every listed record, and for each carried tombstone its new record and, on both sides,
 /// each attachment file it moved out or retains. Same layout as
 /// `MigrationJournal::owned_paths`.
@@ -194,7 +194,7 @@ fn completion_paths(
     owned
 }
 
-/// What `classify_without_journal` reads (docs/project-operations.md without a journal): each listed
+/// What `classify_without_journal` reads (docs/project-operations.md): each listed
 /// record and the successor record its tombstone names, the source state of every
 /// attachment the tombstone moved out or retains, this host's source store entries, the
 /// successor records that carry the list's sha256, and, once any record carries it, the

@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use time::OffsetDateTime;
 
-///.
+/// What an open, unshelved lane can do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LaneState {
@@ -150,7 +150,7 @@ enum Cause {
     Other,
 }
 
-/// 's `LaneRow`.
+/// One lane as `tasks lanes` and `prime` report it.
 #[derive(Clone, Serialize)]
 pub struct LaneRow {
     pub lane: TaskSummary,
@@ -194,7 +194,7 @@ pub struct Inputs<'a> {
     pub now: OffsetDateTime,
 }
 
-/// : every open, unshelved lane in scope, in ready order. Earlier lanes win
+/// Every open, unshelved lane in scope, in ready order. Earlier lanes win
 /// contested exclusive needs, because lane order is the person's ranking.
 pub fn build(inputs: &Inputs) -> Vec<LaneRow> {
     let mut lanes: Vec<&Task> = inputs
@@ -210,7 +210,7 @@ pub fn build(inputs: &Inputs) -> Vec<LaneRow> {
         .collect()
 }
 
-/// : the first paragraph of the body, after leading blank and heading lines, up to
+/// The first paragraph of the body, after leading blank and heading lines, up to
 /// the next blank line. Its lines join with a space, so the guidance is one line.
 pub fn guidance(body: &str) -> Option<String> {
     let paragraph: Vec<&str> = body
@@ -233,7 +233,7 @@ fn is_heading(line: &str) -> bool {
             .is_none_or(char::is_whitespace)
 }
 
-///  step 4: open and unshelved, or a `done` recurrence between occurrences, which
+/// Whether a descendant counts as live work: open and unshelved, or a `done` recurrence between occurrences, which
 /// `ready` offers again once due. A dropped record keeps its cadence but never returns.
 fn is_live(task: &Task) -> bool {
     crate::hierarchy::is_active(task) || (task.status == Status::Done && task.every.is_some())
@@ -392,7 +392,7 @@ fn row(inputs: &Inputs, lane: &Task, picked: &mut BTreeMap<String, TaskId>) -> L
         held: Vec::new(),
         causes: Causes::default(),
     };
-    // : a paused lane lists its active work and nothing else.
+    // A paused lane lists its active work and nothing else.
     if lane.status == Status::Blocked {
         return out;
     }
@@ -438,7 +438,7 @@ fn row(inputs: &Inputs, lane: &Task, picked: &mut BTreeMap<String, TaskId>) -> L
     out
 }
 
-///  step 3: the first exclusive need of `step` held by another session's live claim,
+/// The first exclusive need of `step` held by another session's live claim,
 /// else by an earlier lane's pick. Exclusive names are matched host-wide.
 fn held_by(inputs: &Inputs, step: &Task, picked: &BTreeMap<String, TaskId>) -> Option<HeldStep> {
     let vocabulary = inputs.vocabularies.get(step.id.prefix.as_str())?;

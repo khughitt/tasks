@@ -206,6 +206,7 @@ mod tests {
     #[test]
     fn theme_gates_cover_dates_and_priorities() {
         let list = Output::List(ListOut {
+            focus: None,
             sample: None,
             tasks: vec![],
             halts: vec![],

@@ -1,5 +1,5 @@
 //! Who a drop or close releases, which shelves it wakes, and who depends on a carried task
-//! (docs/project-operations.md "Dropped and closed tasks: who they release", `inbound`/`woken`). Read
+//! (docs/project-operations.md; `inbound` and `woken` in the output). Read
 //! across every reachable registered project, retired ones included, as `move`'s inbound
 //! dependents are; a project that cannot be read is named, never guessed at.
 

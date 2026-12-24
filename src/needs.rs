@@ -47,7 +47,7 @@ fn declared_list(vocab: &Vocabulary) -> String {
     }
 }
 
-/// Every name must be declared (docs/user-guide.md on write). The first that is not fails
+/// Every name written must be declared (docs/user-guide.md). The first that is not fails
 /// `unknown_need`, naming what the project does declare.
 pub fn require_declared(vocab: &Vocabulary, names: &[String]) -> Result<()> {
     match names.iter().find(|name| !vocab.contains_key(*name)) {

@@ -1,8 +1,9 @@
 # Task model
 
 Type: data model; document types 1.
-The persisted task format and collection query model are currently unversioned;
-note-archive descriptors accept version 1. Related contracts are the
+Persisted task records accept formats 1 (no `format` key), 2 and 3; the collection
+query model is currently unversioned; note-archive descriptors accept version 1.
+Related contracts are the
 [user guide](user-guide.md), [queries](queries.md),
 [pretty output](pretty-output.md), [task lifetimes](decay.md), [configuration](configuration.md),
 [ownership](ownership.md), [project operations](project-operations.md),
@@ -12,10 +13,12 @@ note-archive descriptors accept version 1. Related contracts are the
 This reference defines both the persisted and logical single-record contract
 (`tasks/<id>.md`) and the scoped collection model over checkouts, relations,
 time and host-local claims. Records are Markdown with strict frontmatter, body,
-references and append-only notes. Because the task file format has no explicit
-version field, new keys require reader rollout before they sync: older parsers
-reject unknown keys. Versioned note-archive descriptors, multipart catalogs and
-retained records have their own contracts.
+references, decision entries and append-only notes. A record without a `format` key
+is format 1; formats 2 and 3 declare themselves, and a reader refuses a newer format
+as `unsupported_record_version`. A key added without raising the format still needs
+reader rollout before it syncs, because older parsers reject unknown keys. Versioned
+note-archive descriptors, multipart catalogs and retained records have their own
+contracts.
 
 ## Record and collection levels
 
@@ -164,7 +167,7 @@ optional booleans false, and other optional values absent.
 | Field | Value and meaning |
 | --- | --- |
 | `format` | Optional record format integer (`>= 2`); absent means format 1. Format 2 adds `open_decisions` and `## Entries`, forbids physical `awaiting_user`, and is read alongside format-1 records. Format 3 (the titles format) also admits `long_title` and `tldr`. Writing either key promotes the record: a format-1 record is first upgraded to format 2, which refuses a body holding a literal `## Entries` line and a legacy `awaiting_user: true` wait, then raised to format 3; the format never decreases. Future formats (`> 3`) fail direct targeted reads/writes with `unsupported_record_version` and are skipped with warnings during scans. |
-| `open_decisions` | Format-2-only list of open decision entry UUIDv4s (`[]` when none are open); maintained in sync with `## Entries` resolutions. |
+| `open_decisions` | Format 2 and later: list of open decision entry UUIDv4s (`[]` when none are open); maintained in sync with `## Entries` resolutions. |
 | `id`, `title` | Immutable canonical id and nonempty single-line title. `add`, `feedback` and `edit --title` accept up to 48 display cells. Existing longer titles remain readable. The title is also the heading a lane or goal shows. |
 | `long_title` | Format-3 only: the full sentence a concise title was shortened from, kept for the record and for matching (sourced add, feedback recurrence, search). One line, no limit; pretty views never print it. |
 | `tldr` | Format-3 only: one line, at most 160 display cells, saying what the task is about; `show` prints it under the title; pretty `goals` leaves it out. |
@@ -195,12 +198,32 @@ optional booleans false, and other optional values absent.
 
 The body follows the frontmatter. Exact lines `## References`, `## Notes` and
 (in format 2+) `## Entries` are reserved delimiters and cannot occur in body
-text. There is at most one of each, in order (`## References`, `## Notes`,
-`## Entries`), references contain only their entry bullets, and `## Entries`
-contains one strict RFC 8259 JSON object per line (no duplicate object keys at
-any depth) for durable `decision` (`drop`, `suggestion`, `question`, `approval`)
-and `resolution` (`accept`, `decline`, `reply`, `withdraw`) entries. Format-2
-records never store physical `awaiting_user`; read projections derive
+text. There is at most one of each, in the order `## References`, `## Entries`,
+`## Notes`; any other order fails parsing. References contain only their entry
+bullets. Each `## Entries` line is `<id> <object>`: the entry's lowercase UUIDv4, one
+space and one strict RFC 8259 JSON object (no duplicate object keys at any depth),
+for durable `decision` (`drop`, `suggestion`, `question`, `approval`)
+and `resolution` (`accept`, `decline`, `reply`, `withdraw`) entries. For example:
+
+```text
+## References
+
+- brief (input, required): docs/notes/cache-brief.md
+
+## Entries
+
+3f2b8c1e-5a47-4d09-9c6e-1b7a2f8d4e10 {"type":"decision","at":"2026-11-21T08:00:00Z","by":"main","subject":{"repo":"records","path":"docs/plans/p.md","commit":"0123456789abcdef0123456789abcdef01234567"},"data":{"kind":"approval","origin":"workflow","text":"Approve the plan?"}}
+
+## Notes
+
+- 2026-11-21T08:00:00Z (main): opened the plan approval
+```
+
+While that decision is unresolved, the frontmatter lists it as
+`open_decisions: [3f2b8c1e-5a47-4d09-9c6e-1b7a2f8d4e10]`; a mismatch between the two
+fails parsing.
+
+Records in format 2 and later never store physical `awaiting_user`; read projections derive
 `awaiting_user: true` when any open decision exists on an open task.
 The serializer's first structural newline and trailing serialization whitespace
 are not body content; other leading whitespace is retained.
@@ -486,6 +509,13 @@ not add other provenance source strings to this format.
 ### Agent and model stamps
 
 Creation can stamp `--agent`/`TASKS_AGENT`; completion can stamp `TASKS_MODEL`.
+A producer writes the agent value as `<harness>[/<model>[@<effort>]]`, the grammar
+relay defines in its `docs/adapters.md` (Model resolution):
+`codex/gpt-6.1-sol@high` with a recorded effort, `agy/gemini-3.8-flash-tiered`
+without one, and bare `agy` when the model could not be verified. This is a
+convention for producers; `tasks` requires one nonempty line and never interprets
+either value.
+
 Inside a Codex tool call (`CODEX_THREAD_ID` set and nonempty, with no explicit
 `--agent`), `tasks` asks `relay model --harness codex --json` once per process
 (2 s deadline, 64 KiB stdout cap, stderr discarded) instead of trusting

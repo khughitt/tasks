@@ -35,7 +35,7 @@ Project identity colors are assigned by an optional top-level `color = "#RRGGBB"
 invalid values fail with a typed config error. Change the value to recolor or remove the
 key to restore existing styling. Init/reinitialization and prefix rename preserve it.
 Pretty output paints a project's name in that RGB: prefixes in
-`projects`, `groups` and `where`; task ids and titles in table views (including `goals`), and in `show`/`next`
+`projects`, `groups`, `where`, `prime` and `resolve`; task ids and titles in table views (including `goals`), and in `show`/`next`
 (the overview line included) by the project each id belongs to. IDs use a fixed shade
 mixed 30% toward white from the project color (with bold added on goal IDs in `prime`
 and `tree` pretty views, or bold alone without a project color; tree guide segments step
@@ -88,6 +88,12 @@ known records store add `records_store`, including the store root, missing suffi
 and symlinked ancestors. Resolve reads no task records and never writes or locks;
 git runs only for requested freshness or the existing
 unregistered-path fallback.
+
+To find a project's code, run `tasks resolve <prefix>` and take `checkout`. It answers
+from any directory, also for a project whose records are on another host (`routed` names
+that host). `missing: true` means the registered `root` is not on this host. A
+`resolved` row with neither is a broken registration: report its `entry_error`. See
+[resolving a prefix](../../docs/project-operations.md#resolving-a-prefix-to-its-checkout).
 
 `tasks notices` prints what this host must run to take up its records stores: one
 row per unregistered entry whose checkout is here (`kind: unregistered`, with the exact

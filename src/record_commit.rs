@@ -1,5 +1,5 @@
-//! Commits the files a tasks command wrote (docs/project-operations.md
-//!  and): a plain commit over an index holding nothing else, under a lock every
+//! Commits the files a tasks command wrote (docs/project-operations.md):
+//! a plain commit over an index holding nothing else, under a lock every
 //! tasks writer in the repository shares, unstaging only its own paths when it fails and
 //! reporting whatever it could not put back.
 use crate::claims::MutationLock;

@@ -51,7 +51,7 @@ type ClaimedElsewhere = (Vec<(Project, Vec<Task>)>, Vec<(usize, Task)>);
 
 /// Live claims on tasks this scan does not hold: work started in a checkout whose branch
 /// has not merged. Each is read from the claim's recorded worktree, with that checkout's
-/// scan, the docs/ownership.md resolves a store-only park, so `doing` never drops a
+/// scan, as a store-only park is resolved (docs/ownership.md), so `doing` never drops a
 /// live claim without a word. None is a `ready` or `next` candidate: `start` reads the
 /// local file, so the warning names where to resume instead.
 fn claimed_elsewhere(

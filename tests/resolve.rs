@@ -470,3 +470,164 @@ fn malformed_stdin_line_preserves_valid_neighbors() {
     assert!(rows[1]["detail"].as_str().unwrap().contains("UTF-8"));
     assert_eq!(rows[2]["status"], "unregistered");
 }
+
+/// A project of each layout, registered under `prefix`, with its code checkout.
+struct Layouts {
+    env: TestEnv,
+    base: tempfile::TempDir,
+}
+
+impl Layouts {
+    fn new() -> Self {
+        let layouts = Self {
+            env: TestEnv::new(),
+            base: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(layouts.path("store")).unwrap();
+        git(&layouts.path("store"), &["init", "-q"]);
+        layouts
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.base.path().canonicalize().unwrap().join(name)
+    }
+
+    fn in_tree(&self, prefix: &str) -> PathBuf {
+        let root = self.path(prefix);
+        std::fs::create_dir(&root).unwrap();
+        self.env.json(&root, &["init", "--prefix", prefix]);
+        root
+    }
+
+    /// The code checkout and the records directory.
+    fn detached(&self, prefix: &str) -> (PathBuf, PathBuf) {
+        let root = self.path(prefix);
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        let store = self.path("store");
+        self.env.json(
+            &root,
+            &[
+                "init",
+                "--prefix",
+                prefix,
+                "--records",
+                store.to_str().unwrap(),
+            ],
+        );
+        (root, store.join(prefix))
+    }
+
+    /// The code checkout and the overlay.
+    fn linked(&self, prefix: &str) -> (PathBuf, PathBuf) {
+        let code = self.path(&format!("{prefix}-code"));
+        let overlay = self.path(prefix);
+        std::fs::create_dir(&code).unwrap();
+        std::fs::create_dir(&overlay).unwrap();
+        git(&code, &["init", "-q"]);
+        self.env.json(
+            &overlay,
+            &[
+                "init",
+                "--prefix",
+                prefix,
+                "--checkout",
+                code.to_str().unwrap(),
+            ],
+        );
+        (code, overlay)
+    }
+
+    fn row(&self, input: &str) -> serde_json::Value {
+        resolve(&self.env, self.env.home.path(), &[input]).remove(0)
+    }
+}
+
+fn break_config(records: &Path) {
+    std::fs::write(records.join("tasks/.config.toml"), "prefix = 5\n").unwrap();
+}
+
+#[test]
+fn a_named_prefix_answers_with_its_code_checkout() {
+    let l = Layouts::new();
+    let tree = l.in_tree("tre");
+    let (detached, _) = l.detached("det");
+    let (code, overlay) = l.linked("lnk");
+    let (gone, _) = l.detached("gon");
+    std::fs::remove_dir_all(&gone).unwrap();
+    let (unpaired, records) = l.detached("unp");
+    std::fs::remove_dir_all(&records).unwrap();
+
+    for (prefix, checkout) in [
+        ("tre", &tree),
+        ("det", &detached),
+        ("lnk", &code),
+        ("gon", &gone),
+        ("unp", &unpaired),
+    ] {
+        let row = l.row(prefix);
+        assert_eq!(row["status"], "resolved", "{row}");
+        assert_eq!(row["checkout"], checkout.to_str().unwrap(), "{row}");
+        assert!(row.get("missing").is_none(), "{row}");
+        assert!(row.get("routed").is_none(), "{row}");
+    }
+    assert_eq!(l.row("lnk")["root"], overlay.to_str().unwrap());
+}
+
+#[test]
+fn a_registered_root_that_is_not_here_is_missing() {
+    let l = Layouts::new();
+    std::fs::remove_dir_all(l.in_tree("tre")).unwrap();
+    std::fs::remove_dir_all(l.linked("lnk").1).unwrap();
+    for prefix in ["tre", "lnk"] {
+        let row = l.row(prefix);
+        assert_eq!(row["status"], "resolved", "{row}");
+        assert_eq!(row["missing"], true, "{row}");
+        assert_eq!(row["root"], l.path(prefix).to_str().unwrap(), "{row}");
+        assert!(row.get("checkout").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn a_broken_registration_is_neither_a_checkout_nor_missing() {
+    let l = Layouts::new();
+    // `init` refuses while another registered config is broken, so every break comes last.
+    let (tree, file) = (l.in_tree("tre"), l.in_tree("fil"));
+    let (_, broken) = l.detached("det");
+    let (code, broken_too) = l.detached("dgo");
+    let (_, records_file) = l.detached("dfi");
+    for records in [&tree, &broken, &broken_too] {
+        break_config(records);
+    }
+    std::fs::remove_dir_all(code).unwrap();
+    for path in [&file, &records_file] {
+        std::fs::remove_dir_all(path).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    for prefix in ["tre", "fil", "det", "dgo", "dfi"] {
+        let row = l.row(prefix);
+        assert_eq!(row["status"], "resolved", "{row}");
+        assert!(row["entry_error"].is_string(), "{row}");
+        assert!(row.get("checkout").is_none(), "{row}");
+        assert!(row.get("missing").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn only_a_named_prefix_gets_a_checkout() {
+    let l = Layouts::new();
+    let tree = l.in_tree("tre");
+    std::fs::remove_dir_all(l.in_tree("abs")).unwrap();
+    let id = id_of(l.env.json(&tree, &["add", "Task"]));
+    let all = l.env.json(&tree, &["resolve", "--all"]);
+    let mut rows = all["results"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 2, "{all}");
+    rows.push(l.row(&id));
+    rows.push(l.row(tree.to_str().unwrap()));
+    rows.push(l.row("zzz"));
+    for row in rows {
+        for field in ["checkout", "missing", "routed"] {
+            assert!(row.get(field).is_none(), "{field}: {row}");
+        }
+    }
+}

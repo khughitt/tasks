@@ -1488,6 +1488,205 @@ fn route_enrolled_where_refuses_moved_worktrees_even_without_registration() {
     assert_eq!(receipt["project"]["prefix"], "local");
 }
 
+/// `tasks resolve` output for one input, which must succeed.
+fn resolve_row(env: &TestEnv, dir: &Path, input: &str) -> serde_json::Value {
+    env.json(dir, &["resolve", input])["results"][0].clone()
+}
+
+#[test]
+fn route_resolve_names_the_moved_checkout() {
+    let mut route = RouteFixture::new();
+    let local = route.code.env.init("local");
+    let env = &route.code.env;
+    let source = route.code.source.canonicalize().unwrap();
+    for dir in [env.home.path(), &source] {
+        for input in ["moved", "stale"] {
+            let piped: serde_json::Value = serde_json::from_slice(
+                &env.cmd(dir)
+                    .args(["resolve", "--stdin"])
+                    .write_stdin(format!("{input}\n"))
+                    .assert()
+                    .success()
+                    .get_output()
+                    .stdout,
+            )
+            .unwrap();
+            for row in [resolve_row(env, dir, input), piped["results"][0].clone()] {
+                assert_eq!(
+                    row,
+                    serde_json::json!({
+                        "input": input, "kind": "prefix", "status": "unregistered",
+                        "prefix": input, "checkout": source,
+                        "routed": {"prefix": "moved", "records_host": "records-authority-fixture"},
+                    })
+                );
+            }
+        }
+    }
+    let row = resolve_row(env, &source, "local");
+    assert_eq!(row["checkout"], local.to_str().unwrap(), "{row}");
+    for input in ["unknown", "moved-0123ab", source.to_str().unwrap()] {
+        let row = resolve_row(env, env.home.path(), input);
+        assert_eq!(row["status"], "unregistered", "{row}");
+        assert!(row.get("checkout").is_none(), "{row}");
+        assert!(row.get("routed").is_none(), "{row}");
+    }
+    RouteFixture::denied(env.raw(&source).arg("projects").output().unwrap());
+
+    let all = env.json(env.home.path(), &["resolve", "--all"]);
+    let policy = fs::read_to_string(&route.policy).unwrap();
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    fs::write(
+        &route.policy,
+        policy.replace("records-authority-fixture", host.trim()),
+    )
+    .unwrap();
+    let row = resolve_row(env, env.home.path(), "moved");
+    assert_eq!(
+        row,
+        serde_json::json!({
+            "input": "moved", "kind": "prefix", "status": "unregistered", "prefix": "moved",
+        })
+    );
+    fs::remove_file(&route.policy).unwrap();
+    fs::remove_file(&route.enrollment).unwrap();
+    assert_eq!(all, env.json(env.home.path(), &["resolve", "--all"]));
+}
+
+#[test]
+fn route_resolve_gives_a_stale_registration_no_path() {
+    let route = RouteFixture::new();
+    let env = &route.code.env;
+    let registry = env.home.path().join(".config/tasks/projects.toml");
+    for root in [route.code.source.clone(), env.home.path().join("absent")] {
+        fs::write(&registry, format!("[projects]\nmoved = {root:?}\n")).unwrap();
+        let row = resolve_row(env, env.home.path(), "moved");
+        assert_eq!(row["status"], "resolved", "{row}");
+        for field in ["checkout", "missing", "routed", "entry"] {
+            assert!(row.get(field).is_none(), "{field}: {row}");
+        }
+        let error = row["entry_error"].as_str().unwrap();
+        assert!(error.contains("records-authority-fixture"), "{error}");
+        assert!(error.contains("`tasks unregister moved`"), "{error}");
+    }
+    env.json(env.home.path(), &["unregister", "moved"]);
+    let row = resolve_row(env, env.home.path(), "moved");
+    assert_eq!(row["routed"]["prefix"], "moved", "{row}");
+
+    fs::write(
+        &registry,
+        format!("[projects]\nother = {:?}\n", route.old.join("other")),
+    )
+    .unwrap();
+    let row = resolve_row(env, env.home.path(), "other");
+    let error = row["entry_error"].as_str().unwrap();
+    assert!(error.contains("retired records root"), "{error}");
+    assert!(row.get("checkout").is_none(), "{row}");
+    assert!(row.get("missing").is_none(), "{row}");
+}
+
+/// Spellings of a directory that lie in, link into, or pass through the retired root.
+fn retired_spellings(route: &RouteFixture) -> [PathBuf; 3] {
+    let home = route.code.env.home.path();
+    let inside = route.old.join("code");
+    fs::create_dir_all(&inside).unwrap();
+    let link = home.join("into-retired");
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let through = route.old.join("out");
+    std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
+    [inside, link, through]
+}
+
+#[test]
+fn route_refuses_a_moved_checkout_in_a_retired_root() {
+    let route = RouteFixture::new();
+    let env = &route.code.env;
+    let policy = fs::read_to_string(&route.policy).unwrap();
+    let source = format!("checkout = {:?}", route.code.source);
+    assert!(policy.contains(&source));
+    for checkout in retired_spellings(&route) {
+        fs::write(
+            &route.policy,
+            policy.replace(&source, &format!("checkout = {checkout:?}")),
+        )
+        .unwrap();
+        for args in [["resolve", "moved"], ["projects", "--paths"]] {
+            let out = env.raw(env.home.path()).args(args).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(error["error"]["kind"], "config", "{error}");
+            let detail = error["error"]["detail"].as_str().unwrap();
+            assert!(detail.contains("\"moved\""), "{detail}");
+            assert!(detail.contains("retired root"), "{detail}");
+        }
+    }
+}
+
+#[test]
+fn route_resolve_withholds_a_project_checkout_in_a_retired_root() {
+    let mut route = RouteFixture::new();
+    let local = route.code.env.init("local");
+    let spellings = retired_spellings(&route);
+    let env = &route.code.env;
+    let home = env.home.path();
+    let (code, overlay) = (home.join("linked-code"), home.join("overlay"));
+    for dir in [&code, &overlay] {
+        fs::create_dir(dir).unwrap();
+    }
+    route.code.git(&code, &["init", "-q"]);
+    env.json(
+        &overlay,
+        &[
+            "init",
+            "--prefix",
+            "lnk",
+            "--checkout",
+            code.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        resolve_row(env, home, "lnk")["checkout"],
+        code.canonicalize().unwrap().to_str().unwrap()
+    );
+    let config = overlay.join("tasks/.config.toml");
+    for checkout in &spellings {
+        fs::write(
+            &config,
+            format!("prefix = \"lnk\"\n[checkout]\npath = {checkout:?}\n"),
+        )
+        .unwrap();
+        let out = env.json(home, &["resolve", "lnk", "local"]);
+        let [row, other] = out["results"].as_array().unwrap().as_slice() else {
+            panic!("{out}");
+        };
+        assert!(row["entry_error"].is_string(), "{row}");
+        for field in ["checkout", "missing", "entry"] {
+            assert!(row.get(field).is_none(), "{field}: {row}");
+        }
+        assert_eq!(other["checkout"], local.to_str().unwrap(), "{other}");
+        env.json(&local, &["list"]);
+    }
+
+    // A paired project whose records are gone answers with its registered root.
+    let registry = home.join(".config/tasks/projects.toml");
+    for checkout in &spellings {
+        fs::write(
+            &registry,
+            format!(
+                "[projects]\npaired = {checkout:?}\n[records]\npaired = {:?}\n",
+                home.join("store/paired")
+            ),
+        )
+        .unwrap();
+        let row = resolve_row(env, home, "paired");
+        assert!(row["entry_error"].is_string(), "{row}");
+        assert!(row.get("checkout").is_none(), "{row}");
+        assert!(row.get("missing").is_none(), "{row}");
+    }
+}
+
 #[test]
 fn route_existing_tt_refuses_before_launch_with_a_checkout_policy() {
     let route = RouteFixture::new();

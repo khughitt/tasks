@@ -79,7 +79,7 @@ pub struct WokenOut {
     pub shelves: Vec<String>,
 }
 
-/// `tasks migrate <list>`: docs/task-model.md `refusals` and `body_changes` appear on `--explain`.
+/// `tasks migrate <list>` (docs/project-operations.md). `refusals` and `body_changes` appear on `--explain`.
 #[derive(Serialize)]
 pub struct MigrateOut {
     pub source: String,
@@ -305,6 +305,13 @@ pub struct RefreshRow {
     pub detail: Option<String>,
 }
 
+/// Where the records of a project this host does not register are kept.
+#[derive(Serialize)]
+pub struct RoutedRow {
+    pub prefix: String,
+    pub records_host: String,
+}
+
 /// One input's answer (docs/task-model.md). Fields that do not apply are omitted.
 #[derive(Serialize, Default)]
 pub struct ResolveRow {
@@ -322,6 +329,16 @@ pub struct ResolveRow {
     /// The project's records directory; set whenever `root` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub records: Option<String>,
+    /// A named prefix's code checkout on this host, when its config, a registration whose
+    /// records are gone, or the records route says where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<String>,
+    /// A named prefix is registered here and its root does not exist.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+    /// A named prefix is not registered here because its records moved to another host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed: Option<RoutedRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<EntryRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -961,6 +978,8 @@ pub(crate) struct SearchMatch {
 pub struct TaskSummary {
     #[serde(flatten)]
     pub(crate) ranking: Option<SearchMatch>,
+    #[serde(flatten)]
+    pub(crate) focus: Option<crate::activity::focus::Score>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<ActionExplanation>>,
     pub id: String,
@@ -1085,8 +1104,7 @@ pub struct ClaimRow {
 }
 
 /// `tasks claims`. No `warnings`: every store is read or the command fails, so there is
-/// nothing partial to warn about (docs/ownership.md)
-///.
+/// nothing partial to warn about (docs/ownership.md).
 #[derive(Serialize)]
 pub struct ClaimsOut {
     pub claims: Vec<ClaimRow>,
@@ -1472,6 +1490,8 @@ pub struct SampleCounts {
 #[derive(Serialize)]
 pub struct ListOut {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sample: Option<std::collections::BTreeMap<String, SampleCounts>>,
     pub tasks: Vec<TaskSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1500,6 +1520,8 @@ pub(crate) enum TreeLayout {
 
 #[derive(Serialize)]
 pub struct TreeOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) focus: Option<crate::activity::focus::Report>,
     pub nodes: Vec<TreeNode>,
     pub warnings: Vec<String>,
     #[serde(skip)]
@@ -1757,7 +1779,7 @@ pub struct PeriodicSummary {
     pub in_days: Option<i64>,
 }
 
-/// The `prime` line for deferrals (defer): what is waiting, the soonest date, and
+/// The `prime` line for deferrals: what is waiting, the soonest date, and
 /// what has come due but still carries its date — the revisit queue.
 #[derive(Serialize, Default)]
 pub struct DeferredSummary {

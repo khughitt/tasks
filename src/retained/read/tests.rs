@@ -317,6 +317,71 @@ fn validation_read_reuses_positive_and_negative_ancestry() {
     assert!(starts("merge-base") - before <= 2);
 }
 #[test]
+fn validation_read_ancestry_resolves_pinned_refs() {
+    if isolated("retained::read::tests::validation_read_ancestry_resolves_pinned_refs") {
+        return;
+    }
+    let (dir, p) = fixture();
+    let first = git(dir.path(), &["rev-parse", "HEAD"]);
+    commit_file(dir.path(), "f1", "1");
+    let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+    let plain = start(&p).unwrap();
+    let batched = start_batched(&p).unwrap();
+    // The answers must come from the snapshot, not from where the branch points now.
+    git(dir.path(), &["reset", "-q", "--hard", &first]);
+
+    let before = starts("merge-base");
+    for _ in 0..3 {
+        assert!(ancestor(&plain, &tip, "refs/heads/main").unwrap());
+        assert!(ancestor(&plain, &first, "HEAD").unwrap());
+        assert!(!ancestor(&plain, "refs/heads/main", &first).unwrap());
+    }
+    assert_eq!(starts("merge-base") - before, 3, "one read for each pair");
+
+    let before = starts("merge-base");
+    for _ in 0..3 {
+        assert!(ancestor(&batched, &tip, "refs/heads/main").unwrap());
+        assert!(ancestor(&batched, &first, "HEAD").unwrap());
+        assert!(!ancestor(&batched, "refs/heads/main", &first).unwrap());
+    }
+    assert_eq!(starts("merge-base") - before, 2, "the tip needs no read");
+
+    for p in [&plain, &batched] {
+        assert!(matches!(
+            ancestor(p, &first, "refs/heads/missing"),
+            Err(Error::RetainedHistoryBlocked(_))
+        ));
+    }
+    // A live view keeps following the branch.
+    assert!(!ancestor(&live(&batched), &tip, "refs/heads/main").unwrap());
+}
+#[test]
+fn validation_read_batched_tip_needs_no_history_walk() {
+    if isolated("retained::read::tests::validation_read_batched_tip_needs_no_history_walk") {
+        return;
+    }
+    let (dir, p) = fixture();
+    let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+    let p = start_batched(&p).unwrap();
+    let (lists, bases) = (starts("rev-list"), starts("merge-base"));
+    assert!(ancestor(&p, &tip, "refs/heads/main").unwrap());
+    assert_eq!(starts("rev-list") - lists, 0);
+    assert_eq!(starts("merge-base") - bases, 0);
+    // Nor does asking whether an unrelated branch contains the tip.
+    git(dir.path(), &["checkout", "-q", "--orphan", "other"]);
+    git(dir.path(), &["commit", "-qm", "unrelated"]);
+    git(dir.path(), &["checkout", "-q", "main"]);
+    let q = start_batched(&Project::open(dir.path()).unwrap()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(branches(&q, &tip), "refs/heads/main\n");
+    }
+    assert_eq!(starts("rev-list") - lists, 0);
+    assert_eq!(starts("merge-base") - bases, 1);
+    // Equal names prove nothing about an object the snapshot did not verify.
+    let bad = "0".repeat(40);
+    assert!(ancestor(&p, &bad, &bad).is_err());
+}
+#[test]
 fn validation_read_errors_are_not_cached() {
     if isolated("retained::read::tests::validation_read_errors_are_not_cached") {
         return;
@@ -1735,6 +1800,162 @@ fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
 }
 
 #[test]
+fn validation_read_batched_state_defers_the_history_walk() {
+    if isolated("retained::read::tests::validation_read_batched_state_defers_the_history_walk") {
+        return;
+    }
+    let (dir, p) = fixture();
+    let mut commits = vec![git(dir.path(), &["rev-parse", "HEAD"])];
+    for n in 0..8 {
+        commit_file(dir.path(), "f", &n.to_string());
+        commits.push(git(dir.path(), &["rev-parse", "HEAD"]));
+    }
+    let tip = commits.pop().unwrap();
+    let p = start_batched(&p).unwrap();
+    let (lists, bases) = (starts("rev-list"), starts("merge-base"));
+    // A few questions, however often repeated, cost less than walking a long history.
+    for _ in 0..3 {
+        for older in &commits[..3] {
+            assert!(ancestor(&p, older, &tip).unwrap());
+        }
+    }
+    assert_eq!(starts("rev-list") - lists, 0);
+    assert_eq!(starts("merge-base") - bases, 3);
+    // Past that, one walk answers every question.
+    for older in &commits {
+        assert!(ancestor(&p, older, &tip).unwrap());
+        assert!(!ancestor(&p, &tip, older).unwrap());
+    }
+    assert_eq!(starts("rev-list") - lists, 1);
+    assert_eq!(starts("merge-base") - bases, 3);
+}
+
+#[test]
+fn validation_read_batched_trees_match_plain_git_on_unusual_entries() {
+    if isolated(
+        "retained::read::tests::validation_read_batched_trees_match_plain_git_on_unusual_entries",
+    ) {
+        return;
+    }
+    use std::io::Write;
+    let (dir, p) = fixture();
+    let object = |kind: &str, bytes: &[u8]| {
+        let mut child = crate::git::at(dir.path())
+            .args(["hash-object", "-w", "--literally", "-t", kind, "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let tree = |entries: &[(&str, &str, &str)]| {
+        let mut bytes = Vec::new();
+        for (mode, name, oid) in entries {
+            bytes.extend(format!("{mode} {name}\0").into_bytes());
+            bytes.extend(
+                (0..oid.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&oid[i..i + 2], 16).unwrap()),
+            );
+        }
+        object("tree", &bytes)
+    };
+    let (one, two) = (object("blob", b"one"), object("blob", b"two"));
+    let inner = tree(&[("100644", "file", &one)]);
+    let other = tree(&[("100644", "file", &two)]);
+    let root = tree(&[
+        ("100644", "copy", &one),
+        ("100644", "copy", &two),
+        ("40000", "dir", &inner),
+        ("40000", "dir", &other),
+    ]);
+    let modes = tree(&[
+        ("100664", "group", &one),
+        ("100775", "group-exec", &one),
+        ("120777", "link", &one),
+        ("40755", "sub", &inner),
+    ]);
+    let commit = |tree: &str| git(dir.path(), &["commit-tree", tree, "-m", "unusual"]);
+    let (duplicates, modes) = (commit(&root), commit(&modes));
+
+    let plain = start(&p).unwrap();
+    let batched = start_batched(&p).unwrap();
+    for (commit, path) in [
+        (&duplicates, "copy"),
+        (&duplicates, "dir/file"),
+        (&modes, "group"),
+        (&modes, "group-exec"),
+        (&modes, "link"),
+        (&modes, "sub/file"),
+        (&modes, "sub"),
+    ] {
+        let blob = format!("{commit}:{path}");
+        for args in [
+            vec!["ls-tree", "-z", commit, "--", path],
+            vec!["cat-file", "-s", &blob],
+            vec!["cat-file", "blob", &blob],
+        ] {
+            let expected = run(&plain, &args).unwrap().output;
+            let got = run(&batched, &args).unwrap().output;
+            assert_eq!(got.status.code(), expected.status.code(), "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&got.stdout),
+                String::from_utf8_lossy(&expected.stdout),
+                "{args:?}"
+            );
+        }
+    }
+    let context = at(&batched, &batched.records).unwrap();
+    assert!(
+        basis::blob(&context, &duplicates, "copy", None, &mut 0).is_err(),
+        "an ambiguous record is refused"
+    );
+    assert_eq!(
+        basis::blob(&context, &modes, "group", None, &mut 0).unwrap(),
+        b"one"
+    );
+}
+
+#[test]
+fn validation_read_batched_state_logs_only_the_named_file() {
+    if isolated("retained::read::tests::validation_read_batched_state_logs_only_the_named_file") {
+        return;
+    }
+    let (dir, p) = fixture();
+    commit_file(dir.path(), "tasks/a.md", "a1");
+    let expected = git(dir.path(), &["rev-parse", "HEAD"]);
+    commit_file(dir.path(), "tasks/b.md", "b1");
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let args = [
+        "log",
+        "--first-parent",
+        "--reverse",
+        "--format=%H",
+        "refs/heads/main",
+        "--",
+        "tasks/a.md",
+    ];
+    let p = start_batched(&p).unwrap();
+    for _ in 0..3 {
+        let out = run(&p, &args).unwrap().output;
+        assert_eq!(out.stdout, format!("{expected}\n").into_bytes());
+    }
+    let logs = std::fs::read_to_string(std::env::var_os("GIT_TRACE2_EVENT").unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|e| {
+            e["event"] == "start" && e["argv"].as_array().unwrap().iter().any(|a| a == "log")
+        })
+        .map(|e| e["argv"].as_array().unwrap().last().unwrap().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(logs, ["tasks/a.md"], "one memoized log of {head}");
+}
+
+#[test]
 fn lineage_audit_batch_separates_repositories() {
     if isolated("retained::read::tests::lineage_audit_batch_separates_repositories") {
         return;
@@ -1770,5 +1991,78 @@ fn lineage_audit_batch_separates_repositories() {
             &mut 0,
         )
         .is_err()
+    );
+}
+
+#[test]
+fn validation_read_batched_failures_keep_git_diagnostics() {
+    if isolated("retained::read::tests::validation_read_batched_failures_keep_git_diagnostics") {
+        return;
+    }
+    let (dir, p) = fixture();
+    let body = (0..4000)
+        .map(|n| format!("{n}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    for name in ["missing", "garbage", "truncated"] {
+        std::fs::write(dir.path().join(name), format!("{name}\n{body}")).unwrap();
+    }
+    std::fs::create_dir(dir.path().join("lost")).unwrap();
+    std::fs::write(dir.path().join("lost/file"), "in a lost tree").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-qm", "objects to damage"]);
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let object = |rev: &str| {
+        let oid = git(dir.path(), &["rev-parse", rev]);
+        dir.path()
+            .join(".git/objects")
+            .join(&oid[..2])
+            .join(&oid[2..])
+    };
+    let rewrite = |path: &Path, bytes: &[u8]| {
+        std::fs::remove_file(path).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    std::fs::remove_file(object("HEAD:missing")).unwrap();
+    std::fs::remove_file(object("HEAD:lost")).unwrap();
+    rewrite(&object("HEAD:garbage"), b"garbage");
+    let truncated = object("HEAD:truncated");
+    let kept = std::fs::read(&truncated).unwrap()[..200].to_vec();
+    rewrite(&truncated, &kept);
+
+    let plain = start(&p).unwrap();
+    let batched = start_batched(&p).unwrap();
+    let mut failures = 0;
+    for path in ["missing", "garbage", "truncated", "lost/file", "absent"] {
+        let blob = format!("{head}:{path}");
+        for args in [
+            vec!["ls-tree", "-z", &head, "--", path],
+            vec!["cat-file", "-s", &blob],
+            vec!["cat-file", "blob", &blob],
+        ] {
+            let expected = run(&plain, &args).unwrap().output;
+            let got = run(&batched, &args).unwrap().output;
+            assert_eq!(got.status.code(), expected.status.code(), "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&got.stderr),
+                String::from_utf8_lossy(&expected.stderr),
+                "{args:?}"
+            );
+            if expected.status.success() {
+                assert_eq!(got.stdout, expected.stdout, "{args:?}");
+            } else {
+                failures += 1;
+            }
+        }
+    }
+    assert!(failures >= 9, "{failures}");
+    // The readers stay usable after a damaged object.
+    let config = format!("{head}:tasks/.config.toml");
+    assert_eq!(
+        run(&batched, &["cat-file", "blob", &config])
+            .unwrap()
+            .output
+            .stdout,
+        b"prefix = \"sci\"\n"
     );
 }

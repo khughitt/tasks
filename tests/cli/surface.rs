@@ -779,6 +779,7 @@ fn cli_vocabulary_enum_baselines_cover_every_enum_row() {
             (vec!["tree"], "--priority"),
             vec!["tree", "--priority", "1"],
         ),
+        ((vec!["tree"], "--sort"), vec!["tree", "--sort", "focus"]),
         ((vec!["tree"], "--status"), vec!["tree", "--status", "todo"]),
         (
             (vec!["tree"], "--date-field"),

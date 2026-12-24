@@ -1,11 +1,13 @@
 //! Shared read-command selection, dependency, halt, hold, and park-validity helpers.
 
 use super::ReadCtx;
+use crate::activity::{Scan, focus};
 use crate::claims::{ClaimSnapshot, Liveness, WaitingOn};
 use crate::dependency::Verdict;
 use crate::error::Result;
 use crate::filter::{Fields, TaskFilter, TextQuery};
 use crate::halt::{self, HaltSnapshot};
+use crate::membership::Membership;
 use crate::model::{Status, Task, TaskId};
 use crate::needs::{Vocabularies, Without};
 use crate::output::HaltRow;
@@ -95,11 +97,18 @@ pub(super) fn recorded_review_deps(
     Ok(deps)
 }
 
-pub(super) enum SelectionOrder {
-    List { key: SortKey, reverse: bool },
+pub(super) enum SelectionOrder<'a, 'r> {
+    List(SortKey),
     Periodic,
     Deferred,
-    Ready,
+    Tree,
+    Focus(&'a mut Membership<'r>),
+}
+
+pub(super) struct SelectedRow<'a> {
+    pub(super) task: &'a Task,
+    pub(super) deps: &'a crate::review::Deps,
+    pub(super) focus: Option<focus::Score>,
 }
 
 pub(super) struct SelectionFields<'s, 'records> {
@@ -124,34 +133,74 @@ impl SelectionFields<'_, '_> {
 }
 
 pub(super) fn select_tasks<'a>(
-    scan: &SelectionFields<'_, '_>,
+    scan: &SelectionFields<'a, '_>,
     pool: impl IntoIterator<Item = &'a Task>,
     filter: &TaskFilter,
     text: Option<&TextQuery>,
-    order: SelectionOrder,
-    limit: Option<usize>,
     mut on_match: impl FnMut(&Task) -> Result<()>,
-) -> Result<Vec<&'a Task>> {
+) -> Result<Vec<SelectedRow<'a>>> {
     let mut selected = Vec::new();
     for task in pool {
         if scan.matches(task, filter) && text.is_none_or(|query| query.matches(task)) {
             on_match(task)?;
-            selected.push(task);
+            selected.push(SelectedRow {
+                task,
+                deps: scan.deps,
+                focus: None,
+            });
         }
     }
-    selected.sort_by(|a, b| match order {
-        SelectionOrder::List { key, .. } => list_sort_order(a, b, key),
-        SelectionOrder::Periodic => periodic_order(a, b, scan.now),
-        SelectionOrder::Deferred => a.defer.cmp(&b.defer).then_with(|| a.id.cmp(&b.id)),
-        SelectionOrder::Ready => projected_tree_order(a, b, scan.registry),
-    });
-    if matches!(order, SelectionOrder::List { reverse: true, .. }) {
-        selected.reverse();
+    Ok(selected)
+}
+
+/// Rank the complete matching pool before any project sections or parent links.
+pub(super) fn rank_and_limit(
+    rows: &mut Vec<SelectedRow<'_>>,
+    order: SelectionOrder<'_, '_>,
+    reverse: bool,
+    limit: Option<usize>,
+    activity: &Scan<'_>,
+    registry: &Registry,
+    now: OffsetDateTime,
+) -> Result<Option<focus::Report>> {
+    let matches = rows.len();
+    let focused = matches!(order, SelectionOrder::Focus(_));
+    match order {
+        SelectionOrder::Focus(membership) => {
+            let index = focus::Index::new(activity);
+            for row in rows.iter_mut() {
+                row.focus = Some(index.score(row.task, membership)?);
+            }
+            rows.sort_by(|a, b| {
+                b.focus
+                    .unwrap()
+                    .score
+                    .total_cmp(&a.focus.unwrap().score)
+                    .then_with(|| a.task.priority.cmp(&b.task.priority))
+                    .then_with(|| {
+                        registry
+                            .canonical_id(&a.task.id)
+                            .cmp(&registry.canonical_id(&b.task.id))
+                    })
+            });
+        }
+        SelectionOrder::Tree => rows.sort_by(|a, b| projected_tree_order(a.task, b.task, registry)),
+        SelectionOrder::List(key) => rows.sort_by(|a, b| list_sort_order(a.task, b.task, key)),
+        SelectionOrder::Periodic => rows.sort_by(|a, b| periodic_order(a.task, b.task, now)),
+        SelectionOrder::Deferred => rows.sort_by(|a, b| {
+            a.task
+                .defer
+                .cmp(&b.task.defer)
+                .then_with(|| a.task.id.cmp(&b.task.id))
+        }),
+    }
+    if reverse {
+        rows.reverse();
     }
     if let Some(limit) = limit {
-        selected.truncate(limit);
+        rows.truncate(limit);
     }
-    Ok(selected)
+    Ok(focused.then(|| focus::Report::new(matches - rows.len())))
 }
 
 pub(super) fn projected_tree_order(a: &Task, b: &Task, registry: &Registry) -> std::cmp::Ordering {

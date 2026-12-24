@@ -708,6 +708,42 @@ fn workflow_run(source: &str, name: &str) -> String {
 }
 
 #[test]
+fn front_door_hygiene_refuses_a_skill_entry_over_its_byte_limit() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("justfile");
+    let fixture = FrontDoorFixture::new(None);
+    let root = fixture.dir.path();
+    // The fixture replaces both hygiene commands; the shipped ones must start with the check.
+    std::fs::copy(source, root.join("justfile")).unwrap();
+    let evaluate = |name: &str| {
+        let out = fixture.run(&["--evaluate", name], &[]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let check = evaluate("skill_size_cmd");
+    for name in ["check_hygiene_cmd", "ci_hygiene_cmd"] {
+        assert!(
+            evaluate(name).starts_with(&format!("{check} && ")),
+            "{name}"
+        );
+    }
+    let limit: usize = evaluate("skill_entry_max_bytes").parse().unwrap();
+    let entry = root.join("skills/tasks/SKILL.md");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    // A multi-byte character counts as its bytes.
+    let text = |bytes: usize| "é".repeat(bytes / 2) + &"x".repeat(bytes % 2);
+    for (bytes, passes) in [(limit, true), (limit + 1, false)] {
+        std::fs::write(&entry, text(bytes)).unwrap();
+        let out = fixture.command("sh").args(["-c", &check]).output().unwrap();
+        assert_eq!(out.status.success(), passes, "{bytes}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.contains(&format!("is {bytes} bytes")), !passes);
+    }
+    std::fs::remove_file(&entry).unwrap();
+    let out = fixture.command("sh").args(["-c", &check]).output().unwrap();
+    assert!(!out.status.success(), "a missing entry must not pass");
+}
+
+#[test]
 fn front_door_clean_home_ci_hygiene_passes_without_registry() {
     let fixture = FrontDoorFixture::new(None);
     for args in [vec!["tools/ops-check"], vec!["tools/ops-docs", "check"]] {

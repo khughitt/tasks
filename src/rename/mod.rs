@@ -470,7 +470,7 @@ pub fn run(
             return Ok(out);
         }
     }
-    // Keep the.lock inode: other processes can already be waiting on it.
+    // Keep the .lock inode: other processes can already be waiting on it.
     match std::fs::remove_file(ClaimStore::path_for(&invocation.source)?) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

@@ -341,6 +341,7 @@ impl TaskSummary {
         let review_reason = crate::review::state(task, child_count, deps, now);
         TaskSummary {
             ranking: None,
+            focus: None,
             actions: None,
             id: task.id.to_string(),
             title: task.title.clone(),

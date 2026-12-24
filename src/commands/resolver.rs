@@ -4,7 +4,8 @@ use crate::catalogue::snapshot::SnapshotSource;
 use crate::error::Result;
 use crate::locations::{Answer, Index, normalize};
 use crate::model::{TaskId, is_valid_prefix};
-use crate::output::{EntryRow, EntrySnapshotRow, Output, ResolveOut, ResolveRow};
+use crate::output::{EntryRow, EntrySnapshotRow, Output, ResolveOut, ResolveRow, RoutedRow};
+use crate::records_sync::route;
 use crate::registry::Registry;
 use crate::repo::{CONFIG_REL, Project};
 use std::io::BufRead;
@@ -37,6 +38,7 @@ pub fn run(
     let results = inputs
         .into_iter()
         .map(|input| match input {
+            Err((input, detail)) => Ok(invalid_row(input, "invalid", detail)),
             Ok(input) => {
                 let mut result = if all {
                     prefix_row(&registry, &index, input.clone(), input)
@@ -54,14 +56,79 @@ pub fn run(
                         None => {}
                     }
                 }
+                if !all && result.kind == "prefix" {
+                    locate_checkout(&registry, &catalogue, &mut result, &mut warnings)?;
+                }
                 result.color_256 = result.color.map(crate::palette::Rgb::terminal_index);
                 result.id_color = result.color.map(crate::style::id_color);
-                result
+                Ok(result)
             }
-            Err((input, detail)) => invalid_row(input, "invalid", detail),
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(Output::Resolve(ResolveOut { results, warnings }))
+}
+
+/// Says where a named prefix's code is on this host
+/// (docs/project-operations.md#resolving-a-prefix-to-its-checkout). A registration that is
+/// broken rather than absent gets neither `checkout` nor `missing`.
+fn locate_checkout(
+    registry: &Registry,
+    catalogue: &Catalogue,
+    row: &mut ResolveRow,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let Some(prefix) = row.prefix.clone() else {
+        return Ok(());
+    };
+    let Some(root) = registry.project_root(&prefix) else {
+        if let Some(moved) = route::moved(&prefix)? {
+            row.checkout = Some(moved.checkout.display().to_string());
+            row.routed = Some(RoutedRow {
+                prefix: moved.prefix.into(),
+                records_host: moved.records_host.into(),
+            });
+        }
+        return Ok(());
+    };
+    let mut refuse = |row: &mut ResolveRow, detail: String| {
+        warnings.push(format!("{prefix}: {detail}"));
+        row.entry_error = Some(detail);
+    };
+    match catalogue.entries.get(&prefix) {
+        Some(EntryState::Read(project)) => {
+            row.checkout = Some(project.checkout.display().to_string());
+        }
+        Some(EntryState::Error(_)) => match registry.records_dir(&prefix) {
+            Some(records) if absent(records) => match route::check_checkout_storage(root) {
+                Ok(()) => row.checkout = Some(root.display().to_string()),
+                Err(error) => refuse(row, format!("{}: {error}", root.display())),
+            },
+            None => row.missing = absent(root),
+            Some(_) => {}
+        },
+        // The catalogue leaves out what this host's records route fences.
+        None => refuse(
+            row,
+            match route::moved(&prefix)? {
+                Some(moved) => format!(
+                    "{}: the records of {prefix} are on {}; remove this registration with \
+                     `tasks unregister {prefix}`",
+                    root.display(),
+                    moved.records_host
+                ),
+                None => format!(
+                    "{}: in a retired records root",
+                    registry.records_dir(&prefix).unwrap_or(root).display()
+                ),
+            },
+        ),
+    }
+    Ok(())
+}
+
+/// Nothing is at `path`; a path that cannot be examined is not absent.
+fn absent(path: &Path) -> bool {
+    std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn entry_row(project: &Project, with_freshness: bool, warnings: &mut Vec<String>) -> EntryRow {
@@ -113,7 +180,7 @@ fn entry_row(project: &Project, with_freshness: bool, warnings: &mut Vec<String>
     }
 }
 
-/// : path, then id, then prefix; never the bare-hex shorthand.
+/// Path, then id, then prefix; never the bare-hex shorthand.
 fn row(
     registry: &Registry,
     index: &Index,

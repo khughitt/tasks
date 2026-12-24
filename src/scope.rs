@@ -55,7 +55,18 @@ pub(crate) fn open_registered_config(
     prefix: &str,
     origin: Origin,
 ) -> Result<Project> {
-    match open_registered_declared(registry, prefix, origin)? {
+    open_registered_config_with(registry, prefix, origin, Project::open)
+}
+
+/// `open_registered_config` through `open`, which reads the config directory's project:
+/// `Project::open` to work on its records, or one of the read-only openers.
+pub(crate) fn open_registered_config_with(
+    registry: &Registry,
+    prefix: &str,
+    origin: Origin,
+    open: fn(&Path) -> Result<Project>,
+) -> Result<Project> {
+    match open_registered_declared(registry, prefix, origin, open)? {
         Registered::Paired(project) => Ok(project),
         Registered::Mismatched(project) => Err(Error::Config(pairing_mismatch(
             registry.canonical_prefix(prefix),
@@ -118,12 +129,13 @@ fn pairing_mismatch(prefix: &str, project: &Project) -> String {
     )
 }
 
-/// `open_registered`, with a pairing mismatch returned as `Registered::Mismatched`
-/// instead of an error; every other failure is the same.
+/// `open_registered_config_with`, with a pairing mismatch returned as
+/// `Registered::Mismatched` instead of an error; every other failure is the same.
 pub(crate) fn open_registered_declared(
     registry: &Registry,
     prefix: &str,
     origin: Origin,
+    open: fn(&Path) -> Result<Project>,
 ) -> Result<Registered> {
     let fail = |detail: String| match origin {
         Origin::Id(id) => Error::UnresolvableId(format!("{id}: {detail}")),
@@ -174,7 +186,7 @@ pub(crate) fn open_registered_declared(
             dir.display()
         )));
     }
-    let project = Project::open(&dir)?;
+    let project = open(&dir)?;
     // A detached config reached through `[projects]` alone: the registry calls the records
     // directory the root, the config names another checkout, and `tasks root` and
     // `tasks projects` would disagree with every command run from the checkout.
@@ -212,7 +224,7 @@ pub(crate) fn open_registered_declared(
     Ok(Registered::Paired(project))
 }
 
-/// The first two docs/task-model.md: `prefix`'s `config_dir` exists and holds a
+/// The first two of three conditions for reading a project: `prefix`'s `config_dir` exists and holds a
 /// config. The third (a config that does not parse or disagrees with the key) surfaces
 /// from `open_registered`, which every reachable project then goes through.
 pub fn is_reachable(registry: &Registry, prefix: &str) -> Result<bool> {
@@ -320,7 +332,7 @@ impl Scope {
     }
 
     /// Every reachable registered project, retired ones included. Only an inventory that
-    /// must see history in projects that are over (`move`'s inbound dependents, spec
+    /// must see history in projects that are over (`move`'s inbound dependents, see
     /// docs/project-operations.md) reads this; wide reads use `open_all`.
     pub fn open_all_with_retired(registry: &Registry, cwd: &Path) -> Result<(Scope, Vec<String>)> {
         let members = registry.projects.keys().cloned().collect();

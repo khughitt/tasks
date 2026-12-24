@@ -84,6 +84,16 @@ so they leave `list`, `ready`, `next`, `sample` and the review queue; find them 
 can be revived (`tasks revive <id>`) instead of filed again. To search a specific set, give comma-separated registered
 prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,sci`.
 
+When help lists `focus`, use `tasks list --sort focus -n 10`,
+`tasks search parser --sort focus -n 10` or `tasks tree --sort focus -n 10`
+to see recent attention. Filters come first. The limit cuts the whole
+ranking once, before grouping or nesting. Without it all matches remain.
+Read `score`, `sessions`, `unstamped`, `unresolved_pieces`, `focus.omitted` and
+`focus.coverage`. Worker sessions count and note-only conversations are
+missed. See [focus order](../../docs/queries.md#focus-order). Keep default
+picker order and omit focus for special list modes, ranked search and
+dependency trees.
+
 For recall across fields, check that `tasks search --help` lists `--ranked`,
 then try `tasks search --ranked "parser archive" --all-projects`. Keep the
 verbatim filing check above. Any term can match across titles, tldr, body,

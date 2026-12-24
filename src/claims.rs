@@ -93,7 +93,7 @@ pub fn identity_from(
             root_session: None,
         });
     }
-    // Stage 1 docs/ownership.md is above: an explicit pair short-circuits, so the relay level is
+    // The explicit pair above (docs/ownership.md) short-circuits, so the relay level is
     // never invoked and none of its stages run.
     if let Some(resolved) = relay()? {
         return Ok(Identity {
@@ -1194,7 +1194,7 @@ impl Evidence {
 /// recorded only when this write establishes the pid in a known view. Exported pids
 /// establish one only in the initial PID namespace, because no numeric match can prove an
 /// inherited number's namespace. A heartbeat that establishes nothing keeps
-/// the recorded evidence unless it reports a different pid ('s table), or that evidence
+/// the recorded evidence unless it reports a different pid, or that evidence
 /// already reads stale from this view: keeping a dead pid would write the owner's own claim
 /// stale, free for anyone to take.
 ///
@@ -1301,7 +1301,7 @@ pub fn liveness_with(
     };
 
     let Some(pid) = claim.pid else { return ttl() };
-    // A reboot ends every view, so it needs no view check (rule 1).
+    // A reboot ends every view, so it needs no view check.
     if let (Some(current), Some(recorded)) = (boot_id, &claim.boot_id)
         && current != recorded
     {

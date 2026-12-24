@@ -2238,3 +2238,49 @@ fn retained_changed_payload_missing_preservation_names_route() {
         "unexpected file action: {file_action}"
     );
 }
+
+#[test]
+fn retained_proven_history_covers_exact_prefixes() {
+    let records = std::path::Path::new("/records");
+    let locator =
+        json!({"type":"git","basis":basis(),"path":"request.json","sha256":"a".repeat(64)});
+    let with = |texts: &[String]| {
+        let mut t = task();
+        for text in texts {
+            crate::commands::append_note(&mut t, "t", text).unwrap();
+        }
+        for note in &mut t.notes {
+            note.at = "2026-11-03T00:00:00Z".into();
+        }
+        t
+    };
+    let intent = format!("retention operation: {}", operation("intent", json!({})));
+    let ready = format!(
+        "retention operation: {}",
+        operation(
+            "reconcile_ready",
+            json!({"directive":locator,"reconciliation_id":"1".repeat(32),"items":[],"unresolved":[]}),
+        )
+    );
+    let whole = with(&[intent.clone(), "progress".into(), ready.clone()]);
+    let mut proven = super::proof::Proven::default();
+    let prefix = with(&[intent.clone(), "progress".into()]);
+    assert!(!proven.covers(records, &prefix));
+    proven.add(records, whole.clone());
+    assert!(proven.covers(records, &prefix));
+
+    let mut edited = prefix.clone();
+    edited.notes[1].text = "other progress".into();
+    assert!(!proven.covers(records, &edited), "different bytes");
+    let mut longer = whole.clone();
+    longer.notes.push(whole.notes[1].clone());
+    assert!(!proven.covers(records, &longer), "a later note is unproven");
+    assert!(
+        !proven.covers(records, &whole),
+        "a ready note is checked against its own snapshot's ledger"
+    );
+    assert!(!proven.covers(std::path::Path::new("/other"), &prefix));
+    let mut foreign = prefix.clone();
+    foreign.id = crate::model::TaskId::parse("sci-000002").unwrap();
+    assert!(!proven.covers(records, &foreign));
+}
