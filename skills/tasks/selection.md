@@ -86,13 +86,21 @@ prefixes with `--projects`, as in `tasks search uncertainty --projects beliefs,s
 
 When help lists `focus`, use `tasks list --sort focus -n 10`,
 `tasks search parser --sort focus -n 10` or `tasks tree --sort focus -n 10`
-to see recent attention. Filters come first. The limit cuts the whole
-ranking once, before grouping or nesting. Without it all matches remain.
-Read `score`, `sessions`, `unstamped`, `unresolved_pieces`, `focus.omitted` and
-`focus.coverage`. Worker sessions count and note-only conversations are
-missed. See [focus order](../../docs/queries.md#focus-order). Keep default
-picker order and omit focus for special list modes, ranked search and
-dependency trees.
+to see recent attention, `tasks projects --sort focus -n 5` to rank eligible
+projects by distinct recent sessions (each session once per project, no spread
+or effort; retired and unreachable projects excluded, reachability warnings
+kept; `-n` also works on any `projects --sort`), and `--top-projects N` with
+`--all-projects` or `--group` on `list` and `search` to narrow the scope to the
+N highest-focus projects before filtering or matching text (never widens on an
+empty match; reports `top_projects` separately from `focus.omitted`). Filters
+come first. The limit cuts the whole ranking once, before grouping or nesting.
+Without it all matches remain. Read `score`, `sessions`, `unstamped`,
+`unresolved_pieces`, `focus.omitted`, `focus.coverage` and `top_projects`.
+Worker sessions count and note-only conversations are missed. See
+[focus order](../../docs/queries.md#focus-order). Defaults and pickers stay
+unchanged without opt-in; omit focus for special list modes, ranked search and
+dependency trees, and omit `--top-projects` on single-project scopes or
+`search --projects`.
 
 For recall across fields, check that `tasks search --help` lists `--ranked`,
 then try `tasks search --ranked "parser archive" --all-projects`. Keep the

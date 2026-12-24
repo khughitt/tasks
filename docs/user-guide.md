@@ -170,19 +170,26 @@ example, `tasks --pretty recent --since 2w -n 5` shows up to five rows, and
 [Recent activity](queries.md#recent-activity) says what counts.
 
 To find work you keep returning to, try [focus order](queries.md#focus-order).
-Goals count each session once across their members. Stamps include worker
-sessions and cannot establish personal interest.
+Goals count each session once across their members, and project focus counts
+each session once across the project's tasks. Stamps include worker sessions
+and cannot establish personal interest.
 
 ```sh
 tasks list --sort focus -n 10
 tasks search parser --sort focus -n 10
 tasks tree --sort focus -n 10
+tasks projects --sort focus -n 5
+tasks search parser --all-projects --top-projects 5 -n 10
+tasks search parser --all-projects --top-projects 5 --sort focus -n 10
 ```
 
 Omit `-n` to keep all matches. A limit applies once across projects, before
-the tree nests selected children. Use `--pretty` for the compact table and
-`--json` for scores and the number of matches left out (`focus.omitted`).
-Focus leaves picker order unchanged.
+the tree nests selected children. In multi-project `list` and `search`
+(`--all-projects` or `--group`), `--top-projects N` narrows the scope to the N
+highest-focus projects before filtering or matching text and does not widen on
+an empty match. Use `--pretty` for the compact table and `--json` for scores,
+the excluded project count (`top_projects.excluded`) and the number of matching
+rows left out (`focus.omitted`). Focus leaves picker order unchanged.
 
 Narrow a read with filters. Repeated values of one filter generally widen the
 selection and different filters narrow it, except that repeated `--tag` and

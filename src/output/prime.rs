@@ -313,6 +313,7 @@ mod tests {
 
         // Output::List keeps existing columns without `work`.
         let list_out = Output::List(ListOut {
+            top_projects: None,
             focus: None,
             sample: None,
             tasks: vec![leaf.clone()],

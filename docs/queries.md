@@ -154,6 +154,35 @@ and `focus.coverage` explaining attribution limits. Check scan warnings too.
 coverage and the omitted count. Conversations with only ordinary notes
 do not contribute visits.
 
+### Project focus
+
+`projects --sort focus` ranks reachable, non-retired registered projects by
+distinct qualifying sessions across all of each project's tasks (open and
+closed, excluding moved tombstones). Each distinct session counts once per
+project at its earliest qualifying touch, with the same 5-day half-life and no
+spread or effort term; splitting one session's work across more tasks leaves
+the project's visit count unchanged. Ties break by canonical prefix. `--reverse`
+flips both score and tie-break. `-n/--limit` cuts projects after sorting for
+any `projects --sort` key. Under `--sort focus`, retired projects leave the
+ranking without a warning, unreachable projects leave it while keeping their
+reachability warnings, each JSON row adds `score`, `visits`, `sessions` and
+`unstamped`, and the response adds `focus.omitted` and `focus.coverage`.
+`--pretty` keeps the compact projects table. Without `--sort focus`, `projects`
+defaults and JSON fields stay unchanged.
+
+In multi-project `list` and `search` (`--all-projects` or `--group`),
+`--top-projects N` narrows the requested scope to its N highest-focus projects
+using that same project ranking before filtering tasks or matching text. It
+never widens the scope when the chosen projects hold no matches. The response
+adds `top_projects` with `limit`, `selected` (chosen prefixes in focus order),
+`excluded` (eligible projects cut by `--top-projects`, kept separate from
+`focus.omitted` for matching tasks cut by `-n`) and `coverage`, while keeping
+incomplete-coverage warnings (unreachable projects and unsupported records) and
+limiting `list --pending` `coverage.unavailable_projects` to genuinely
+unavailable projects. `--by-project` groups after selection and leaves
+membership unchanged. `--top-projects` is refused on single-project scopes and
+with `search --projects`.
+
 ## Goal order
 
 The default `goals --sort project` groups canonical project prefixes A–Z, then

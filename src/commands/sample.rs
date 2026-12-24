@@ -188,6 +188,7 @@ pub fn sample(
     let hierarchy = crate::hierarchy::view_of(&all, &prefixes, &ctx.registry);
     let colors = ctx.project_colors();
     let mut out = Output::List(ListOut {
+        top_projects: None,
         focus: None,
         sample: Some(counts),
         tasks: drawn

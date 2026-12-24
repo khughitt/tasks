@@ -416,6 +416,7 @@ pub struct BlockersArgs {
 /// Everything `list` selects by, shared with `search`: statuses, record filters, order,
 /// the parked/periodic/deferred modes, and scope.
 #[derive(Args, Debug)]
+#[command(group(clap::ArgGroup::new("multi_project_scope").args(["all_projects", "group"])))]
 pub struct ListArgs {
     /// Include a read-only explanation of available actions on each task.
     #[arg(long)]
@@ -481,6 +482,14 @@ pub struct ListArgs {
     /// At most this many, after every filter and the chosen order.
     #[arg(short = 'n', long, value_name = "N")]
     pub limit: Option<usize>,
+    /// Narrow --all-projects or --group to its N highest-focus projects before filtering.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "multi_project_scope",
+        conflicts_with = "project"
+    )]
+    pub top_projects: Option<usize>,
 
     #[command(flatten)]
     pub scope: ScopeArgs,
@@ -1016,8 +1025,9 @@ pub enum Command {
     Unretire,
     /// The registry: every project, whether it is reachable, and its status counts.
     Projects {
-        /// Order: prefix, size (most tasks first), or activity (most recent first).
-        /// Unreachable projects stay last whatever the order.
+        /// Order: prefix, size (most tasks first), activity (most recent first), or
+        /// focus (distinct recent sessions; excludes retired and unreachable projects).
+        /// Unreachable projects stay last under size and activity.
         #[arg(
             long,
             default_value = "prefix",
@@ -1029,6 +1039,9 @@ pub enum Command {
         /// Reverse the chosen order.
         #[arg(long)]
         reverse: bool,
+        /// At most this many projects, after the chosen order.
+        #[arg(short = 'n', long, value_name = "N")]
+        limit: Option<usize>,
         /// Also show the done, dropped, and moved columns.
         #[arg(long)]
         closed: bool,
@@ -1200,7 +1213,7 @@ pub enum Command {
         #[arg(
             long,
             value_name = "PREFIXES",
-            conflicts_with_all = ["project", "group", "all_projects"],
+            conflicts_with_all = ["project", "group", "all_projects", "top_projects"],
             add = ArgValueCompleter::new(crate::complete::project_list)
         )]
         projects: Option<String>,

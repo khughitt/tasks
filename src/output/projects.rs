@@ -250,6 +250,7 @@ mod tests {
             last_activity: Some(at.into()),
             retired: None,
             checkout: None,
+            focus: None,
         }
     }
 
@@ -259,6 +260,7 @@ mod tests {
 
     fn projects_text_at(painter: &Painter, width: Option<usize>) -> String {
         let out = Output::Projects(ProjectsOut {
+            focus: None,
             projects: vec![
                 project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
                 project_row("grain", 30, "2026-09-01T10:00:00Z"),
@@ -303,6 +305,7 @@ mod tests {
     #[test]
     fn an_unsized_prefix_draws_on_the_bottom_row_with_its_columns() {
         let out = Output::Projects(ProjectsOut {
+            focus: None,
             projects: vec![
                 project_row("yabridge", 1600, "2026-09-06T10:00:00Z"),
                 ProjectRow {

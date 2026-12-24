@@ -258,9 +258,9 @@ pub fn defer_dates() -> Vec<CompletionCandidate> {
 }
 
 /// The keys `commands::projects::ProjectSort::parse` accepts. Separate from `sorts`:
-/// projects rank by size and activity, tasks by priority and their own dates.
+/// projects rank by size, activity, and focus, tasks by priority and their own dates.
 pub fn project_sorts() -> Vec<CompletionCandidate> {
-    plain(["prefix", "size", "activity"])
+    plain(["prefix", "size", "activity", "focus"])
 }
 
 /// The two `graph --format` renders.

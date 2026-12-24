@@ -1613,3 +1613,634 @@ fn focus_waiting_on_cannot_skip_parked() {
         env.json(&dir, &[cmd, &["--parked", "--waiting-on", "user"]].concat());
     }
 }
+
+fn append_project_notes(dir: &std::path::Path, id: &str, entries: &[(&str, &str, Option<&str>)]) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(format!("tasks/{id}.md")))
+        .unwrap();
+    writeln!(f, "\n## Notes\n").unwrap();
+    for (day, text, session) in entries {
+        writeln!(f, "- {day}T00:00:00Z (main): {text}").unwrap();
+        if let Some(session) = session {
+            let stamp = serde_json::json!({
+                "harness_session": session,
+                "harness_session_source": "CODEX_THREAD_ID",
+            });
+            writeln!(f, "  provenance: {stamp}").unwrap();
+        }
+    }
+}
+
+#[test]
+fn focus_projects_ranking_excludes_retired_unreachable_and_deduplicates_splitting() {
+    let mut env = TestEnv::new();
+    let indep = env.init("indep");
+    let split = env.init("split");
+    let unstamp = env.init("unstamp");
+    let zero_b = env.init("zerob");
+    let zero_a = env.init("zeroa");
+    let ret = env.init("ret");
+    let gone = env.init("gone");
+    let day = "2026-12-20";
+
+    // Two independent sessions on one task each in `indep`.
+    query_record(&indep, "indep-000001", "Work 1", "todo", 2, (day, day), "");
+    query_record(&indep, "indep-000002", "Work 2", "done", 2, (day, day), "");
+    append_project_notes(
+        &indep,
+        "indep-000001",
+        &[(
+            day,
+            "started",
+            Some("codex:00000000-0000-4000-8000-000000000001"),
+        )],
+    );
+    append_project_notes(
+        &indep,
+        "indep-000002",
+        &[(
+            day,
+            "started",
+            Some("codex:00000000-0000-4000-8000-000000000002"),
+        )],
+    );
+
+    // One session split across five tasks in `split` still counts once.
+    let shared_session = Some("codex:00000000-0000-4000-8000-000000000010");
+    for i in 1..=5 {
+        let id = format!("split-00000{i}");
+        query_record(&split, &id, "Split work", "todo", 1, (day, day), "");
+        append_project_notes(
+            &split,
+            &id,
+            &[
+                (day, "started", shared_session),
+                (day, "resumed", shared_session),
+            ],
+        );
+    }
+
+    // Unstamped start contributes no visits or sessions, only unstamped count.
+    query_record(
+        &unstamp,
+        "unstamp-000001",
+        "Plain",
+        "todo",
+        2,
+        (day, day),
+        "",
+    );
+    append_project_notes(&unstamp, "unstamp-000001", &[(day, "started", None)]);
+
+    // Zero-visit projects break ties deterministically by canonical prefix.
+    query_record(
+        &zero_b,
+        "zerob-000001",
+        "Quiet B",
+        "todo",
+        0,
+        (day, day),
+        "",
+    );
+    query_record(
+        &zero_a,
+        "zeroa-000001",
+        "Quiet A",
+        "todo",
+        4,
+        (day, day),
+        "",
+    );
+
+    // Retired project with three sessions must be excluded from focus ranking.
+    query_record(&ret, "ret-000001", "Archived", "done", 0, (day, day), "");
+    append_project_notes(
+        &ret,
+        "ret-000001",
+        &[
+            (
+                day,
+                "started",
+                Some("codex:00000000-0000-4000-8000-000000000021"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000022"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000023"),
+            ),
+        ],
+    );
+    env.json(&ret, &["retire", "--reason", "done"]);
+
+    // Unreachable project must be excluded with a reachability warning.
+    std::fs::remove_file(gone.join("tasks/.config.toml")).unwrap();
+
+    let focused = env.json(&indep, &["projects", "--sort", "focus"]);
+    fn prefixes(v: &serde_json::Value) -> Vec<&str> {
+        v["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["prefix"].as_str().unwrap())
+            .collect()
+    }
+    assert_eq!(
+        prefixes(&focused),
+        ["indep", "split", "unstamp", "zeroa", "zerob"],
+        "{focused}"
+    );
+    assert_eq!(focused["focus"]["omitted"], 0);
+    assert!(focused["focus"]["coverage"].is_string());
+    assert!(
+        warnings_of(&focused)
+            .iter()
+            .any(|w| w.starts_with("project gone at ") && w.ends_with(" is unreachable")),
+        "{focused}"
+    );
+    assert!(
+        !warnings_of(&focused).iter().any(|w| w.contains("ret")),
+        "{focused}"
+    );
+    assert_eq!(focused["projects"][0]["sessions"], 2);
+    assert_eq!(focused["projects"][1]["sessions"], 1);
+    assert_eq!(focused["projects"][2]["sessions"], 0);
+    assert_eq!(focused["projects"][2]["unstamped"], 1);
+    assert_eq!(focused["projects"][2]["score"].as_f64().unwrap(), 0.0);
+    assert!(
+        focused["projects"][2]["score"]
+            .as_f64()
+            .unwrap()
+            .is_sign_positive()
+    );
+    assert!(
+        focused["projects"][0]["score"].as_f64().unwrap()
+            > focused["projects"][1]["score"].as_f64().unwrap()
+    );
+    assert_eq!(
+        focused["projects"][0]["score"],
+        focused["projects"][0]["visits"]
+    );
+
+    // Limit cuts eligible projects and reports omitted count.
+    let top2 = env.json(&indep, &["projects", "--sort", "focus", "-n", "2"]);
+    assert_eq!(prefixes(&top2), ["indep", "split"]);
+    assert_eq!(top2["focus"]["omitted"], 3);
+
+    // Reverse flips score and prefix tie-break before limit.
+    let rev2 = env.json(
+        &indep,
+        &["projects", "--sort", "focus", "--reverse", "-n", "2"],
+    );
+    assert_eq!(prefixes(&rev2), ["zerob", "zeroa"]);
+    assert_eq!(rev2["focus"]["omitted"], 3);
+
+    // Zero limit keeps warnings and counts all eligible as omitted.
+    let zero = env.json(&indep, &["projects", "--sort", "focus", "-n", "0"]);
+    assert!(prefixes(&zero).is_empty());
+    assert_eq!(zero["focus"]["omitted"], 5);
+    assert!(
+        warnings_of(&zero)
+            .iter()
+            .any(|w| w.starts_with("project gone at "))
+    );
+
+    // Limit works independently of sort without adding focus fields.
+    let limited_default = env.json(&indep, &["projects", "-n", "2"]);
+    assert_eq!(prefixes(&limited_default), ["gone", "indep"]);
+    assert!(limited_default.get("focus").is_none());
+    assert!(limited_default["projects"][1].get("score").is_none());
+
+    // Default `projects` remains unchanged (includes retired and unreachable, no focus keys).
+    let plain = env.json(&indep, &["projects"]);
+    assert_eq!(
+        prefixes(&plain),
+        ["gone", "indep", "ret", "split", "unstamp", "zeroa", "zerob"]
+    );
+    assert!(plain.get("focus").is_none());
+    assert!(plain["projects"][1].get("score").is_none());
+
+    // Pretty output stays compact.
+    let pretty = env.pretty(&indep, &["projects", "--sort", "focus", "-n", "2"]);
+    assert!(
+        pretty.contains("indep") && pretty.contains("split"),
+        "{pretty}"
+    );
+    assert!(
+        !pretty.contains("zeroa") && !pretty.contains("score:") && !pretty.contains("omitted"),
+        "{pretty}"
+    );
+}
+
+#[test]
+fn top_projects_narrows_list_and_search_before_filtering_and_composes_with_limits() {
+    let mut env = TestEnv::new();
+    let hot1 = env.init("hota");
+    let hot2 = env.init("hotb");
+    let cold = env.init("cold");
+    let tie_b = env.init("tieb");
+    let tie_a = env.init("tiea");
+    let ret = env.init("ret");
+    let gone = env.init("gone");
+    let day = "2026-12-20";
+
+    // hota: 3 independent sessions; 2 parser matches (P2, P3) + 1 non-match.
+    query_record(
+        &hot1,
+        "hota-000001",
+        "Parser one",
+        "todo",
+        2,
+        (day, day),
+        "",
+    );
+    query_record(
+        &hot1,
+        "hota-000002",
+        "Parser two",
+        "todo",
+        3,
+        (day, day),
+        "",
+    );
+    query_record(&hot1, "hota-000003", "Unrelated", "todo", 0, (day, day), "");
+    append_project_notes(
+        &hot1,
+        "hota-000001",
+        &[
+            (
+                day,
+                "started",
+                Some("codex:00000000-0000-4000-8000-000000000101"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000102"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000103"),
+            ),
+        ],
+    );
+
+    // hotb: 2 independent sessions; 2 parser matches (P1, P4).
+    query_record(
+        &hot2,
+        "hotb-000001",
+        "Parser alpha",
+        "todo",
+        1,
+        (day, day),
+        "",
+    );
+    query_record(
+        &hot2,
+        "hotb-000002",
+        "Parser beta",
+        "todo",
+        4,
+        (day, day),
+        "",
+    );
+    append_project_notes(
+        &hot2,
+        "hotb-000001",
+        &[
+            (
+                day,
+                "started",
+                Some("codex:00000000-0000-4000-8000-000000000201"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000202"),
+            ),
+        ],
+    );
+
+    // cold: 1 session; highest-priority P0 parser match AND unique `onlycold` match.
+    query_record(
+        &cold,
+        "cold-000001",
+        "Parser urgent",
+        "todo",
+        0,
+        (day, day),
+        "",
+    );
+    query_record(
+        &cold,
+        "cold-000002",
+        "Onlycold item",
+        "todo",
+        0,
+        (day, day),
+        "",
+    );
+    append_project_notes(
+        &cold,
+        "cold-000001",
+        &[(
+            day,
+            "started",
+            Some("codex:00000000-0000-4000-8000-000000000301"),
+        )],
+    );
+
+    // tiea / tieb: 0 sessions.
+    query_record(&tie_b, "tieb-000001", "Tie B", "todo", 1, (day, day), "");
+    query_record(&tie_a, "tiea-000001", "Tie A", "todo", 2, (day, day), "");
+
+    // ret: retired project with 4 sessions; excluded from multi-project scope.
+    query_record(
+        &ret,
+        "ret-000001",
+        "Parser retired",
+        "done",
+        0,
+        (day, day),
+        "",
+    );
+    append_project_notes(
+        &ret,
+        "ret-000001",
+        &[
+            (
+                day,
+                "started",
+                Some("codex:00000000-0000-4000-8000-000000000401"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000402"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000403"),
+            ),
+            (
+                day,
+                "resumed",
+                Some("codex:00000000-0000-4000-8000-000000000404"),
+            ),
+        ],
+    );
+    env.json(&ret, &["retire", "--reason", "done"]);
+
+    // gone: unreachable.
+    std::fs::remove_file(gone.join("tasks/.config.toml")).unwrap();
+
+    // 1. Search with --top-projects 2 -n 3 uses ordinary priority order within top 2 projects.
+    let searched = env.json(
+        &hot1,
+        &[
+            "search",
+            "parser",
+            "--all-projects",
+            "--top-projects",
+            "2",
+            "-n",
+            "3",
+        ],
+    );
+    assert_eq!(
+        list_ids(&searched),
+        ["hotb-000001", "hota-000001", "hota-000002"],
+        "{searched}"
+    );
+    assert_eq!(searched["top_projects"]["limit"], 2);
+    assert_eq!(
+        searched["top_projects"]["selected"],
+        serde_json::json!(["hota", "hotb"])
+    );
+    assert_eq!(searched["top_projects"]["excluded"], 3);
+    assert!(searched["top_projects"]["coverage"].is_string());
+    assert!(searched.get("focus").is_none());
+    assert!(searched["tasks"][0].get("score").is_none());
+    assert!(
+        warnings_of(&searched)
+            .iter()
+            .any(|w| w.starts_with("project gone at ") && w.ends_with(" is unreachable")),
+        "{searched}"
+    );
+
+    // 2. Adding --sort focus ranks matching tasks by focus and reports omitted tasks separately.
+    let both = env.json(
+        &hot1,
+        &[
+            "search",
+            "parser",
+            "--all-projects",
+            "--top-projects",
+            "2",
+            "--sort",
+            "focus",
+            "-n",
+            "2",
+        ],
+    );
+    assert_eq!(list_ids(&both), ["hota-000001", "hotb-000001"], "{both}");
+    assert_eq!(both["top_projects"]["excluded"], 3);
+    assert_eq!(both["focus"]["omitted"], 2);
+    assert!(both["tasks"][0]["score"].is_number());
+
+    // 3. Do not widen scope when top projects have zero matches.
+    let empty = env.json(
+        &hot1,
+        &[
+            "search",
+            "onlycold",
+            "--all-projects",
+            "--top-projects",
+            "2",
+        ],
+    );
+    assert!(list_ids(&empty).is_empty(), "{empty}");
+    assert_eq!(
+        empty["top_projects"]["selected"],
+        serde_json::json!(["hota", "hotb"])
+    );
+    assert_eq!(empty["top_projects"]["excluded"], 3);
+
+    // 4. --by-project groups the same selection without changing membership.
+    let grouped = env.pretty(
+        &hot1,
+        &[
+            "search",
+            "parser",
+            "--all-projects",
+            "--top-projects",
+            "2",
+            "-n",
+            "3",
+            "--by-project",
+        ],
+    );
+    for id in ["hotb-000001", "hota-000001", "hota-000002"] {
+        assert!(grouped.contains(id), "{grouped}");
+    }
+    assert!(
+        !grouped.contains("cold-000001") && !grouped.contains("hotb-000002"),
+        "{grouped}"
+    );
+
+    // 5. Group boundaries stay respected, with deterministic tie-breaking on prefix.
+    env.json(
+        &hot1,
+        &["group", "set", "sub", "cold", "tieb", "tiea", "gone"],
+    );
+    let grouped_scope = env.json(&hot1, &["list", "--group", "sub", "--top-projects", "2"]);
+    assert_eq!(
+        grouped_scope["top_projects"]["selected"],
+        serde_json::json!(["cold", "tiea"])
+    );
+    assert_eq!(grouped_scope["top_projects"]["excluded"], 1);
+    assert_eq!(
+        list_ids(&grouped_scope),
+        ["cold-000001", "cold-000002", "tiea-000001"]
+    );
+    assert!(
+        warnings_of(&grouped_scope)
+            .iter()
+            .any(|w| w.starts_with("project gone at "))
+    );
+
+    // 6. --top-projects 0 selects no projects and reports all eligible as excluded.
+    let zero = env.json(&hot1, &["list", "--all-projects", "--top-projects", "0"]);
+    assert!(list_ids(&zero).is_empty());
+    assert_eq!(zero["top_projects"]["selected"], serde_json::json!([]));
+    assert_eq!(zero["top_projects"]["excluded"], 5);
+
+    // 7. Special modes (--parked, --pending, --ranked) honour the narrowed scope and coverage.
+    write_park(
+        &env,
+        "hota",
+        "hota-000001",
+        "agent-a",
+        "agent",
+        hot1.to_str().unwrap(),
+    );
+    write_park(
+        &env,
+        "cold",
+        "cold-000001",
+        "agent-a",
+        "agent",
+        cold.to_str().unwrap(),
+    );
+    let parked = env.json(
+        &hot1,
+        &["list", "--all-projects", "--parked", "--top-projects", "1"],
+    );
+    assert_eq!(list_ids(&parked), ["hota-000001"]);
+    assert_eq!(parked["top_projects"]["excluded"], 4);
+
+    env.json(
+        &hot1,
+        &[
+            "decision",
+            "open",
+            "hota-000001",
+            "--kind",
+            "question",
+            "--origin",
+            "workflow",
+            "--text",
+            "Hot question?",
+        ],
+    );
+    env.json(
+        &cold,
+        &[
+            "decision",
+            "open",
+            "cold-000001",
+            "--kind",
+            "question",
+            "--origin",
+            "workflow",
+            "--text",
+            "Cold question?",
+        ],
+    );
+    let pending = env.json(
+        &hot1,
+        &["list", "--all-projects", "--pending", "--top-projects", "1"],
+    );
+    assert_eq!(pending["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["items"][0]["task"]["id"], "hota-000001");
+    assert_eq!(pending["coverage"]["complete"], false);
+    assert_eq!(
+        pending["coverage"]["unavailable_projects"],
+        serde_json::json!(["gone"]),
+        "excluded reachable projects must not be reported as unavailable: {pending}"
+    );
+    assert_eq!(pending["top_projects"]["excluded"], 4);
+
+    let ranked = env.json(
+        &hot1,
+        &[
+            "search",
+            "parser",
+            "--ranked",
+            "--all-projects",
+            "--top-projects",
+            "2",
+        ],
+    );
+    let ranked_ids = list_ids(&ranked);
+    assert!(!ranked_ids.is_empty());
+    assert!(
+        ranked_ids.iter().all(|id| !id.starts_with("cold-")),
+        "{ranked}"
+    );
+    assert_eq!(ranked["top_projects"]["excluded"], 3);
+
+    // 8. Defaults stay unchanged without --top-projects.
+    let plain = env.json(&hot1, &["list", "--all-projects"]);
+    assert!(plain.get("top_projects").is_none());
+    assert!(list_ids(&plain).contains(&"cold-000001".to_string()));
+}
+
+#[test]
+fn top_projects_refuses_single_project_and_explicit_project_list_scopes() {
+    let mut env = TestEnv::new();
+    let aa = env.init("aa");
+    env.init("bb");
+    for args in [
+        &["list", "--top-projects", "2"][..],
+        &["list", "--project", "aa", "--top-projects", "2"],
+        &["search", "hello", "--top-projects", "2"],
+        &["search", "hello", "--project", "aa", "--top-projects", "2"],
+        &[
+            "search",
+            "hello",
+            "--projects",
+            "aa,bb",
+            "--top-projects",
+            "1",
+        ],
+    ] {
+        let err = env.usage(&aa, args);
+        assert!(
+            !err.contains("unexpected argument"),
+            "option must be recognized and refused for scope, not unknown: {args:?}: {err}"
+        );
+        assert!(
+            err.contains("required arguments") || err.contains("cannot be used"),
+            "{args:?}: {err}"
+        );
+    }
+}

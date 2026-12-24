@@ -206,6 +206,7 @@ mod tests {
     #[test]
     fn theme_gates_cover_dates_and_priorities() {
         let list = Output::List(ListOut {
+            top_projects: None,
             focus: None,
             sample: None,
             tasks: vec![],
@@ -224,6 +225,7 @@ mod tests {
         assert!(show.meta().needs_theme);
         assert!(show.meta().shows_priority);
         let parked = Output::Parked(ParkedOut {
+            top_projects: None,
             tasks: vec![],
             warnings: vec![],
             sections: None,
