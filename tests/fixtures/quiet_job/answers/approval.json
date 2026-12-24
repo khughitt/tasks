@@ -1,0 +1,476 @@
+{
+  "claimed": {
+    "carried": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: cited, and plan.md is unchanged",
+      "direct": false,
+      "reason": "carried",
+      "state": "accepted",
+      "status": "pass",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "cited_not_accepted": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the declaration cites it, but it was not accepted",
+      "direct": false,
+      "reason": "cited_not_accepted",
+      "state": "declined",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "declined": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the bound declaration was declined",
+      "direct": true,
+      "reason": "declined",
+      "state": "declined",
+      "status": "fail",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "text": "Approve this?"
+    },
+    "declined_other": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it declined a document this declaration does not rest on",
+      "direct": false,
+      "reason": "declined_other",
+      "state": "declined",
+      "status": "not_applicable",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "direct": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it approves the bound declaration",
+      "direct": true,
+      "reason": "direct",
+      "state": "accepted",
+      "status": "pass",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "text": "Approve this?"
+    },
+    "no_declaration": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: whether it backs the job is unknown until a valid declaration is bound",
+      "direct": false,
+      "reason": "no_declaration",
+      "state": "accepted",
+      "status": "unknown",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "none": {
+      "check": "approval",
+      "detail": "the task has no approval decision",
+      "reason": "none",
+      "status": "not_applicable"
+    },
+    "not_found": {
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000002",
+      "detail": "00000000-0000-4000-8000-000000000002: the declaration cites it, but qj-000001 has no such approval",
+      "direct": false,
+      "reason": "not_found",
+      "status": "fail"
+    },
+    "subject_changed": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: plan.md is not what was approved",
+      "direct": false,
+      "reason": "subject_changed",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "subject_mismatch": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the declaration cites another subject than the decision pinned",
+      "direct": false,
+      "reason": "subject_mismatch",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "subject_unreadable": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: elsewhere.md could not be read here to compare: no place has it",
+      "direct": false,
+      "reason": "subject_unreadable",
+      "state": "accepted",
+      "status": "unknown",
+      "subject": {
+        "path": "elsewhere.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "superseded": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: 00000000-0000-4000-8000-000000000002 approved this document later",
+      "direct": false,
+      "reason": "superseded",
+      "state": "accepted",
+      "status": "not_applicable",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "80aea5cf7fd8a90a7bcb68243d8b5544dfbb5d29adf7185eadf3b59f0dbd78ff"
+      },
+      "superseded_by": "00000000-0000-4000-8000-000000000002",
+      "text": "Approve this?"
+    },
+    "unanswered": {
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the approval is still open",
+      "direct": false,
+      "reason": "unanswered",
+      "state": "open",
+      "status": "unknown",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "uncited": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it approves another document and the declaration does not cite it",
+      "direct": false,
+      "reason": "uncited",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "withdrawn": {
+      "answer": "asked again elsewhere",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it was withdrawn, so it gives no authority",
+      "direct": false,
+      "reason": "withdrawn",
+      "state": "withdrawn",
+      "status": "not_applicable",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    }
+  },
+  "parked": {
+    "carried": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: cited, and plan.md is unchanged",
+      "direct": false,
+      "reason": "carried",
+      "state": "accepted",
+      "status": "pass",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "cited_not_accepted": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the declaration cites it, but it was not accepted",
+      "direct": false,
+      "reason": "cited_not_accepted",
+      "state": "declined",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "declined": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the bound declaration was declined",
+      "direct": true,
+      "reason": "declined",
+      "state": "declined",
+      "status": "fail",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "text": "Approve this?"
+    },
+    "declined_other": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it declined a document this declaration does not rest on",
+      "direct": false,
+      "reason": "declined_other",
+      "state": "declined",
+      "status": "not_applicable",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "direct": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it approves the bound declaration",
+      "direct": true,
+      "reason": "direct",
+      "state": "accepted",
+      "status": "pass",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "text": "Approve this?"
+    },
+    "no_declaration": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: whether it backs the job is unknown until a valid declaration is bound",
+      "direct": false,
+      "reason": "no_declaration",
+      "state": "accepted",
+      "status": "unknown",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "none": {
+      "check": "approval",
+      "detail": "the task has no approval decision",
+      "reason": "none",
+      "status": "not_applicable"
+    },
+    "not_found": {
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000002",
+      "detail": "00000000-0000-4000-8000-000000000002: the declaration cites it, but qj-000001 has no such approval",
+      "direct": false,
+      "reason": "not_found",
+      "status": "fail"
+    },
+    "subject_changed": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: plan.md is not what was approved",
+      "direct": false,
+      "reason": "subject_changed",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "subject_mismatch": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the declaration cites another subject than the decision pinned",
+      "direct": false,
+      "reason": "subject_mismatch",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "subject_unreadable": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": true,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: elsewhere.md could not be read here to compare: no place has it",
+      "direct": false,
+      "reason": "subject_unreadable",
+      "state": "accepted",
+      "status": "unknown",
+      "subject": {
+        "path": "elsewhere.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "superseded": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: 00000000-0000-4000-8000-000000000002 approved this document later",
+      "direct": false,
+      "reason": "superseded",
+      "state": "accepted",
+      "status": "not_applicable",
+      "subject": {
+        "path": "job.toml",
+        "sha256": "80aea5cf7fd8a90a7bcb68243d8b5544dfbb5d29adf7185eadf3b59f0dbd78ff"
+      },
+      "superseded_by": "00000000-0000-4000-8000-000000000002",
+      "text": "Approve this?"
+    },
+    "unanswered": {
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: the approval is still open",
+      "direct": false,
+      "reason": "unanswered",
+      "state": "open",
+      "status": "unknown",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "uncited": {
+      "answer": "for one attempt only",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it approves another document and the declaration does not cite it",
+      "direct": false,
+      "reason": "uncited",
+      "state": "accepted",
+      "status": "fail",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    },
+    "withdrawn": {
+      "answer": "asked again elsewhere",
+      "answered_at": "2026-01-01T00:00:00Z",
+      "check": "approval",
+      "cited": false,
+      "decision": "00000000-0000-4000-8000-000000000001",
+      "detail": "00000000-0000-4000-8000-000000000001: it was withdrawn, so it gives no authority",
+      "direct": false,
+      "reason": "withdrawn",
+      "state": "withdrawn",
+      "status": "not_applicable",
+      "subject": {
+        "path": "plan.md",
+        "sha256": "544c9de6ddb89bdbb15084ea033c48f9bd85af957245951bb1715e9d6fd7a971"
+      },
+      "text": "Approve this?"
+    }
+  }
+}

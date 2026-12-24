@@ -233,6 +233,7 @@ pub(super) fn pretty(out: &Output, painter: &Painter, layout: &crate::table::Lay
         }
         Output::Parked(o) => parked::render(o, painter, layout),
         Output::Quiet(o) => parked::quiet_table(&o.tasks, painter, layout),
+        Output::QuietCheck(o) => parked::readiness_table(&o.readiness, painter, layout),
         Output::Goals(o) => goals::render(o, painter, layout),
         Output::Claims(o) => {
             use crate::table::{Column, Row};

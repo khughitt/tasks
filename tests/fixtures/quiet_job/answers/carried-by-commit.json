@@ -1,0 +1,18 @@
+{
+  "answer": "for one attempt only",
+  "answered_at": "2026-01-01T00:00:00Z",
+  "check": "approval",
+  "cited": true,
+  "decision": "00000000-0000-4000-8000-000000000001",
+  "detail": "00000000-0000-4000-8000-000000000001: cited, and code:plan.md is unchanged",
+  "direct": false,
+  "reason": "carried",
+  "state": "accepted",
+  "status": "pass",
+  "subject": {
+    "commit": "1111111111111111111111111111111111111111",
+    "path": "plan.md",
+    "repo": "code"
+  },
+  "text": "Approve this?"
+}

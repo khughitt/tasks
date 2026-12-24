@@ -948,6 +948,7 @@ options = [
   { shared = "by", role = "set", value = "string", repeatable = false },
   { names = ["--source"], value = "string" },
   { names = ["--on-decision"], value = "string" },
+  { names = ["--declaration"], value = "path" },
 ]
 
 [[cli.tasks.commands]]
@@ -1162,6 +1163,11 @@ options = [
 ]
 
 [[cli.tasks.commands]]
+path = ["quiet-check"]
+summary = "Print the readiness rows tasks answers for one task and its bound quiet job declaration, parked or claimed"
+args = [{ name = "id", value = "ref", required = true }]
+
+[[cli.tasks.commands]]
 path = ["goals"]
 summary = "The goals you asked for across projects: progress, recent activity, and what needs attention"
 options = [
@@ -1351,11 +1357,6 @@ options = [
 ]
 
 [[cli.obs.commands]]
-path = ["ingest"]
-protocol = "relay observer envelope on stdin"
-summary = "append one relay observer envelope from stdin"
-
-[[cli.obs.commands]]
 path = ["cleanup"]
 summary = "inventory worktrees and explain cleanup findings"
 options = [
@@ -1401,6 +1402,10 @@ options = [
   { names = ["--bucket"], value = "enum", values = ["day", "week"], exception = "usage-trend only; effective default day" },
   { names = ["--compact"], value = "none", exception = "usage-trend only; resolved pretty mode only, rejecting --json and OBS_FORMAT=json before index access; explicit --pretty overrides OBS_FORMAT" },
   { shared = "color", value = "enum", values = ["auto", "always", "never"], exception = "usage-trend and curation only. Reject other views before index access. Style pretty output only. Explicit always or never wins, otherwise nonempty NO_COLOR suppresses color. Auto requires terminal stdout. Without a flag or suppression use OBS_COLOR, defaulting to auto for curation and never for usage-trend. Leave the parser default unset." },
+  { shared = "sort", role = "select", value = "enum", values = ["project", "need"], exception = "curation only, without --project; parser default stays unset to refuse the flag on other views; effective default project" },
+  { shared = "reverse", value = "none", exception = "curation only, without --project" },
+  { shared = "limit", value = "int", exception = "curation only, without --project; a positive count taken after sorting" },
+  { names = ["--no-overlays"], value = "none", exception = "curation only, without --project; leaves out projects tasks lists as linked" },
   { names = ["--capture-input"], value = "path", exception = "lore-context only; a capture needs --since, --until, --capture-input and --write-receipt" },
   { names = ["--write-receipt"], value = "path", exception = "lore-context only; publishes canonical bytes atomically to a new path and refuses a different existing document" },
   { names = ["--receipt"], value = "path", exception = "lore-context only; replay reads no index" },
@@ -1427,15 +1432,6 @@ options = [
   { names = ["--summary"], value = "path" },
   { names = ["--window-minutes"], value = "int", default = "10" },
 ]
-
-[[cli.obs.commands]]
-path = ["reconcile"]
-output = "json"
-summary = "consume new evidence and publish findings.json"
-
-[[cli.obs.commands]]
-path = ["findings"]
-summary = "print the published findings view"
 
 [[cli.obs.commands]]
 path = ["drift"]
@@ -1486,7 +1482,7 @@ options = [
 
 [[cli.obs.commands]]
 path = ["dashboard", "attention"]
-summary = "print live findings and grouped drift findings"
+summary = "print grouped drift findings"
 options = [
   { shared = "all", value = "none" },
   { names = ["--out"], value = "path" },
@@ -1497,6 +1493,14 @@ path = ["dashboard", "changes"]
 summary = "print change markers and integrated tooling commits"
 options = [
   { names = ["--window"], value = "enum", values = ["7d", "30d"], default = "7d" },
+  { names = ["--out"], value = "path" },
+]
+
+[[cli.obs.commands]]
+path = ["dashboard", "review"]
+summary = "print the quick review's numbers since a date"
+options = [
+  { shared = "since", role = "bound", value = "when", required = true, repeatable = false },
   { names = ["--out"], value = "path" },
 ]
 
@@ -1536,6 +1540,16 @@ options = [
 path = ["outcomes", "overrides"]
 output = "json"
 summary = "count flow-run closes by arm override or non-verified last gate per UTC week and project"
+options = [
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "since", role = "bound", value = "when", repeatable = false },
+  { shared = "until", role = "bound", value = "when", repeatable = false },
+]
+
+[[cli.obs.commands]]
+path = ["outcomes", "skill-exposure"]
+output = "json"
+summary = "group closed flow-run units by the flow skill revisions their sessions loaded"
 options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "since", role = "bound", value = "when", repeatable = false },
@@ -1920,6 +1934,73 @@ summary = "Print the links report, with the rule measurement when labels are giv
 options = [
   { names = ["--date"], value = "string", required = true },
   { names = ["--labels"], value = "path" },
+]
+
+[[cli.lit.commands]]
+path = ["paper"]
+summary = "Locate and retain paper files"
+options = [
+  { shared = "config", value = "path", default = "lit.toml" },
+]
+
+[[cli.lit.commands]]
+path = ["paper", "find"]
+summary = "Find candidate papers by title"
+args = [{ name = "title", value = "string", required = true }]
+
+[[cli.lit.commands]]
+path = ["paper", "get"]
+summary = "Check requested parts and retrieve explicit gaps"
+args = [{ name = "id", value = "string", required = true }]
+options = [
+  { names = ["--part"], value = "string", repeatable = true },
+  { names = ["--fetch"], value = "none" },
+  { names = ["--public-only"], value = "none" },
+  { names = ["--sha256"], value = "string" },
+]
+
+[[cli.lit.commands]]
+path = ["paper", "import"]
+summary = "Verify and store one private file"
+args = [
+  { name = "id", value = "string", required = true },
+  { name = "file", value = "path", required = true },
+]
+options = [
+  { names = ["--part"], value = "string", required = true },
+  { names = ["--source"], value = "string", required = true },
+  { names = ["--license"], value = "string", required = true },
+  { names = ["--origin"], value = "enum", values = ["local", "supplied"], required = true },
+  { names = ["--confirmed-by-user"], value = "string" },
+]
+
+[[cli.lit.commands]]
+path = ["paper", "request"]
+summary = "Open or join a request for one part"
+args = [{ name = "id", value = "string", required = true }]
+options = [
+  { names = ["--part"], value = "string", required = true },
+  { names = ["--task"], value = "string", required = true },
+  { names = ["--why"], value = "string", required = true },
+]
+
+[[cli.lit.commands]]
+path = ["paper", "requests"]
+summary = "List open requests and deliveries"
+
+[[cli.lit.commands]]
+path = ["paper", "delivered"]
+summary = "Record a confirmed message"
+args = [{ name = "request", value = "string", required = true }]
+options = [{ names = ["--message"], value = "string", required = true }]
+
+[[cli.lit.commands]]
+path = ["paper", "unavailable"]
+summary = "Record the user's unavailable reply"
+args = [{ name = "id", value = "string", required = true }]
+options = [
+  { names = ["--part"], value = "string", required = true },
+  { names = ["--reason"], value = "string", required = true },
 ]
 
 # ---- packs
@@ -2318,6 +2399,7 @@ options = [
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
   { names = ["--key"], value = "string" },
+  { names = ["--chain"], value = "string" },
   { names = ["--proposition"], value = "string", required = true },
 ]
 
@@ -2931,7 +3013,7 @@ options = [
 
 [[cli.science.commands]]
 path = ["build"]
-summary = "Build the world from its corpora"
+summary = "Check the command declarations, prompts and authored skills, writing nothing"
 
 [[cli.science.commands]]
 path = ["epoch"]
@@ -2962,7 +3044,7 @@ options = [
 
 [[cli.science.commands]]
 path = ["adapters"]
-summary = "Build the corpus adapters"
+summary = "Generate the harness plugin from the command prompts and authored skills"
 args = [{ name = "mode", value = "enum", values = ["build"], required = true }]
 options = [
   { names = ["--out"], value = "path" },
@@ -4650,3 +4732,37 @@ path = ["check"]
 verb = "check"
 summary = "Check the marked model and connections region against pinned inputs"
 args = [{ name = "manifest", value = "path", required = true }]
+
+[cli.quiet-window]
+project = "ops"
+tier = "automation"
+default_output = "pretty"
+env = "QUIET-WINDOW"
+
+[[cli.quiet-window.commands]]
+path = ["open"]
+summary = "Preview the quiet queue, ask every question once, and open an unattended window until a deadline"
+options = [
+  { shared = "until", role = "set", value = "string", repeatable = false, required = true, exception = "The window's deadline as a local wall-clock HH:MM, meaning its next occurrence; it sets when the window ends and bounds no recorded time" },
+]
+
+[[cli.quiet-window.commands]]
+path = ["close"]
+summary = "End the open window early: stop its jobs at a checkpoint, restore the host and report"
+options = [{ names = ["--now"], value = "none" }]
+
+[[cli.quiet-window.commands]]
+path = ["status"]
+summary = "Show the window's state, deadline, running attempts and set-aside jobs"
+
+[[cli.quiet-window.commands]]
+path = ["check"]
+verb = "check"
+summary = "Check one task's readiness for a quiet window without changing anything"
+exception = "Always prints every readiness row, passing rows included, because the preparer reads what was checked and what it observed"
+args = [{ name = "task", value = "ref", required = true }]
+
+[[cli.quiet-window.commands]]
+path = ["report"]
+summary = "Write a window's morning report to its state directory and print it, the latest window's when none is named"
+args = [{ name = "window", value = "string", required = false }]

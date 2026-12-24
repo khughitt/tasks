@@ -1,0 +1,36 @@
+# A long native phase that resumes across windows, then an exclusive confirmation of it.
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+
+[[phase]]
+name = "build-index"
+kind = "shareable"
+run = ["./index", "--resume", "state/index"]
+pilot = { minutes = 5 }
+resources = { kind = "native", cpus = { min = 4, want = 12, max = 16 }, memory = "48G" }
+expected_minutes = 1500
+unit_minutes = 10
+pass_minutes = 240
+stop = { signal = "SIGTERM", minutes = 3 }
+resumable = true
+state = "state/index"
+count = ["./index", "--count", "state/index"]
+stall_minutes = 30
+outcomes = { done = [0], checkpoint = [3] }
+
+[[phase]]
+name = "confirm"
+kind = "exclusive"
+after = ["build-index"]
+run = ["./confirm", "state/index"]
+pilot = { minutes = 2 }
+resources = { kind = "native", cpus = { min = 8, want = 8, max = 8 }, memory = "16G" }
+expected_minutes = 20
+unit_minutes = 20
+pass_minutes = 20
+stop = { signal = "SIGTERM", minutes = 1 }
+resumable = false
+stall_minutes = 5
+outcomes = { done = [0], disturbed = [76] }
+disturbance = { events = ["timer-service", "held-unit", "unit-restart"] }

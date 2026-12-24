@@ -344,6 +344,12 @@ pub(super) fn refuse_reserved_note(text: &str, source: &str) -> Result<()> {
              reword the note"
         )));
     }
+    if stored.starts_with(crate::quiet_job::NOTE_PREFIX) {
+        return Err(Error::ReservedNote(format!(
+            "{source}: {stored:?} is reserved for a quiet job's binding; bind a declaration \
+             with `tasks park <id> \"<next step>\" --reason quiet --declaration <file>`"
+        )));
+    }
     Ok(())
 }
 

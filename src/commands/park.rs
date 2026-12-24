@@ -1,4 +1,4 @@
-use super::{ClaimIntent, Ctx, append_stamped_note, id_out, load, owner_name, save};
+use super::{ClaimIntent, Ctx, append_note, append_stamped_note, id_out, load, owner_name, save};
 use crate::claims::{Escalation, Liveness, Park, Reason, WaitingOn, describe_stop};
 use crate::decisions::{build_artifact_subject, find_resolution};
 use crate::entries::{DecisionKind, parse_uuidv4};
@@ -26,6 +26,7 @@ pub struct ParkRequest {
     pub by: Option<String>,
     pub source: Option<String>,
     pub on_decision: Option<String>,
+    pub declaration: Option<std::path::PathBuf>,
 }
 
 /// Set a task down (docs/ownership.md). Validate everything, refuse a foreign live claim, then let
@@ -51,6 +52,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         by,
         source,
         on_decision,
+        declaration,
     } = req;
     let mut task = load(&mut ctx, &id)?;
     if !task.status.is_open() {
@@ -178,6 +180,19 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         }
         (_, None) => None,
     };
+    if declaration.is_some() && reason != Some(Reason::Quiet) {
+        return Err(Error::Validation(
+            "--declaration on park needs --reason quiet".into(),
+        ));
+    }
+    let quiet_job = declaration
+        .map(|source| crate::quiet_job::prepare(&ctx.project, &ctx.registry, &task, &source))
+        .transpose()?;
+    let minutes = minutes.or_else(|| {
+        quiet_job
+            .as_ref()
+            .map(|job| job.parsed.declaration.expected_minutes())
+    });
     let (conditions, minutes) = match (reason, minutes) {
         (Some(Reason::Quiet), Some(minutes)) => (
             Some(crate::conditions::parse_requires(&require)?),
@@ -185,7 +200,7 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         ),
         (Some(Reason::Quiet), None) => {
             return Err(Error::Validation(
-                "--reason quiet needs --minutes <n>".into(),
+                "--reason quiet needs --minutes <n>, or --declaration <file> to state them".into(),
             ));
         }
         (_, _) if !require.is_empty() => {
@@ -361,6 +376,10 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         None => format!("parked (waiting on {stop_desc}): {next_step}"),
     };
     append_stamped_note(&mut ctx, &mut task, &owner, &stop_summary)?;
+    let files = match quiet_job {
+        Some(job) => bind_quiet_job(&mut ctx, &mut task, &owner, job)?,
+        None => Vec::new(),
+    };
     let resolver = crate::resolve::Resolver::new(&ctx.project, &ctx.registry, &ctx.host);
     let cited =
         crate::related::new_citations(&ctx.registry, Some(&task.body), &task.body, &[&next_step]);
@@ -391,7 +410,73 @@ pub fn run(mut ctx: Ctx, req: ParkRequest) -> Result<Output> {
         awaited_decision: dep_validation.and_then(|val| val.awaited_decision),
         title: task.title.clone(),
     };
-    ctx.pending_claim = Some((task.id.clone(), ClaimIntent::Park { park, escalation }));
+    ctx.pending_claim = Some((
+        task.id.clone(),
+        ClaimIntent::Park {
+            park,
+            escalation,
+            files,
+        },
+    ));
     save(&mut ctx, &mut task)?;
     Ok(id_out(ctx, &task))
+}
+
+/// Adds the attachment and binding notes `job` needs and returns the file to publish with
+/// them. What the declaration leaves for the operator, and every input or approval that
+/// does not hold now, is a warning: the park stays visible while its preparer repairs it.
+fn bind_quiet_job(
+    ctx: &mut Ctx,
+    task: &mut crate::model::Task,
+    owner: &str,
+    job: crate::quiet_job::Prepared,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = Vec::new();
+    if let Some((name, bytes)) = job.file {
+        crate::attachments::refuse_reserved(&ctx.project, task, &name)?;
+        let note = crate::attachments::attached_note(
+            &name,
+            bytes.len() as u64,
+            Some("quiet job declaration"),
+        );
+        append_note(task, owner, &note)?;
+        files.push((name, bytes));
+    }
+    if let Some(note) = &job.note {
+        append_note(task, owner, note)?;
+    }
+    ctx.warnings.extend(
+        job.parsed
+            .warnings
+            .iter()
+            .map(|warning| format!("declaration: {warning}")),
+    );
+    let host = crate::claims::hostname();
+    let subject = crate::quiet_job::Subject {
+        project: &ctx.project,
+        registry: &ctx.registry,
+        host: &host,
+        task,
+        park: None,
+        validity: None,
+        claim: None,
+    };
+    let rows = crate::quiet_job::declared_rows(
+        &subject,
+        &job.parsed.declaration,
+        &job.sha256,
+        &mut crate::pin::PinCache::new(),
+    );
+    ctx.warnings
+        .extend(
+            rows.iter()
+                .filter(|row| row.status.blocks())
+                .map(|row| match row.alternative() {
+                    Some(name) => {
+                        format!("alternative {name:?} cannot run yet: {}", row.describe())
+                    }
+                    None => format!("no window admits this yet: {}", row.describe()),
+                }),
+        );
+    Ok(files)
 }

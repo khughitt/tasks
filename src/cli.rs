@@ -354,9 +354,13 @@ pub struct ParkArgs {
     #[arg(long, value_name = "SPEC")]
     pub pin: Vec<String>,
     /// With --reason quiet: expected wall-clock minutes once started, 1 to 1440.
-    /// Required with that reason; refused with any other.
+    /// Required with that reason unless --declaration states them; refused with any other.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1440))]
     pub minutes: Option<u32>,
+    /// With --reason quiet: the job's quiet-job.v1 file, validated, attached and bound to
+    /// the task record. A later park without this keeps the bound declaration.
+    #[arg(long, value_name = "PATH")]
+    pub declaration: Option<PathBuf>,
     /// Linked decision UUIDv4 (required on --waiting-on user --reason review|decision|approval unless opening inline).
     #[arg(long, value_name = "UUID")]
     pub decision: Option<String>,
@@ -1673,6 +1677,12 @@ returning the complete source.")]
     Tags(TagsArgs),
     /// Work parked waiting for an idle host, as resume briefs.
     Quiet(Box<QuietArgs>),
+    /// Print the readiness rows tasks answers for one task and its bound quiet job
+    /// declaration, parked or claimed.
+    QuietCheck {
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(crate::complete::id_directed))]
+        id: String,
+    },
     /// The goals you asked for across projects: progress, recent activity, and what needs
     /// attention.
     #[command(after_help = goals_after_help())]

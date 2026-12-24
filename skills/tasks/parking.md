@@ -1,6 +1,6 @@
 # tasks: dependency, capability and quiet parks
 
-Part of the [tasks skill](SKILL.md). Read this file when `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin` or `--require`, write a quiet-run `run:` note, or take a user through several items or questions.
+Part of the [tasks skill](SKILL.md). Read this file when `start` refuses with `park_invalidated`, or you park with `--reason dependency`, `capability` or `quiet`, pass `--pin`, `--require` or `--declaration`, write a quiet-run `run:` note, or take a user through several items or questions.
 
 ## Parked discussion
 
@@ -135,6 +135,24 @@ neutral, so `idle` is no longer implied:
   `idle`); `stop-service=<name>,...` and `host=all|<name>` add services to stop and
   the hosts the run covers (default `host=current`).
 `--require` is refused without `--reason quiet`.
+
+For a job a quiet window may run without you, write a `quiet-job.v1` file and pass
+`--declaration <file>`; it supplies `--minutes` and stays bound to the record after `start`.
+Without one the park is listed as `undeclared` and no window runs it, though it can still be
+run attended. Read [the reference](../../docs/quiet-jobs.md) before writing one. In short:
+- Split the work into phases. Mark one `exclusive` only if sharing the host would spoil its
+  result, and make a long one resumable with a small `unit_minutes`.
+- Give `cpus` as a range the recipe really accepts and `memory` as one value.
+- Pin the checkout the job runs in (`HEAD@<commit>`) and give each input file's sha256.
+- Record a limit in `fixed` with its basis: the user's words and source, a decision id, or
+  `"agent"` for your own call. Never present your own limit as the user's.
+- Cite each accepted approval of another document in `approval[]` with every limit it set.
+  An approval of the declaration pins the file's sha256 and is never written into the file.
+- List in `needs` whatever no window supplies: root, a person, spend, a push.
+Then run `tasks quiet-check <id>` and repair each `fail` or `unknown` row, or say in the next
+step who clears it. To change a bound file, park again with the new one: approvals of the
+old file no longer match it.
+
 Add `--pin [<project>:]<ref>@<commit>[:<path>,...]` (repeatable, valid with any
 reason) when the queued work was prepared against a ref, so a stale park is caught
 before the window is spent. A pin without paths goes stale when the ref moves at all;

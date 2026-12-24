@@ -1,0 +1,390 @@
+{
+  "claimed": {
+    "cwd_unreachable": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (cwd_unreachable)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "cwd_unreachable",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "unknown"
+      },
+      "reason": "cwd_unreachable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "digest_changed": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f -> d9298a10 (digest_changed)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "observed_sha256": "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
+        "path": "tables.txt",
+        "reason": "digest_changed",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "digest_changed",
+      "status": "fail",
+      "when": "both"
+    },
+    "missing": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (missing)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "missing",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "missing",
+      "status": "fail",
+      "when": "both"
+    },
+    "no_declaration": {
+      "check": "input",
+      "detail": "inputs are unknown until a valid declaration is bound",
+      "reason": "no_declaration",
+      "status": "unknown"
+    },
+    "none_declared": {
+      "check": "input",
+      "detail": "the declaration has no pin or file input",
+      "reason": "none_declared",
+      "status": "not_applicable"
+    },
+    "not_a_file": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (not_a_file)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "not_a_file",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "not_a_file",
+      "status": "fail",
+      "when": "both"
+    },
+    "path_in_submodule": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (path_in_submodule)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "sm/a"
+        ],
+        "reason": "path_in_submodule",
+        "ref": "HEAD",
+        "status": "unknown"
+      },
+      "reason": "path_in_submodule",
+      "status": "unknown",
+      "when": "both"
+    },
+    "paths_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 -> 22222222 (paths_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "observed_commit": "2222222222222222222222222222222222222222",
+        "paths": [
+          "tables.txt"
+        ],
+        "reason": "paths_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "paths_changed",
+      "status": "fail",
+      "when": "both"
+    },
+    "ref_moved": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 -> 22222222 (ref_moved)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "observed_commit": "2222222222222222222222222222222222222222",
+        "reason": "ref_moved",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "ref_moved",
+      "status": "fail",
+      "when": "both"
+    },
+    "repo_unreachable": {
+      "check": "input",
+      "detail": "tables: zz:main @ 11111111 (repo_unreachable)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "project": "zz",
+        "reason": "repo_unreachable",
+        "ref": "main",
+        "status": "unknown"
+      },
+      "reason": "repo_unreachable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "unreadable": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (unreadable)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "unreadable",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "unknown"
+      },
+      "reason": "unreadable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "valid": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "valid"
+      },
+      "reason": "valid",
+      "status": "pass",
+      "when": "both"
+    },
+    "worktree_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (worktree_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "reason": "worktree_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "worktree_changed",
+      "status": "fail",
+      "when": "both"
+    }
+  },
+  "parked": {
+    "cwd_unreachable": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (cwd_unreachable)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "cwd_unreachable",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "unknown"
+      },
+      "reason": "cwd_unreachable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "digest_changed": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f -> d9298a10 (digest_changed)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "observed_sha256": "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
+        "path": "tables.txt",
+        "reason": "digest_changed",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "digest_changed",
+      "status": "fail",
+      "when": "both"
+    },
+    "missing": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (missing)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "missing",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "missing",
+      "status": "fail",
+      "when": "both"
+    },
+    "no_declaration": {
+      "check": "input",
+      "detail": "inputs are unknown until a valid declaration is bound",
+      "reason": "no_declaration",
+      "status": "unknown"
+    },
+    "none_declared": {
+      "check": "input",
+      "detail": "the declaration has no pin or file input",
+      "reason": "none_declared",
+      "status": "not_applicable"
+    },
+    "not_a_file": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (not_a_file)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "not_a_file",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "invalidated"
+      },
+      "reason": "not_a_file",
+      "status": "fail",
+      "when": "both"
+    },
+    "path_in_submodule": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (path_in_submodule)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "sm/a"
+        ],
+        "reason": "path_in_submodule",
+        "ref": "HEAD",
+        "status": "unknown"
+      },
+      "reason": "path_in_submodule",
+      "status": "unknown",
+      "when": "both"
+    },
+    "paths_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 -> 22222222 (paths_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "observed_commit": "2222222222222222222222222222222222222222",
+        "paths": [
+          "tables.txt"
+        ],
+        "reason": "paths_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "paths_changed",
+      "status": "fail",
+      "when": "both"
+    },
+    "ref_moved": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 -> 22222222 (ref_moved)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "observed_commit": "2222222222222222222222222222222222222222",
+        "reason": "ref_moved",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "ref_moved",
+      "status": "fail",
+      "when": "both"
+    },
+    "repo_unreachable": {
+      "check": "input",
+      "detail": "tables: zz:main @ 11111111 (repo_unreachable)",
+      "name": "tables",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "project": "zz",
+        "reason": "repo_unreachable",
+        "ref": "main",
+        "status": "unknown"
+      },
+      "reason": "repo_unreachable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "unreadable": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f (unreadable)",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "reason": "unreadable",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "unknown"
+      },
+      "reason": "unreadable",
+      "status": "unknown",
+      "when": "both"
+    },
+    "valid": {
+      "check": "input",
+      "detail": "tables: tables.txt @ d98a034f",
+      "name": "tables",
+      "observed": {
+        "kind": "input",
+        "path": "tables.txt",
+        "sha256": "d98a034f5cb8a0e3f07d5d8b5dc3c43723ea8d8b95199e18a82c52e072eca4dd",
+        "status": "valid"
+      },
+      "reason": "valid",
+      "status": "pass",
+      "when": "both"
+    },
+    "worktree_changed": {
+      "check": "input",
+      "detail": "tables: HEAD @ 11111111 (worktree_changed: tables.txt)",
+      "name": "tables",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "reason": "worktree_changed",
+        "ref": "HEAD",
+        "status": "invalidated"
+      },
+      "reason": "worktree_changed",
+      "status": "fail",
+      "when": "both"
+    }
+  }
+}

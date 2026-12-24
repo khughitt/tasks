@@ -1,0 +1,69 @@
+{
+  "claimed": {
+    "not_parked": {
+      "check": "park_pin",
+      "detail": "the task has no park on this host",
+      "reason": "not_parked",
+      "status": "not_applicable"
+    }
+  },
+  "parked": {
+    "none_declared": {
+      "check": "park_pin",
+      "detail": "the park has no --pin",
+      "reason": "none_declared",
+      "status": "not_applicable"
+    },
+    "paths_changed": {
+      "check": "park_pin",
+      "detail": "main @ 11111111 -> 22222222 (paths_changed: tables.txt)",
+      "observed": {
+        "changed_paths": [
+          "tables.txt"
+        ],
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "observed_commit": "2222222222222222222222222222222222222222",
+        "paths": [
+          "tables.txt"
+        ],
+        "reason": "paths_changed",
+        "ref": "main",
+        "status": "invalidated"
+      },
+      "reason": "paths_changed",
+      "status": "fail"
+    },
+    "ref_missing": {
+      "check": "park_pin",
+      "detail": "main @ 11111111 (ref_missing)",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "tables.txt"
+        ],
+        "reason": "ref_missing",
+        "ref": "main",
+        "status": "invalidated"
+      },
+      "reason": "ref_missing",
+      "status": "fail"
+    },
+    "valid": {
+      "check": "park_pin",
+      "detail": "main @ 11111111",
+      "observed": {
+        "commit": "1111111111111111111111111111111111111111",
+        "kind": "pin",
+        "paths": [
+          "tables.txt"
+        ],
+        "ref": "main",
+        "status": "valid"
+      },
+      "reason": "valid",
+      "status": "pass"
+    }
+  }
+}

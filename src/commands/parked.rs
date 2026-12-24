@@ -44,6 +44,15 @@ pub fn rows(
     .collect())
 }
 
+/// The record a row was built from.
+pub struct Source {
+    pub task: Task,
+    /// The project opened from the checkout the park recorded, when the row shows that
+    /// copy; `None` when it shows the scope's own.
+    pub recorded: Option<Project>,
+}
+
+/// `rows`, preferring the copy `prefer` names, each with its source record.
 pub fn rows_preferring(
     ctx: &mut ReadCtx,
     all: &[Task],
@@ -52,15 +61,12 @@ pub fn rows_preferring(
     prefer: Prefer,
     reason: Option<Reason>,
     wait: &mut WaitEvaluator,
-) -> Result<Vec<ParkedRow>> {
+) -> Result<Vec<(ParkedRow, Option<Source>)>> {
     let prefixes = ctx.scope.prefixes();
     let hierarchy = crate::hierarchy::view_of(all, &prefixes, &ctx.registry);
-    Ok(sourced_rows(
+    sourced_rows(
         ctx, all, &hierarchy, claims, now, prefer, reason, None, false, wait,
-    )?
-    .into_iter()
-    .map(|(row, _)| row)
-    .collect())
+    )
 }
 
 /// `rows`, each with the record its row was built from: the registered copy or the one in
@@ -77,7 +83,7 @@ pub fn rows_with_records(
     actions: bool,
     wait: &mut WaitEvaluator,
 ) -> Result<Vec<(ParkedRow, Option<Task>)>> {
-    sourced_rows(
+    Ok(sourced_rows(
         ctx,
         all,
         hierarchy,
@@ -88,7 +94,10 @@ pub fn rows_with_records(
         waiting_on,
         actions,
         wait,
-    )
+    )?
+    .into_iter()
+    .map(|(row, source)| (row, source.map(|source| source.task)))
+    .collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -103,7 +112,7 @@ fn sourced_rows(
     waiting_on: Option<WaitingOn>,
     actions: bool,
     wait: &mut WaitEvaluator,
-) -> Result<Vec<(ParkedRow, Option<Task>)>> {
+) -> Result<Vec<(ParkedRow, Option<Source>)>> {
     // Selected from the park entry, before any row is built, so a park left out never
     // reads another checkout or warns.
     let mut entries: Vec<(&String, &Park)> = claims
@@ -159,7 +168,11 @@ fn sourced_rows(
             let authority =
                 WaitEvaluator::authority_for(&ctx.registry, ctx.scope.projects(), &task.id.prefix);
             row.wait = wait.evaluate_park(&ctx.registry, &authority, task, park);
-            (row, task.clone())
+            let source = Source {
+                task: task.clone(),
+                recorded: None,
+            };
+            (row, source)
         });
         let recorded_is_scanned = ctx
             .scope
@@ -177,7 +190,7 @@ fn sourced_rows(
             }
         };
         rows.push(match row {
-            Some((row, task)) => (row, Some(task)),
+            Some((row, source)) => (row, Some(source)),
             None => {
                 let mut row = unresolved_row(claims, key, park);
                 row.wait = wait.evaluate_unresolved_park(
@@ -219,10 +232,10 @@ fn recorded_or_fallback(
     park: &Park,
     claims: &ClaimSnapshot,
     now: OffsetDateTime,
-    fallback: Option<(ParkedRow, Task)>,
+    fallback: Option<(ParkedRow, Source)>,
     actions: bool,
     wait: &mut WaitEvaluator,
-) -> (Option<(ParkedRow, Task)>, Option<String>) {
+) -> (Option<(ParkedRow, Source)>, Option<String>) {
     match resolve_recorded(ctx, id, park, claims, now, actions, wait) {
         Ok(Some(row)) => {
             ctx.warnings.push(format!(
@@ -276,7 +289,7 @@ fn resolve_recorded(
     now: OffsetDateTime,
     actions: bool,
     wait: &mut WaitEvaluator,
-) -> Result<Option<(ParkedRow, Task)>> {
+) -> Result<Option<(ParkedRow, Source)>> {
     let Some((project, task, scan)) = open_recorded(id, Path::new(&park.worktree))? else {
         return Ok(None);
     };
@@ -310,7 +323,11 @@ fn resolve_recorded(
     let authority = wait.seed_checkout(&ctx.registry, &project, &scan);
     let mut row = ParkedRow::resolved(summary, Phase::of(&task));
     row.wait = wait.evaluate_park(&ctx.registry, &authority, &task, park);
-    Ok(Some((row, task)))
+    let source = Source {
+        task,
+        recorded: Some(project),
+    };
+    Ok(Some((row, source)))
 }
 
 /// Opens the checkout a store entry recorded and reads `id` there, with that checkout's
@@ -478,7 +495,9 @@ mod tests {
             .as_ref()
             .and_then(|park| park.validity.as_ref())
             .expect("the row carries its validity");
-        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0];
+        let ValidityCheck::Pin { status, reason, .. } = &validity.checks[0] else {
+            panic!("{validity:?}")
+        };
         assert_eq!(validity.status, *status);
         (*status, *reason)
     }

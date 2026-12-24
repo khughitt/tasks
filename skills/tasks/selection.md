@@ -142,6 +142,8 @@ or `--group <name>` narrows it. It is the person's bedtime
 view, not a picker: resume an entry by opening a session in the checkout it names
 and running `tasks start <id>` there. Each entry shows its `requires` badges and, when
 it pins refs, a `[STALE]` (invalidated) or `[?]` (unknown) flag from its `validity`.
+A `job:` line names what blocks its bound declaration, or `undeclared`; `tasks quiet-check
+<id>` prints every row for one task, parked or claimed.
 Filters all apply together: `--overnight` keeps runs an unattended session can carry
 out here tonight (no person present, no desktop session, not every harness session
 closed, this host covered, no invalidated pin); `--require <cond>` (repeatable, in

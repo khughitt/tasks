@@ -60,6 +60,7 @@ mod prime_summary;
 mod proposal;
 mod provenance;
 mod query;
+mod quiet_job;
 mod ranking;
 mod recent;
 mod recipe;

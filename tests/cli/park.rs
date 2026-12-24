@@ -956,7 +956,11 @@ fn quiet_lists_quiet_parks_across_projects_by_priority_then_park_time() {
         brief[1].trim_start().starts_with("in:") && brief[1].contains(&*fam.to_string_lossy()),
         "{text}"
     );
-    assert!(brief[2].contains("First capture"), "{text}");
+    assert!(
+        brief[2].trim_start().starts_with("job:") && brief[2].ends_with("undeclared"),
+        "{text}"
+    );
+    assert!(brief[3].contains("First capture"), "{text}");
     assert!(brief.iter().all(|line| !line.is_empty()), "{text}");
     assert!(
         text.contains("idle, tty") && text.contains("45 min"),

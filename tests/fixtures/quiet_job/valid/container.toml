@@ -1,0 +1,31 @@
+# A container phase. Its request is larger than most hosts allow; whether a window can
+# grant it is the capacity check's to say, not this file's.
+schema = "quiet-job.v1"
+task = "qj-000001"
+cwd = "/work/project"
+
+[[phase]]
+name = "align"
+kind = "shareable"
+run = ["./align-in-container", "--state", "state/align"]
+pilot = { minutes = 6 }
+resources = { kind = "container", cpus = { min = 24, want = 48, max = 64 }, memory = "512G" }
+expected_minutes = 420
+unit_minutes = 35
+pass_minutes = 140
+stop = { signal = "SIGTERM", minutes = 4 }
+resumable = true
+state = "state/align"
+count = ["./align-count", "state/align"]
+stall_minutes = 45
+outcomes = { done = [0], checkpoint = [3], refused = [75] }
+
+[[phase.fixed]]
+name = "memory-ceiling"
+what = "the container never runs without its memory limit"
+kind = "protective"
+basis = "agent"
+
+[[needs]]
+class = "external-service"
+why = "the reference set is downloaded on the first attempt"

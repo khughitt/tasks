@@ -447,6 +447,7 @@ impl ParkedRow {
             escalation: summary.escalation,
             phase: Some(phase),
             deferred: summary.deferred,
+            readiness: None,
         }
     }
     pub fn unresolved(
@@ -497,6 +498,7 @@ impl ParkedRow {
             escalation: None,
             phase: None,
             deferred: None,
+            readiness: None,
         }
     }
 }

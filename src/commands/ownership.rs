@@ -19,6 +19,8 @@ pub enum ClaimIntent {
     Park {
         park: crate::claims::Park,
         escalation: Option<crate::claims::Escalation>,
+        /// Attachments the park's note ledger names, published with the record.
+        files: Vec<(String, Vec<u8>)>,
     },
     PreserveStore,
     /// An explicit rating replaced an escalation; the store must be saved even on a
