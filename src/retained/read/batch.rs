@@ -587,12 +587,30 @@ fn answered(read: Result<Option<ReadOutput>>) -> Option<ReadOutput> {
     read.unwrap_or(None)
 }
 
-#[derive(Default)]
+/// How a session reads the first-parent history of a task file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathLogs {
+    /// One plain log for each file, memoized by the session: a query about one task names
+    /// few files, and a busy directory's log costs several times one file's.
+    File,
+    /// One log of the parent directory, answering for every file in it: an audit names
+    /// many files in one directory.
+    Directory,
+}
+
 pub(super) struct BatchPool {
     repos: HashMap<RepoKey, RepoBatch>,
+    logs: PathLogs,
 }
 
 impl BatchPool {
+    pub(super) fn new(logs: PathLogs) -> Self {
+        Self {
+            repos: HashMap::new(),
+            logs,
+        }
+    }
+
     fn repo_mut(&mut self, snapshot: &Snapshot) -> &mut RepoBatch {
         self.repos
             .entry(snapshot.identity.clone())
@@ -636,6 +654,9 @@ impl BatchPool {
         tip: &str,
         path: &str,
     ) -> Result<Option<ReadOutput>> {
-        self.repo_mut(snapshot).first_parent_log(tip, path)
+        match self.logs {
+            PathLogs::File => Ok(None),
+            PathLogs::Directory => self.repo_mut(snapshot).first_parent_log(tip, path),
+        }
     }
 }

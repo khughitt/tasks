@@ -1800,6 +1800,42 @@ fn lineage_audit_batch_dir_log_matches_per_file_log_across_merges() {
 }
 
 #[test]
+fn validation_read_batched_state_logs_only_the_named_file() {
+    if isolated("retained::read::tests::validation_read_batched_state_logs_only_the_named_file") {
+        return;
+    }
+    let (dir, p) = fixture();
+    commit_file(dir.path(), "tasks/a.md", "a1");
+    let expected = git(dir.path(), &["rev-parse", "HEAD"]);
+    commit_file(dir.path(), "tasks/b.md", "b1");
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let args = [
+        "log",
+        "--first-parent",
+        "--reverse",
+        "--format=%H",
+        "refs/heads/main",
+        "--",
+        "tasks/a.md",
+    ];
+    let p = start_batched(&p).unwrap();
+    for _ in 0..3 {
+        let out = run(&p, &args).unwrap().output;
+        assert_eq!(out.stdout, format!("{expected}\n").into_bytes());
+    }
+    let logs = std::fs::read_to_string(std::env::var_os("GIT_TRACE2_EVENT").unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|e| {
+            e["event"] == "start" && e["argv"].as_array().unwrap().iter().any(|a| a == "log")
+        })
+        .map(|e| e["argv"].as_array().unwrap().last().unwrap().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(logs, ["tasks/a.md"], "one memoized log of {head}");
+}
+
+#[test]
 fn lineage_audit_batch_separates_repositories() {
     if isolated("retained::read::tests::lineage_audit_batch_separates_repositories") {
         return;

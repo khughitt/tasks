@@ -671,18 +671,15 @@ fn migration_recovery_config_changes_at_phase_boundary() {
     );
 }
 
-fn migration_observed(
-    f: &common::retained_migration::MigrationFixture,
-    args: &[&str],
-) -> (Output, Vec<Value>) {
-    let socket = f.f.dir.join("check-observer.sock");
+fn observed(f: &RetainedEnv, args: &[&str]) -> (Output, Vec<Value>) {
+    let socket = f.dir.join("check-observer.sock");
     if socket.exists() {
         std::fs::remove_file(&socket).unwrap();
     }
     let listener = listener(&socket);
     let mut child = Running(Some(
-        f.f.env
-            .raw(&f.f.dir)
+        f.env
+            .raw(&f.dir)
             .env("TASKS_SESSION", "retained-fixture")
             .env("TASKS_RETAINED_TEST_SOCKET", &socket)
             .args(args)
@@ -714,11 +711,11 @@ fn migration_observed(
 fn migration_check_zero_walks() {
     let f =
         common::retained_migration::migration_fixture(HistoricalScenario::TransferSenderReleased);
-    let (out, observed) = migration_observed(&f, &["check"]);
+    let (out, events) = observed(&f.f, &["check"]);
     assert!(out.status.success(), "{out:?}");
     for task in f.declaration["tasks"].as_array().unwrap() {
         assert_eq!(
-            observed
+            events
                 .iter()
                 .filter(|e| e["event"] == "recovery_prefix" && e["phase"] == *task)
                 .count(),
@@ -728,21 +725,21 @@ fn migration_check_zero_walks() {
     }
     for name in ["proof_history", "proof_terminal", "publication_discovery"] {
         assert_eq!(
-            observed.iter().filter(|e| e["event"] == name).count(),
+            events.iter().filter(|e| e["event"] == name).count(),
             0,
             "{name}"
         );
     }
-    let (out, observed) = migration_observed(&f, &["retained", "state", &f.f.id]);
+    let (out, events) = observed(&f.f, &["retained", "state", &f.f.id]);
     assert!(out.status.success(), "{out:?}");
     for name in ["proof_history", "proof_terminal", "publication_discovery"] {
         assert!(
-            observed.iter().any(|e| e["event"] == name),
+            events.iter().any(|e| e["event"] == name),
             "observer did not expose {name} on actual state proof"
         );
     }
     assert!(
-        observed
+        events
             .iter()
             .filter(|e| e["event"] == "publication_found")
             .any(|e| {
@@ -751,4 +748,28 @@ fn migration_check_zero_walks() {
             }),
         "actual source publication was not observable"
     );
+}
+
+#[test]
+fn retained_state_proves_each_phase_once() {
+    let f = checkpoint_fixture();
+    let mut run = 0;
+    let mut discoveries = |count: u64| {
+        for _ in 0..count {
+            run += 1;
+            let file = f.dir.join(format!("payload-{run}"));
+            std::fs::write(&file, format!("payload {run}")).unwrap();
+            let request = checkpoint_request(&f, run, json!([declaration(&file, "evidence")]));
+            checkpoint(&f, &request);
+        }
+        let (out, events) = observed(&f, &["retained", "state", &f.id]);
+        assert!(out.status.success(), "{out:?}");
+        events
+            .iter()
+            .filter(|e| e["event"] == "publication_discovery")
+            .count()
+    };
+    let (one, two, three) = (discoveries(1), discoveries(1), discoveries(1));
+    assert!(two > one);
+    assert_eq!(three - two, two - one, "proof work grows with the history");
 }
