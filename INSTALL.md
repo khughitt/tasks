@@ -1,5 +1,7 @@
 # Install guild tools together
 
+New to Guild? [Guild by example](GUILD.md) follows one piece of work through the tools and says what each one is for.
+
 Choose the capabilities you want. Task tracking and relay's local registry work independently. You can also use hq to inspect harness capabilities and lore to read and check the instruction corpus without installing either into a harness home.
 
 **Give this instruction to an agent** and replace the selection as needed.
